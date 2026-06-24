@@ -1,0 +1,283 @@
+package io.clairveil.core
+
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+
+public data class TreeState(
+    public val root: Bytes32,
+    public val height: Long,
+    public val size: Long
+)
+
+public data class MerklePath(
+    public val root: Bytes32,
+    public val siblings: List<Bytes32>,
+    public val leafIndex: Long,
+    public val pathHelper: List<Int> = emptyList()
+) {
+    init {
+        clairveilRequire(leafIndex >= 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Merkle leaf index must be non-negative"
+        }
+    }
+}
+
+public data class TransferInput(
+    public val assetId: AssetId,
+    public val amount: BaseUnits,
+    public val commitment: Bytes32,
+    public val nullifier: Bytes32,
+    public val merklePath: MerklePath,
+    public val note: ClairveilNote? = null,
+    public val noteHashSignature: ByteArray = ByteArray(0)
+)
+
+public data class TransferOutput(
+    public val note: ClairveilNote,
+    public val commitment: Bytes32,
+    public val encryptedNote: EncryptedNote
+)
+
+public data class DisclosurePayload(
+    public val version: String,
+    public val assetId: AssetId,
+    public val amount: BaseUnits,
+    public val recipient: String,
+    public val memo: String? = null,
+    public val digest: Bytes32
+)
+
+public data class PreparedDisclosure(
+    public val digest: Bytes32?,
+    public val targetPubKey: ByteArray = ByteArray(0),
+    public val payload: ByteArray = ByteArray(0)
+)
+
+public data class TransferPayload(
+    public val version: String = ClairveilProtocol.TRANSFER_PAYLOAD_VERSION,
+    public val creator: String = "",
+    public val root: Bytes32,
+    public val assetId: AssetId? = null,
+    public val inputs: List<TransferInput>,
+    public val outputs: List<TransferOutput>,
+    public val userDisclosure: DisclosurePayload? = null,
+    public val auditDisclosure: DisclosurePayload? = null,
+    public val userPrivacyPolicy: Int = 0,
+    public val userDisclosureMode: Int = 0,
+    public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+    public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE)))
+) {
+    init {
+        clairveilRequire(version == ClairveilProtocol.TRANSFER_PAYLOAD_VERSION, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Unsupported transfer payload version $version"
+        }
+        clairveilRequire(inputs.size in 1..2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload must contain one or two inputs"
+        }
+        clairveilRequire(outputs.size in 1..2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload must contain one or two outputs"
+        }
+    }
+
+    public fun payloadHash(): Bytes32 = PayloadHasher.hashTransfer(this)
+}
+
+public data class WithdrawPayload(
+    public val version: String = ClairveilProtocol.WITHDRAW_PAYLOAD_VERSION,
+    public val root: Bytes32,
+    public val input: TransferInput,
+    public val transparentRecipient: String,
+    public val disclosure: DisclosurePayload? = null,
+    public val assetDenom: String = input.assetId.value,
+    public val chainId: String = "clairveil-local-1",
+    public val expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
+    public val recipientBytes: ByteArray = ByteArray(0),
+    public val spendNoteHashSignature: ByteArray = ByteArray(0),
+    public val newNoteCommitment: ByteArray = ByteArray(0),
+    public val encryptedNote: ByteArray = ByteArray(0)
+) {
+    init {
+        clairveilRequire(version == ClairveilProtocol.WITHDRAW_PAYLOAD_VERSION, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Unsupported withdraw payload version $version"
+        }
+        clairveilRequire(transparentRecipient.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transparent recipient must not be blank"
+        }
+    }
+
+    public fun payloadHash(): Bytes32 = PayloadHasher.hashWithdraw(this)
+}
+
+public object PayloadHasher {
+    public fun hashTransfer(payload: TransferPayload): Bytes32 {
+        return Bytes32.from(CryptoPrimitives.sha256(transferHashSource(payload).encodeToByteArray()))
+    }
+
+    public fun hashWithdraw(payload: WithdrawPayload): Bytes32 {
+        return Bytes32.from(CryptoPrimitives.sha256(withdrawProverHashSource(payload).encodeToByteArray()))
+    }
+
+    public fun finalWithdrawPayloadHash(
+        payload: WithdrawPayload,
+        proofBytes: ByteArray
+    ): Bytes32 = Bytes32.from(
+        CryptoPrimitives.sha256(
+            buildString {
+                appendLine(payload.version)
+                appendLine(Hex.encode(proofBytes))
+                appendLine(payload.root.toHex())
+                appendLine(payload.input.nullifier.toHex())
+                appendLine(payload.input.amount.value.toString())
+                appendLine(payload.transparentRecipient)
+                appendLine(payload.chainId)
+                append(payload.expiresAtUnix)
+            }.encodeToByteArray()
+        )
+    )
+
+    public fun disclosureDigest(
+        assetId: AssetId,
+        amount: BaseUnits,
+        recipient: String,
+        memo: String?
+    ): Bytes32 {
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { data ->
+            data.writeUTF(assetId.value)
+            data.writeUTF(amount.value.toString())
+            data.writeUTF(recipient)
+            data.writeBoolean(memo != null)
+            if (memo != null) data.writeUTF(memo)
+        }
+        return Bytes32.from(CryptoPrimitives.sha256(domain("clairveil/disclosure/v1"), out.toByteArray()))
+    }
+
+    internal fun transferHashSource(payload: TransferPayload): String = buildString {
+        fun write(value: String) {
+            append(value)
+            append('\n')
+        }
+        fun writeSlice(values: List<String>) {
+            write(values.size.toString())
+            values.forEach(::write)
+        }
+        fun writeIntSlice(values: List<Int>) {
+            write(values.size.toString())
+            values.forEach { write(it.toString()) }
+        }
+
+        val assetIdHex = GoClairveilCompat.canonicalHex(payload.assetField())
+        write(payload.version)
+        write(payload.creator)
+        write(payload.root.toHex())
+        write(assetIdHex)
+        write(payload.userPrivacyPolicy.toString())
+        write(payload.userDisclosureMode.toString())
+        write(payload.preparedUserDisclosure.digest?.toHex().orEmpty())
+        write(Hex.encode(payload.preparedUserDisclosure.targetPubKey))
+        write(Hex.encode(payload.preparedUserDisclosure.payload))
+        write(payload.preparedAuditDisclosure.digest?.toHex().orEmpty())
+        write(Hex.encode(payload.preparedAuditDisclosure.targetPubKey))
+        write(Hex.encode(payload.preparedAuditDisclosure.payload))
+        write(payload.inputs.size.toString())
+        payload.inputs.forEach { input ->
+            val note = input.note ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Prepared transfer input is missing its note witness")
+            write(input.amount.value.toString())
+            write(GoClairveilCompat.canonicalHex(note.randomness))
+            write(GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)))
+            write(GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)))
+            writeSlice(input.merklePath.siblings.map { it.toHex() })
+            writeIntSlice(input.merklePath.helpers())
+            write(Hex.encode(input.noteHashSignature))
+            write(input.nullifier.toHex())
+        }
+        write(payload.outputs.size.toString())
+        payload.outputs.forEach { output ->
+            write(output.note.amount.value.toString())
+            write(GoClairveilCompat.canonicalHex(output.note.randomness))
+            write(GoClairveilCompat.encodePointHex(EdwardsPoint(output.note.receiverSpendPubKeyX, output.note.receiverSpendPubKeyY)))
+            write(GoClairveilCompat.encodePointHex(EdwardsPoint(output.note.receiverViewPubKeyX, output.note.receiverViewPubKeyY)))
+            write(output.commitment.toHex())
+        }
+        writeSlice(payload.outputs.map { Hex.encode(it.encryptedNote.toByteArray()) })
+    }
+
+    internal fun withdrawProverHashSource(payload: WithdrawPayload): String = buildString {
+        fun write(value: String) {
+            append(value)
+            append('\n')
+        }
+        fun writeSlice(values: List<String>) {
+            write(values.size.toString())
+            values.forEach(::write)
+        }
+        fun writeIntSlice(values: List<Int>) {
+            write(values.size.toString())
+            values.forEach { write(it.toString()) }
+        }
+        val note = payload.input.note
+            ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Prepared withdraw input is missing its note witness")
+        write(payload.version)
+        write(payload.root.toHex())
+        write(payload.input.nullifier.toHex())
+        write(payload.input.amount.value.toString())
+        write(payload.assetDenom)
+        write(GoClairveilCompat.canonicalHex(note.assetField))
+        write(payload.transparentRecipient)
+        write(Hex.encode(payload.effectiveRecipientBytes()))
+        write(payload.chainId)
+        write(payload.expiresAtUnix.toString())
+        write(GoClairveilCompat.canonicalHex(note.randomness))
+        write(GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)))
+        write(GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)))
+        writeSlice(payload.input.merklePath.siblings.map { it.toHex() })
+        writeIntSlice(payload.input.merklePath.helpers())
+        write(Hex.encode(payload.spendNoteHashSignature))
+    }
+
+    private fun writeInput(data: DataOutputStream, input: TransferInput) {
+        data.writeUTF(input.assetId.value)
+        data.writeUTF(input.amount.value.toString())
+        data.write(input.commitment.toByteArray())
+        data.write(input.nullifier.toByteArray())
+        data.write(input.merklePath.root.toByteArray())
+        data.writeLong(input.merklePath.leafIndex)
+        data.writeInt(input.merklePath.siblings.size)
+        input.merklePath.siblings.forEach { data.write(it.toByteArray()) }
+    }
+
+    private fun writeOutput(data: DataOutputStream, output: TransferOutput) {
+        data.writeUTF(output.note.assetId.value)
+        data.writeUTF(output.note.amount.value.toString())
+        data.write(output.commitment.toByteArray())
+        val encrypted = output.encryptedNote.toByteArray()
+        data.writeInt(encrypted.size)
+        data.write(encrypted)
+    }
+
+    private fun writeDisclosure(data: DataOutputStream, disclosure: DisclosurePayload?) {
+        data.writeBoolean(disclosure != null)
+        if (disclosure != null) {
+            data.writeUTF(disclosure.version)
+            data.writeUTF(disclosure.assetId.value)
+            data.writeUTF(disclosure.amount.value.toString())
+            data.writeUTF(disclosure.recipient)
+            data.writeBoolean(disclosure.memo != null)
+            if (disclosure.memo != null) data.writeUTF(disclosure.memo)
+            data.write(disclosure.digest.toByteArray())
+        }
+    }
+
+    private fun TransferPayload.assetField(): java.math.BigInteger =
+        inputs.firstOrNull()?.note?.assetField
+            ?: outputs.firstOrNull()?.note?.assetField
+            ?: assetId?.let { GoClairveilCompat.hashString(it.value) }
+            ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer payload is missing an asset id")
+
+    internal fun MerklePath.helpers(): List<Int> =
+        pathHelper.takeIf { it.isNotEmpty() }
+            ?: List(siblings.size) { depth -> ((leafIndex ushr depth) and 1L).toInt() }
+
+    internal fun WithdrawPayload.effectiveRecipientBytes(): ByteArray =
+        recipientBytes.takeIf { it.isNotEmpty() } ?: Bech32.decode(transparentRecipient).second
+}

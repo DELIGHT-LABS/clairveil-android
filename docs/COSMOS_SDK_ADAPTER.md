@@ -1,0 +1,206 @@
+# Cosmos SDK Adapter
+
+## Purpose
+
+`io.clairveil.cosmos` exists for chains exposing the Clairveil module through Cosmos SDK APIs.
+
+It should support the current local Clairveil prototype and any future Cosmos-facing deployments.
+This is the first stable chain adapter package inside `io.clairveil:clairveil-android`.
+
+## Responsibilities
+
+```text
+Query:
+  tree_state
+  audit_config
+  disclosure_config
+  circuit_config
+  events
+  nullifier
+  merkle_path
+  transparent bank balance
+  account_number / sequence
+
+Submit:
+  MsgDeposit
+  MsgTransfer
+  MsgWithdraw
+  TxBody
+  AuthInfo
+  SignDoc
+  TxRaw
+  broadcast
+  tx lookup
+```
+
+The privacy module queries are gRPC services exposed through REST/gRPC-gateway. For Android
+sample/dev usage, this means normal HTTP calls to the LCD/API endpoint, for example:
+
+```text
+GET http://127.0.0.1:1317/clairveil/privacy/v1/events
+```
+
+## APIs From Prototype
+
+Current `multichain-android` uses:
+
+```text
+/clairveil/privacy/v1/tree_state
+/clairveil/privacy/v1/audit_config
+/clairveil/privacy/v1/disclosure_config
+/clairveil/privacy/v1/circuit_config
+/clairveil/privacy/v1/events
+/clairveil/privacy/v1/nullifier/{nullifier}
+/clairveil/privacy/v1/merkle_path/{commitment}
+/cosmos/bank/v1beta1/balances/{address}
+/cosmos/base/tendermint/v1beta1/node_info
+/cosmos/auth/v1beta1/account_info/{address}
+/cosmos/tx/v1beta1/txs
+```
+
+If a dev chain exposes only `/cosmos/auth/v1beta1/accounts/{address}`, support it as a fallback
+adapter detail, not as the preferred contract.
+
+These should be implemented behind:
+
+```kotlin
+interface ClairveilCosmosApi {
+    suspend fun getChainReport(): CosmosChainReport
+    suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage
+    suspend fun isNullifierUsed(nullifier: Bytes32): Boolean
+    suspend fun getMerklePath(commitment: Bytes32): MerklePath
+    suspend fun getAccountInfo(address: String): CosmosAccountInfo
+    suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult
+}
+```
+
+## Transaction Builder
+
+Cosmos-specific transaction building should stay in `io.clairveil.cosmos`, and production bindings
+should be generated from:
+
+```text
+proto/clairveil/privacy/v1/tx.proto
+proto/clairveil/privacy/v1/query.proto
+proto/clairveil/privacy/v1/genesis.proto
+```
+
+Do not hand-maintain message field numbers once generated proto bindings are available.
+
+```kotlin
+class CosmosClairveilTxBuilder {
+    fun buildDepositMsg(...)
+    fun buildTransferMsg(...)
+    fun buildWithdrawMsg(...)
+    fun buildSignDoc(...)
+    fun buildTxRaw(...)
+}
+```
+
+This code must not leak into `io.clairveil.core`.
+
+Important message constraints:
+
+```text
+MsgDeposit:
+  creator
+  amount string, e.g. 100uclair
+  note_commitment
+  encrypted_note
+
+MsgTransfer:
+  2 input notes
+  2 output notes
+  user disclosure fields
+  mandatory audit disclosure fields
+
+MsgWithdraw:
+  exact-match note only
+  no output note fields
+  no dummy new_note_commitment
+  no dummy encrypted_note
+```
+
+## Address Model
+
+Cosmos mode may use:
+
+```text
+transparent address: clair1...
+shielded address: clairs1...
+amount: 1uclair
+```
+
+These are Cosmos adapter concerns. Core should receive normalized values where possible.
+
+The reference constants are:
+
+```text
+transparent prefix: clair
+shielded prefix: clairs
+reference denom: uclair
+default local chain-id: clairveil-local-1
+```
+
+Downstream chains may change chain-id, denom, endpoints, fees, and gas policy through config.
+
+## Signer
+
+The adapter should support both:
+
+- SDK signs internally from a provided key.
+- Host wallet signs externally and returns signed bytes.
+
+Suggested interface:
+
+```kotlin
+interface CosmosClairveilSigner {
+    suspend fun signDirect(signDocBytes: ByteArray): ByteArray
+    suspend fun publicKey(): ByteArray
+    suspend fun address(prefix: String): String
+}
+```
+
+The signer address must match the public key used in the Cosmos tx sign doc. If it does not,
+broadcast fails with signer/pubkey mismatch errors.
+
+## Event Scanning
+
+Current Clairveil note scan reads the privacy event feed through REST:
+
+```text
+GET /clairveil/privacy/v1/events
+```
+
+Scan logic:
+
+```text
+1. Fetch privacy events with pagination.
+2. For deposit events, read encrypted_note.
+3. For shielded_transfer events, read cipher_text_1 and cipher_text_2.
+4. Try to decrypt with the wallet root seed/viewing material.
+5. Store only successfully decrypted notes.
+6. Query nullifier status to mark spent notes.
+7. Persist height/tx hash/cursor for rescan and rollback.
+```
+
+Event fetching belongs to `io.clairveil.cosmos`. Note decryption and merge helpers belong to
+`io.clairveil.core` and `io.clairveil.storage`.
+
+## Local Development
+
+The local prototype currently uses:
+
+```text
+LCD/API: http://127.0.0.1:1317
+Prover:  http://127.0.0.1:8080
+```
+
+For Android devices this may require:
+
+```text
+adb reverse tcp:1317 tcp:1317
+adb reverse tcp:8080 tcp:8080
+```
+
+This should be sample-app configuration, not core library behavior.

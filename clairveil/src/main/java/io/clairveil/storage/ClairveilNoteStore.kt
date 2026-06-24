@@ -1,0 +1,144 @@
+package io.clairveil.storage
+
+import io.clairveil.core.AssetId
+import io.clairveil.core.BaseUnits
+import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilNote
+import io.clairveil.core.ClairveilNoteCodec
+import io.clairveil.core.Hex
+import io.clairveil.core.MerklePath
+import io.clairveil.core.NoteSource
+import io.clairveil.core.ScanCursor
+
+public enum class NoteSpendState {
+    SPENDABLE,
+    SPENT
+}
+
+public data class StoredNote(
+    public val chainId: String,
+    public val commitment: Bytes32,
+    public val note: ClairveilNote,
+    public val state: NoteSpendState = NoteSpendState.SPENDABLE,
+    public val merklePath: MerklePath? = null,
+    public val nullifier: Bytes32? = null,
+    public val source: NoteSource? = note.source,
+    public val spentAtHeightOrBlock: Long? = null
+) {
+    init {
+        require(chainId.isNotBlank()) { "chainId must not be blank" }
+    }
+}
+
+public interface ClairveilNoteStore {
+    public suspend fun upsert(notes: List<StoredNote>)
+    public suspend fun markSpent(nullifiers: List<Bytes32>)
+    public suspend fun listSpendable(assetId: AssetId): List<StoredNote>
+    public suspend fun getCursor(chainId: String): ScanCursor?
+    public suspend fun setCursor(chainId: String, cursor: ScanCursor)
+    public suspend fun rollbackTo(heightOrBlock: Long)
+}
+
+public object StoredNoteSerializer {
+    public fun serializeNote(note: ClairveilNote): String = Hex.encode(ClairveilNoteCodec.encode(note))
+
+    public fun deserializeNote(encoded: String): ClairveilNote = ClairveilNoteCodec.decode(Hex.decode(encoded))
+}
+
+public object NoteMergeHelper {
+    public fun merge(existing: List<StoredNote>, incoming: List<StoredNote>): List<StoredNote> {
+        val byCommitment = LinkedHashMap<Bytes32, StoredNote>()
+        existing.forEach { byCommitment[it.commitment] = it }
+        incoming.forEach { note ->
+            val old = byCommitment[note.commitment]
+            byCommitment[note.commitment] = if (old == null) {
+                note
+            } else {
+                note.copy(
+                    state = if (old.state == NoteSpendState.SPENT) NoteSpendState.SPENT else note.state,
+                    spentAtHeightOrBlock = old.spentAtHeightOrBlock ?: note.spentAtHeightOrBlock,
+                    merklePath = note.merklePath ?: old.merklePath,
+                    nullifier = note.nullifier ?: old.nullifier
+                )
+            }
+        }
+        return byCommitment.values.toList()
+    }
+
+    public fun markSpent(notes: List<StoredNote>, nullifiers: List<Bytes32>): List<StoredNote> {
+        if (nullifiers.isEmpty()) return notes
+        val spent = nullifiers.toSet()
+        return notes.map { note ->
+            if (note.nullifier != null && note.nullifier in spent) {
+                note.copy(state = NoteSpendState.SPENT)
+            } else {
+                note
+            }
+        }
+    }
+
+    public fun rollback(notes: List<StoredNote>, heightOrBlock: Long): List<StoredNote> {
+        return notes.filter { note ->
+            val height = note.source?.height
+            height == null || height <= heightOrBlock
+        }
+    }
+}
+
+public class InMemoryClairveilNoteStore : ClairveilNoteStore {
+    private val notesByCommitment = LinkedHashMap<Bytes32, StoredNote>()
+    private val cursorsByChain = LinkedHashMap<String, ScanCursor>()
+
+    override suspend fun upsert(notes: List<StoredNote>) {
+        synchronized(this) {
+            NoteMergeHelper.merge(notesByCommitment.values.toList(), notes)
+                .also {
+                    notesByCommitment.clear()
+                    it.forEach { note -> notesByCommitment[note.commitment] = note }
+                }
+        }
+    }
+
+    override suspend fun markSpent(nullifiers: List<Bytes32>) {
+        synchronized(this) {
+            NoteMergeHelper.markSpent(notesByCommitment.values.toList(), nullifiers)
+                .also {
+                    notesByCommitment.clear()
+                    it.forEach { note -> notesByCommitment[note.commitment] = note }
+                }
+        }
+    }
+
+    override suspend fun listSpendable(assetId: AssetId): List<StoredNote> {
+        return synchronized(this) {
+            notesByCommitment.values
+                .filter { it.note.assetId == assetId && it.state == NoteSpendState.SPENDABLE }
+                .sortedBy { it.note.amount.value }
+        }
+    }
+
+    override suspend fun getCursor(chainId: String): ScanCursor? {
+        return synchronized(this) { cursorsByChain[chainId] }
+    }
+
+    override suspend fun setCursor(chainId: String, cursor: ScanCursor) {
+        synchronized(this) {
+            cursorsByChain[chainId] = cursor
+        }
+    }
+
+    override suspend fun rollbackTo(heightOrBlock: Long) {
+        synchronized(this) {
+            NoteMergeHelper.rollback(notesByCommitment.values.toList(), heightOrBlock)
+                .also {
+                    notesByCommitment.clear()
+                    it.forEach { note -> notesByCommitment[note.commitment] = note }
+                }
+            cursorsByChain.entries.removeIf { it.value.heightOrBlock > heightOrBlock }
+        }
+    }
+
+    public suspend fun totalSpendable(assetId: AssetId): BaseUnits {
+        return listSpendable(assetId).fold(BaseUnits.ZERO) { acc, note -> acc + note.note.amount }
+    }
+}

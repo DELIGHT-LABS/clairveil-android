@@ -1,0 +1,54 @@
+package io.clairveil.prover
+
+import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilErrorCode
+import io.clairveil.core.ClairveilException
+
+public class HttpClairveilProverClient(
+    baseUrl: String,
+    private val authTokenProvider: (() -> String?)? = null,
+    private val timeoutMillis: Long = 30_000,
+    private val transport: ProverHttpTransport = JavaNetProverHttpTransport()
+) : ClairveilProverClient {
+    private val endpoint = baseUrl.trimEnd('/')
+
+    override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
+        val body = ProverJson.encodeTransferRequest(request)
+        val response = transport.postJson(
+            url = "$endpoint/v1/prover/transfer",
+            body = body,
+            headers = authHeaders(),
+            timeoutMillis = timeoutMillis
+        )
+        return ProverJson.decodeTransferProof(response).also { proof ->
+            validateHash(expected = request.payloadHash, actual = proof.payloadHash)
+        }
+    }
+
+    override suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof {
+        val body = ProverJson.encodeWithdrawRequest(request)
+        val response = transport.postJson(
+            url = "$endpoint/v1/prover/withdraw",
+            body = body,
+            headers = authHeaders(),
+            timeoutMillis = timeoutMillis
+        )
+        return ProverJson.decodeWithdrawProof(response).also { proof ->
+            validateHash(expected = request.payloadHash, actual = proof.payloadHash)
+        }
+    }
+
+    private fun authHeaders(): Map<String, String> {
+        val token = authTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        return mapOf("Authorization" to "Bearer $token")
+    }
+
+    private fun validateHash(expected: Bytes32, actual: Bytes32) {
+        if (expected != actual) {
+            throw ClairveilException(
+                ClairveilErrorCode.PROVER_PAYLOAD_HASH_MISMATCH,
+                "Prover response payload hash does not match request"
+            )
+        }
+    }
+}
