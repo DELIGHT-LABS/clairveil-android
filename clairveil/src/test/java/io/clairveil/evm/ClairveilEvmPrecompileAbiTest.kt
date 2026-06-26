@@ -148,9 +148,9 @@ class ClairveilEvmPrecompileAbiTest {
 
         val nullifiersArrayBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 2)
         assertEquals(2, readWordInt(call.data, nullifiersArrayBase))
-        assertEquals(96, readWordInt(call.data, nullifiersArrayBase + EvmAbi.WORD_SIZE))
+        assertEquals(64, readWordInt(call.data, nullifiersArrayBase + EvmAbi.WORD_SIZE))
 
-        val firstNullifierBase = nullifiersArrayBase + 96
+        val firstNullifierBase = nullifiersArrayBase + EvmAbi.WORD_SIZE + 64
         assertEquals(Bytes32.SIZE, readWordInt(call.data, firstNullifierBase))
         assertArrayEquals(
             nullifier.toByteArray(),
@@ -187,6 +187,7 @@ class ClairveilEvmPrecompileAbiTest {
     @Test
     fun withdrawAdapterEncodesRecipientAsAddress() {
         val recipient = "0x1000000000000000000000000000000000000102"
+        val newNoteCommitment = bytes32(0x04).toByteArray()
         val payload = WithdrawPayload(
             root = bytes32(0x22),
             input = TransferInput(
@@ -200,7 +201,7 @@ class ClairveilEvmPrecompileAbiTest {
             assetDenom = "utest",
             chainId = "test-chain",
             expiresAtUnix = 1234,
-            newNoteCommitment = byteArrayOf(0x04, 0x05, 0x06),
+            newNoteCommitment = newNoteCommitment,
             encryptedNote = byteArrayOf(0x07, 0x08)
         )
 
@@ -220,12 +221,15 @@ class ClairveilEvmPrecompileAbiTest {
         assertArrayEquals(ByteArray(12) + Hex.decode(recipient), addressWord)
 
         val newNoteBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 3)
-        assertEquals(3, readWordInt(call.data, newNoteBase))
-        assertArrayEquals(byteArrayOf(0x04, 0x05, 0x06), call.data.copyOfRange(newNoteBase + EvmAbi.WORD_SIZE, newNoteBase + EvmAbi.WORD_SIZE + 3))
+        assertEquals(Bytes32.SIZE, readWordInt(call.data, newNoteBase))
+        assertArrayEquals(
+            newNoteCommitment,
+            call.data.copyOfRange(newNoteBase + EvmAbi.WORD_SIZE, newNoteBase + EvmAbi.WORD_SIZE + Bytes32.SIZE)
+        )
     }
 
     @Test
-    fun withdrawAdapterKeepsLegacyOutputFieldsEmptyByDefault() {
+    fun withdrawAdapterFillsLegacyOutputFieldsWithProtocolPlaceholders() {
         val payload = WithdrawPayload(
             root = bytes32(0x22),
             input = TransferInput(
@@ -246,8 +250,19 @@ class ClairveilEvmPrecompileAbiTest {
         val newNoteBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 3)
         val encryptedNoteBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 4)
 
-        assertEquals(0, readWordInt(call.data, newNoteBase))
-        assertEquals(0, readWordInt(call.data, encryptedNoteBase))
+        assertEquals(Bytes32.SIZE, readWordInt(call.data, newNoteBase))
+        assertArrayEquals(
+            ByteArray(Bytes32.SIZE),
+            call.data.copyOfRange(newNoteBase + EvmAbi.WORD_SIZE, newNoteBase + EvmAbi.WORD_SIZE + Bytes32.SIZE)
+        )
+        assertEquals(Bytes32.SIZE, readWordInt(call.data, encryptedNoteBase))
+        assertArrayEquals(
+            ByteArray(Bytes32.SIZE),
+            call.data.copyOfRange(
+                encryptedNoteBase + EvmAbi.WORD_SIZE,
+                encryptedNoteBase + EvmAbi.WORD_SIZE + Bytes32.SIZE
+            )
+        )
     }
 
     @Test

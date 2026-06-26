@@ -6,6 +6,8 @@ import io.clairveil.core.ClairveilException
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
+import io.clairveil.core.protocolEncryptedNote
+import io.clairveil.core.protocolNewNoteCommitment
 import java.math.BigInteger
 
 public class ClairveilEvmPrecompileAbiAdapter(
@@ -57,8 +59,8 @@ public class ClairveilEvmPrecompileAbiAdapter(
                 EvmAbi.Value.BytesValue(proofBytes),
                 EvmAbi.Value.BytesValue(payload.root.toByteArray()),
                 EvmAbi.Value.BytesValue(payload.input.nullifier.toByteArray()),
-                EvmAbi.Value.BytesValue(payload.newNoteCommitment),
-                EvmAbi.Value.BytesValue(payload.encryptedNote),
+                EvmAbi.Value.BytesValue(payload.protocolNewNoteCommitment()),
+                EvmAbi.Value.BytesValue(payload.protocolEncryptedNote()),
                 EvmAbi.Value.StringValue(formatCoin(payload.input.amount.value, payload.assetDenom)),
                 EvmAbi.Value.AddressValue(ClairveilEvmAddressCodec.withdrawRecipientBytes(payload)),
                 EvmAbi.Value.StringValue(payload.chainId),
