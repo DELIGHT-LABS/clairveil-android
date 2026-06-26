@@ -53,8 +53,9 @@ The current Clairveil EVM adapter follows the `private/introduce-privacy` precom
 - [Architecture](docs/ARCHITECTURE.md)
 - [Module Design](docs/MODULE_DESIGN.md)
 - [Clairveil EVM Precompile](docs/EVM_PRECOMPILE.md)
+- [Android EVM Privacy Integration Guide](docs/ANDROID_EVM_PRIVACY_INTEGRATION.md)
+- [Android EVM Privacy Integration Guide (KR)](docs/ANDROID_EVM_PRIVACY_INTEGRATION_KR.md)
 - [Cosmos SDK Adapter](docs/COSMOS_SDK_ADAPTER.md)
-- [Porting From multichain-android](docs/PORTING_FROM_MULTICHAIN_ANDROID.md)
 - [Distribution and R8](docs/DISTRIBUTION_AND_R8.md)
 - [Validation Summary](docs/VALIDATION_SUMMARY.md)
 
@@ -77,19 +78,17 @@ clairveil/src/main/java/io/clairveil/cosmos
 clairveil/src/main/java/io/clairveil/storage
 clairveil/src/main/java/io/clairveil/conformance
 clairveil/src/main/java/io/clairveil/evm
-app/src/main/java/io/clairveil/sample
 ```
 
 Local verification:
 
 ```bash
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:test :app:test
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:assembleRelease :app:assembleDebug
+ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:test
+ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:assembleRelease
 ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-The `:clairveil` module publishes the single artifact `io.clairveil:clairveil-android`. The `:app`
-module is a small sample app that depends on `project(":clairveil")` and exercises the SDK locally.
+The `:clairveil` module publishes the single artifact `io.clairveil:clairveil-android`.
 
 The Cosmos transaction path is wired through `CosmosTxEncoder` so generated
 `clairveil.privacy.v1` protobuf bindings can be added without leaking chain-specific encoding into
