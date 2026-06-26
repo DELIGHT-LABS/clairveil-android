@@ -222,7 +222,7 @@ Minimum checks:
 
 ## Current Prototype Mapping
 
-From `multichain-android`:
+Prototype mapping:
 
 - `ClairveilCrypto.kt` mostly becomes `io.clairveil.core`.
 - `ClairveilTxBroadcaster.kt` becomes `io.clairveil.cosmos` only.

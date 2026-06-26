@@ -126,7 +126,7 @@ Allowed here:
 - rollback/rescan helper.
 
 Do not force Room. Production wallets should implement the interface using their own encrypted
-storage policy. A Room implementation can live in a sample app first.
+storage policy. A Room implementation can live in an optional integration test app if needed.
 
 ## Prover Package
 
