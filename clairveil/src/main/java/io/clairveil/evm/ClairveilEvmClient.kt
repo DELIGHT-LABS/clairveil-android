@@ -25,6 +25,7 @@ import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawSubmitRequest
+import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.CosmosAmountParser
 import io.clairveil.cosmos.HttpClairveilCosmosApi
@@ -80,10 +81,11 @@ public class ClairveilEvmClient(
         val page = scanEvents(cursor)
         val scan = eventDecryptor.decrypt(page.events, material)
         val stored = scan.recoveredNotes.map { recovered ->
+            val note = recovered.note.withResolvedAssetId(AssetId(config.denom))
             StoredNote(
                 chainId = config.chainId,
                 commitment = recovered.commitment,
-                note = recovered.note,
+                note = note,
                 source = recovered.source
             )
         }

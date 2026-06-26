@@ -79,7 +79,7 @@ internal object EvmAbi {
         }
         return (0 until count.toInt()).map { index ->
             val elementOffset = readOffset(data, arrayBase + WORD_SIZE + index * WORD_SIZE)
-            readDynamicBytes(data, arrayBase + elementOffset)
+            readDynamicBytes(data, arrayBase + WORD_SIZE + elementOffset)
         }
     }
 
@@ -125,7 +125,7 @@ internal object EvmAbi {
     private fun encodeDynamicBytesArray(values: List<ByteArray>): ByteArray {
         val heads = ArrayList<ByteArray>(values.size + 1)
         val tails = ArrayList<ByteArray>(values.size)
-        var dynamicOffset = WORD_SIZE + values.size * WORD_SIZE
+        var dynamicOffset = values.size * WORD_SIZE
         heads += encodeUint(BigInteger.valueOf(values.size.toLong()), 256)
         for (value in values) {
             val encoded = encodeDynamicBytes(value)

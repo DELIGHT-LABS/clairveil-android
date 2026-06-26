@@ -1,6 +1,5 @@
 package io.clairveil.evm
 
-import com.sun.net.httpserver.HttpServer
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
@@ -18,12 +17,13 @@ import io.clairveil.cosmos.CosmosChainReport
 import io.clairveil.cosmos.CosmosEventPage
 import io.clairveil.cosmos.CosmosScanCursor
 import io.clairveil.cosmos.CosmosTxResult
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
-import java.net.InetSocketAddress
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
@@ -109,42 +109,37 @@ class ClairveilEvmClientTest {
         )
         val embeddedRaw = byteArrayOf(0x02, 0x7f) + call.data + byteArrayOf(0x01, 0x02, 0x03)
         check(ClairveilEvmPrivacyCallDecoder.decode(embeddedRaw.copyOfRange(2, embeddedRaw.size)) is ClairveilEvmPrivacyCall.Deposit)
-        val requestQuery = AtomicReference<String>()
-        val server = HttpServer.create(InetSocketAddress(0), 0)
-        server.createContext("/cosmos/tx/v1beta1/txs") { exchange ->
-            requestQuery.set(exchange.requestURI.rawQuery)
-            val body = """
+        val body = """
+            {
+              "tx_responses": [
                 {
-                  "tx_responses": [
-                    {
-                      "height": "21",
-                      "txhash": "ABCDEF",
-                      "code": 0,
-                      "tx": {
-                        "body": {
-                          "messages": [
-                            {
-                              "@type": "/cosmos.evm.vm.v1.MsgEthereumTx",
-                              "raw": "0x${Hex.encode(embeddedRaw)}"
-                            }
-                          ]
-                        }
-                      },
-                      "events": [
+                  "height": "21",
+                  "txhash": "ABCDEF",
+                  "code": 0,
+                  "tx": {
+                    "body": {
+                      "messages": [
                         {
-                          "type": "ethereum_tx",
-                          "attributes": [
-                            { "key": "ethereumTxHash", "value": "0xethhash", "index": true }
-                          ]
+                          "@type": "/cosmos.evm.vm.v1.MsgEthereumTx",
+                          "raw": "0x${Hex.encode(embeddedRaw)}"
                         }
+                      ]
+                    }
+                  },
+                  "events": [
+                    {
+                      "type": "ethereum_tx",
+                      "attributes": [
+                        { "key": "ethereumTxHash", "value": "0xethhash", "index": true }
                       ]
                     }
                   ]
                 }
-            """.trimIndent()
-            exchange.sendResponseHeaders(200, body.toByteArray().size.toLong())
-            exchange.responseBody.use { it.write(body.toByteArray()) }
-        }
+              ]
+            }
+        """.trimIndent()
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body))
         server.start()
         try {
             val rpc = RecordingRpc(
@@ -155,7 +150,7 @@ class ClairveilEvmClientTest {
             val client = ClairveilEvmClient.create(
                 config = ClairveilEvmConfig(
                     rpcUrl = "https://rpc.example",
-                    restEndpoint = "http://127.0.0.1:${server.address.port}",
+                    restEndpoint = server.url("/").toString(),
                     chainId = "test-chain",
                     accountPrefix = "test",
                     shieldedAddressPrefix = "clairs",
@@ -175,7 +170,7 @@ class ClairveilEvmClientTest {
             assertEquals(1, rpc.logRequests.size)
             assertEquals(1, page.events.size)
             assertEquals(26L, page.nextCursor?.heightOrBlock)
-            check(requestQuery.get().orEmpty().contains("ethereum_tx.recipient"))
+            assertTrue(server.takeRequest().requestUrl?.query.orEmpty().contains("ethereum_tx.recipient"))
 
             val event = page.events.single() as NormalizedPrivacyEvent.Deposit
             assertEquals(21L, event.heightOrBlock)
@@ -184,7 +179,7 @@ class ClairveilEvmClientTest {
             assertArrayEquals(encryptedNote.nonce, event.encryptedNote.nonce)
             assertArrayEquals(encryptedNote.ciphertext, event.encryptedNote.ciphertext)
         } finally {
-            server.stop(0)
+            server.shutdown()
         }
     }
 
