@@ -37,6 +37,16 @@ public data class ClairveilNote(
     }
 }
 
+public fun ClairveilNote.matchesAssetId(assetId: AssetId): Boolean =
+    this.assetId == assetId || assetField == GoClairveilCompat.hashString(assetId.value)
+
+public fun ClairveilNote.withResolvedAssetId(assetId: AssetId): ClairveilNote =
+    if (matchesAssetId(assetId) && this.assetId != assetId) {
+        copy(assetId = assetId)
+    } else {
+        this
+    }
+
 public data class EncryptedNote(
     public val version: String,
     public val recipientKey: Bytes32,

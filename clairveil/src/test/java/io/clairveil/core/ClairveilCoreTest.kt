@@ -3,6 +3,7 @@ package io.clairveil.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
 
@@ -64,6 +65,19 @@ class ClairveilCoreTest {
     }
 
     @Test
+    fun decodedFieldOnlyNoteCanResolveConfiguredAssetId() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val note = core.createNote(AssetId("atokrw"), BaseUnits.of(7), material.shieldedAddress)
+
+        val decoded = ClairveilNoteCodec.decode(ClairveilNoteCodec.encode(note))
+        val resolved = decoded.withResolvedAssetId(AssetId("atokrw"))
+
+        assertEquals(AssetId("atokrw"), resolved.assetId)
+        assertEquals(note.assetField, resolved.assetField)
+        assertEquals(core.noteCommitment(note), core.noteCommitment(resolved))
+    }
+
+    @Test
     fun matchesGoPrivacyWalletGoldenVector() {
         val material = core.derivePrivacyMaterial(
             RootSeed.fromBytes(Hex.decode("0b6c625559e0a67f6b3527c0fe826e29d113c7e20065a5ed8ccf1acf08a5234c")),
@@ -108,6 +122,64 @@ class ClairveilCoreTest {
         val selected = ClairveilPlanner.planWithdraw(listOf(spendable), AssetId("uclair"), BaseUnits.of(42))
 
         assertEquals(spendable.commitment, selected.commitment)
+    }
+
+    @Test
+    fun transferPlannerSelectsSmallestSufficientFinalPair() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val plan = ClairveilPlanner.planTransferStep(
+            spendableNotes = listOf(
+                spendableNote(material, amount = 4),
+                spendableNote(material, amount = 7),
+                spendableNote(material, amount = 20)
+            ),
+            recipient = TransferRecipient(
+                address = material.shieldedAddress,
+                assetId = AssetId("uclair"),
+                amount = BaseUnits.of(10)
+            ),
+            changeAddress = material.shieldedAddress
+        )
+
+        assertEquals(TransferPlanAction.FINAL_TRANSFER, plan.action)
+        assertEquals(BaseUnits.of(11), plan.selectedInputTotal)
+        assertEquals(BaseUnits.of(1), plan.change?.amount)
+    }
+
+    @Test
+    fun transferPlannerRequestsSelfMergeWhenNoPairCanSatisfyTargetYet() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val plan = ClairveilPlanner.planTransferStep(
+            spendableNotes = listOf(
+                spendableNote(material, amount = 1),
+                spendableNote(material, amount = 1),
+                spendableNote(material, amount = 8)
+            ),
+            recipient = TransferRecipient(
+                address = material.shieldedAddress,
+                assetId = AssetId("uclair"),
+                amount = BaseUnits.of(10)
+            ),
+            changeAddress = material.shieldedAddress
+        )
+
+        assertEquals(TransferPlanAction.SELF_MERGE, plan.action)
+        assertEquals(BaseUnits.of(9), plan.selectedInputTotal)
+        assertEquals(BaseUnits.of(9), plan.recipients.single().amount)
+        assertNull(plan.change)
+    }
+
+    @Test
+    fun transferPlannerReportsZeroDummyNeedForSingleLargeNote() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val selection = ClairveilPlanner.selectTransferInputs(
+            spendableNotes = listOf(spendableNote(material, amount = 20)),
+            assetId = AssetId("uclair"),
+            target = BaseUnits.of(10)
+        )
+
+        assertTrue(selection.needsZeroDummy)
+        assertEquals(BaseUnits.ZERO, selection.total)
     }
 
     private fun spendableNote(material: PrivacyMaterial, amount: Long): SpendableNote {
