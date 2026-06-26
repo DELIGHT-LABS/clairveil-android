@@ -1,4 +1,4 @@
-# Porting From multichain-android
+# Implementation Porting Notes
 
 ## Source Files
 
@@ -33,12 +33,12 @@ ClairveilWalletService.kt
   -> remove Cosmos-only wallet source assumptions
 
 ClairveilContract/ViewModel/Screen
-  -> sample app or optional UI layer
+  -> host app or optional UI layer
 ```
 
 ## Current App Boundary
 
-The Multichain sample app should keep wallet-specific dependencies only:
+The host app should keep wallet-specific dependencies only:
 
 ```text
 selected wallet/keyset lookup
@@ -67,7 +67,7 @@ Recommended porting order:
 3. Add conformance fixture tests.
 4. Extract external prover client.
 5. Extract Cosmos REST/query/tx adapter.
-6. Keep current sample app working against local Clairveil.
+6. Keep local verification working against Clairveil.
 7. Add the Clairveil EVM client surface.
 8. Route Clairveil EVM privacy state changes through the EVM precompile ABI.
 ```
@@ -235,17 +235,17 @@ io.clairveil.evm -> EVM ABI calldata
 Do not port the current local endpoint UX into production SDK:
 
 ```text
-restEndpoint = http://127.0.0.1:1317
-proverEndpoint = http://127.0.0.1:8080
-accountPrefix = clair
-denom = uclair
+restEndpoint = <rest-url>
+proverEndpoint = <prover-url>
+accountPrefix = <account-prefix>
+denom = <native-denom>
 ```
 
-Those are sample/dev configuration values.
+Those are app/runtime configuration values.
 
 ## NoteStore Boundary
 
-Do not port the sample app's note cache as the only official storage implementation.
+Do not port a prototype app's note cache as the only official storage implementation.
 
 The reusable SDK should provide:
 
@@ -283,5 +283,5 @@ privacy_prover_http_api_contract.json
 privacy_send_capable_reference_flow.json
 ```
 
-Porting is not complete just because the sample app broadcasts locally. Fixture compatibility is
+Porting is not complete just because a local prototype broadcasts successfully. Fixture compatibility is
 the actual SDK correctness gate.

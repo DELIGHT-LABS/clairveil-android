@@ -33,16 +33,16 @@ Submit:
   tx lookup
 ```
 
-The privacy module queries are gRPC services exposed through REST/gRPC-gateway. For Android
-sample/dev usage, this means normal HTTP calls to the LCD/API endpoint, for example:
+The privacy module queries are gRPC services exposed through REST/gRPC-gateway. Android clients
+call the LCD/API endpoint over normal HTTP, for example:
 
 ```text
-GET http://127.0.0.1:1317/clairveil/privacy/v1/events
+GET <rest-url>/clairveil/privacy/v1/events
 ```
 
-## APIs From Prototype
+## Required REST Surface
 
-Current `multichain-android` uses:
+The adapter expects these endpoints:
 
 ```text
 /clairveil/privacy/v1/tree_state
@@ -189,18 +189,18 @@ Event fetching belongs to `io.clairveil.cosmos`. Note decryption and merge helpe
 
 ## Local Development
 
-The local prototype currently uses:
+Local tests should receive endpoint values from their environment:
 
 ```text
-LCD/API: http://127.0.0.1:1317
-Prover:  http://127.0.0.1:8080
+LCD/API: <rest-url>
+Prover:  <prover-url>
 ```
 
-For Android devices this may require:
+For Android devices, local-node testing may require device-specific routing such as `adb reverse`
+or a LAN-reachable host address. Keep those values in local test documentation, not in SDK behavior.
 
 ```text
-adb reverse tcp:1317 tcp:1317
-adb reverse tcp:8080 tcp:8080
+adb reverse tcp:<device-port> tcp:<host-port>
 ```
 
-This should be sample-app configuration, not core library behavior.
+This should be local test configuration, not core library behavior.

@@ -122,7 +122,7 @@ Good:
 public transport interfaces
 default lightweight HTTP implementation
 host-app injection points
-Room only in sample app
+Room only in optional integration code
 EVM ABI behind adapter interfaces
 ```
 
@@ -216,7 +216,7 @@ data class TransferProverRequest(
 
 ## Minified Release Test
 
-Every release should test a sample app with:
+Every release should test a minified Android consumer with:
 
 ```kotlin
 release {
