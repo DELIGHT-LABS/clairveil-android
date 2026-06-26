@@ -111,6 +111,7 @@ public class HttpClairveilCosmosApi(
             }
             add("event_types=deposit")
             add("event_types=shielded_transfer")
+            add("event_types=withdraw")
         }
         val query = queryParts.joinToString(prefix = if (queryParts.isNotEmpty()) "?" else "", separator = "&")
         val response = transport.get("$base/clairveil/privacy/v1/events$query", timeoutMillis)
@@ -236,6 +237,22 @@ public class HttpClairveilCosmosApi(
                     nullifiers = nullifiers
                 )
             }
+            "withdraw", "msg_withdraw" -> {
+                val nullifier = json.optString("nullifier")
+                    .ifBlank { json.optString("nullifier_hex") }
+                    .ifBlank { attributes["nullifier"].orEmpty() }
+                    .ifBlank { attributes["nullifier_hex"].orEmpty() }
+                    .takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Bytes32.fromHex(it) }.getOrNull() }
+                    ?: return null
+                NormalizedPrivacyEvent.ShieldedTransfer(
+                    heightOrBlock = height,
+                    txHash = txHash,
+                    commitments = emptyList(),
+                    encryptedNotes = emptyList(),
+                    nullifiers = listOf(nullifier)
+                )
+            }
             else -> null
         }
     }
@@ -255,7 +272,7 @@ public class HttpClairveilCosmosApi(
     private fun parseMerklePath(response: String, leafIndex: Long? = null): MerklePath {
         val json = JSONObject(response)
         val path = json.optJSONObject("merkle_path") ?: json.optJSONObject("path") ?: json
-        val siblings = parseBytes32Array(path.optJSONArray("siblings") ?: path.optJSONArray("aunts") ?: path.optJSONArray("path"))
+        val siblings = parseMerkleSiblingArray(path.optJSONArray("siblings") ?: path.optJSONArray("aunts") ?: path.optJSONArray("path"))
         return MerklePath(
             root = Bytes32.fromHex(path.optString("root", path.optString("root_hash"))),
             siblings = siblings,
@@ -285,6 +302,17 @@ public class HttpClairveilCosmosApi(
     private fun parseBytes32Array(array: JSONArray?): List<Bytes32> {
         if (array == null) return emptyList()
         return List(array.length()) { index -> Bytes32.fromHex(array.getString(index)) }
+    }
+
+    private fun parseMerkleSiblingArray(array: JSONArray?): List<Bytes32> {
+        if (array == null) return emptyList()
+        return List(array.length()) { index -> parseMerkleSibling(array.getString(index)) }
+    }
+
+    private fun parseMerkleSibling(value: String): Bytes32 {
+        val clean = value.trim().removePrefix("0x").removePrefix("0X")
+        if (clean.isBlank()) return Bytes32.from(ByteArray(Bytes32.SIZE))
+        return Bytes32.fromHex(clean.padStart(Bytes32.SIZE * 2, '0'))
     }
 
     private fun parseIntArray(array: JSONArray?): List<Int> {
