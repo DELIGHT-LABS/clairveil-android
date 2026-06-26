@@ -281,3 +281,14 @@ public object PayloadHasher {
     internal fun WithdrawPayload.effectiveRecipientBytes(): ByteArray =
         recipientBytes.takeIf { it.isNotEmpty() } ?: Bech32.decode(transparentRecipient).second
 }
+
+internal fun WithdrawPayload.protocolNewNoteCommitment(): ByteArray {
+    val commitment = newNoteCommitment.takeIf { it.isNotEmpty() } ?: ByteArray(Bytes32.SIZE)
+    clairveilRequire(commitment.size == Bytes32.SIZE, ClairveilErrorCode.INVALID_PAYLOAD) {
+        "Withdraw new note commitment must be ${Bytes32.SIZE} bytes, got ${commitment.size}"
+    }
+    return commitment.copyOf()
+}
+
+internal fun WithdrawPayload.protocolEncryptedNote(): ByteArray =
+    encryptedNote.takeIf { it.isNotEmpty() }?.copyOf() ?: ByteArray(Bytes32.SIZE)

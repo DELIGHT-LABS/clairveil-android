@@ -285,7 +285,9 @@ public class ClairveilCore {
             chainId = chainId,
             expiresAtUnix = expiresAtUnix,
             recipientBytes = recipientBytes,
-            spendNoteHashSignature = transferInput.noteHashSignature
+            spendNoteHashSignature = transferInput.noteHashSignature,
+            newNoteCommitment = ByteArray(Bytes32.SIZE),
+            encryptedNote = ByteArray(Bytes32.SIZE)
         )
     }
 
