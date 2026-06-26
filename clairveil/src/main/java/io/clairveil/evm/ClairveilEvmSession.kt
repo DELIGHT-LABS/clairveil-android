@@ -2,6 +2,7 @@ package io.clairveil.evm
 
 import io.clairveil.core.AssetId
 import io.clairveil.core.Bytes32
+import io.clairveil.core.matchesAssetId
 
 public data class ClairveilEvmSession(
     public val account: ClairveilEvmAccount,
@@ -21,7 +22,7 @@ public data class ClairveilEvmSession(
         copy(recoveredNotes = ClairveilEvmNotes.applySpentNullifiers(recoveredNotes, spentNullifiers))
 
     public fun spendableNotes(denom: String): List<ClairveilEvmRecoveredNote> =
-        recoveredNotes.filter { it.spendable() && it.note.assetId == AssetId(denom) }
+        recoveredNotes.filter { it.spendable() && it.note.matchesAssetId(AssetId(denom)) }
 }
 
 public object ClairveilEvmNotes {
@@ -31,7 +32,10 @@ public object ClairveilEvmNotes {
     ): List<ClairveilEvmRecoveredNote> {
         val merged = linkedMapOf<Bytes32, ClairveilEvmRecoveredNote>()
         existing.forEach { note -> merged[note.commitment] = note }
-        scan.notes.forEach { note -> merged[note.commitment] = note }
+        scan.notes.forEach { note ->
+            val previous = merged[note.commitment]
+            merged[note.commitment] = note.copy(isSpent = note.isSpent || previous?.isSpent == true)
+        }
         return applySpentNullifiers(merged.values.toList(), scan.spentNullifiers)
     }
 

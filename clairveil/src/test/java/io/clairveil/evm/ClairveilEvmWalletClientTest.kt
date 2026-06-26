@@ -1,13 +1,17 @@
 package io.clairveil.evm
 
-import com.sun.net.httpserver.HttpServer
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilNoteCodec
+import io.clairveil.core.ClairveilProtocol
+import io.clairveil.core.EdwardsPoint
+import io.clairveil.core.GoClairveilCompat
 import io.clairveil.core.MerklePath
+import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.RootSeed
 import io.clairveil.core.TxResult
@@ -17,13 +21,19 @@ import io.clairveil.cosmos.CosmosChainReport
 import io.clairveil.cosmos.CosmosEventPage
 import io.clairveil.cosmos.CosmosScanCursor
 import io.clairveil.cosmos.CosmosTxResult
+import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.TransferProof
+import io.clairveil.prover.TransferProverRequest
+import io.clairveil.prover.WithdrawProof
+import io.clairveil.prover.WithdrawProverRequest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.math.BigInteger
-import java.net.InetSocketAddress
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
@@ -54,6 +64,32 @@ class ClairveilEvmWalletClientTest {
         assertEquals(BigInteger.valueOf(1_000), emptyBalance.transparentWei)
         assertEquals(BigInteger.ZERO, emptyBalance.shieldedBaseUnits.value)
         assertEquals(BigInteger.valueOf(25), scannedBalance.shieldedBaseUnits.value)
+    }
+
+    @Test
+    fun refreshBalanceCountsDecodedFieldOnlyNotesForConfiguredDenom() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val client = client(balanceWei = BigInteger.valueOf(1_000))
+        val note = core.createNote(
+            assetId = AssetId("utest"),
+            amount = BaseUnits.of(25),
+            recipient = account.material.shieldedAddress
+        )
+        val decoded = ClairveilNoteCodec.decode(ClairveilNoteCodec.encode(note))
+        val recovered = ClairveilEvmRecoveredNote(
+            note = decoded,
+            commitment = core.noteCommitment(decoded),
+            nullifier = core.nullifier(decoded, account.material),
+            txHash = "0xscan",
+            heightOrBlock = 12,
+            isSpent = false
+        )
+
+        val balance = client.refreshBalance(account, scannedNotes = listOf(recovered))
+
+        assertEquals(BigInteger.valueOf(25), balance.shieldedBaseUnits.value)
+        assertEquals(AssetId("utest"), balance.shieldedSpendableNotes.single().note.assetId)
     }
 
     @Test
@@ -102,19 +138,19 @@ class ClairveilEvmWalletClientTest {
 
     @Test
     fun refreshBalancePrefersBankBalanceOverEvmBalance() = runSuspend {
-        val server = HttpServer.create(InetSocketAddress(0), 0)
-        server.createContext("/cosmos/bank/v1beta1/balances/test1account/by_denom") { exchange ->
-            val body = """{"balance":{"denom":"utest","amount":"42"}}"""
-            exchange.sendResponseHeaders(200, body.toByteArray().size.toLong())
-            exchange.responseBody.use { it.write(body.toByteArray()) }
-        }
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"balance":{"denom":"utest","amount":"42"}}""")
+        )
         server.start()
         try {
             val core = ClairveilCore()
             val account = account(core)
             val client = client(
                 balanceWei = BigInteger.valueOf(1_000),
-                restEndpoint = "http://127.0.0.1:${server.address.port}"
+                restEndpoint = server.url("/").toString()
             )
 
             val balance = client.refreshBalance(account, scannedNotes = emptyList())
@@ -122,7 +158,7 @@ class ClairveilEvmWalletClientTest {
             assertEquals(BigInteger.valueOf(42), balance.transparentWei)
             assertEquals("cosmos_bank", balance.transparentSource)
         } finally {
-            server.stop(0)
+            server.shutdown()
         }
     }
 
@@ -173,12 +209,173 @@ class ClairveilEvmWalletClientTest {
         assertTrue(session.recoveredNotes.first { it.commitment == scanned.commitment }.spendable())
     }
 
+    @Test
+    fun sessionMergeDoesNotUnspendRediscoveredNotes() {
+        val core = ClairveilCore()
+        val account = account(core)
+        val spent = recovered(core, account, amount = 11, txHash = "0xold", height = 1).copy(isSpent = true)
+        val rediscovered = spent.copy(isSpent = false, txHash = "0xscan", heightOrBlock = 2)
+        val scan = ClairveilEvmScanResult(
+            eventCount = 1,
+            notes = listOf(rediscovered),
+            spentNullifiers = emptySet(),
+            pagesScanned = 1,
+            nextBlock = null,
+            hasMore = false
+        )
+
+        val session = ClairveilEvmSession(account, listOf(spent)).withScanResult(scan)
+
+        assertTrue(session.recoveredNotes.single { it.commitment == spent.commitment }.isSpent)
+    }
+
+    @Test
+    fun scanNotesMarksRecoveredNoteSpentFromNullifierEndpoint() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val note = core.createNote(
+            assetId = AssetId("utest"),
+            amount = BaseUnits.of(13),
+            recipient = account.material.shieldedAddress
+        )
+        val commitment = core.noteCommitment(note)
+        val nullifier = core.nullifier(note, account.material)
+        val client = client(
+            rpc = RecordingRpc(balanceWei = BigInteger.TEN, latestBlock = 10),
+            api = EventCosmosApi(
+                events = listOf(
+                    NormalizedPrivacyEvent.Deposit(
+                        heightOrBlock = 7,
+                        txHash = "0xdeposit",
+                        commitment = commitment,
+                        encryptedNote = core.encryptNote(note)
+                    )
+                ),
+                usedNullifiers = setOf(nullifier)
+            )
+        )
+
+        val scan = client.scanNotes(
+            account = account,
+            request = ClairveilEvmScanRequest(fromBlock = 0, blockLimit = 100, maxPages = 1)
+        )
+
+        assertEquals(1, scan.notes.size)
+        assertTrue(scan.notes.single().isSpent)
+        assertEquals(setOf(nullifier), scan.spentNullifiers)
+    }
+
+    @Test
+    fun withdrawCanUseReferencePrefixForProverWhileSubmittingChainRecipient() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val note = recovered(core, account, amount = 13, txHash = "0xnote", height = 3)
+        val signer = RecordingSigner()
+        val prover = RecordingProver()
+        val recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+            "0x1000000000000000000000000000000000000202",
+            "maroo"
+        )
+        val client = client(
+            signer = signer,
+            api = PathCosmosApi(),
+            prover = prover,
+            accountPrefix = "maroo",
+            withdrawProverAccountPrefix = "clair"
+        )
+
+        val result = client.withdraw(
+            account = account,
+            transparentRecipient = recipient,
+            amount = BaseUnits.of(13),
+            scannedNotes = listOf(note),
+            expiresAtUnix = 1_900_000_000L,
+            autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = false)
+        )
+
+        assertTrue(prover.lastWithdrawRequest!!.payload.transparentRecipient.startsWith("clair1"))
+        assertEquals(recipient, result.payload.transparentRecipient)
+        assertArrayEquals(result.payload.recipientBytes, prover.lastWithdrawRequest!!.payload.recipientBytes)
+        assertEquals(Bytes32.SIZE, result.payload.newNoteCommitment.size)
+        assertEquals(Bytes32.SIZE, result.payload.encryptedNote.size)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.withdrawSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+    }
+
+    @Test
+    fun withdrawSkipsChainUsedNullifierBeforePlanning() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val usedNote = recovered(core, account, amount = 13, txHash = "0xused", height = 3)
+        val freshNote = recovered(core, account, amount = 13, txHash = "0xfresh", height = 4)
+        val client = client(
+            api = PathCosmosApi(
+                auditConfigJson = account.auditConfigJson(),
+                usedNullifiers = setOf(usedNote.nullifier)
+            )
+        )
+
+        val result = client.withdraw(
+            account = account,
+            transparentRecipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                "0x1000000000000000000000000000000000000202",
+                "test"
+            ),
+            amount = BaseUnits.of(13),
+            scannedNotes = listOf(usedNote, freshNote),
+            expiresAtUnix = 1_900_000_000L,
+            autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = false)
+        )
+
+        assertEquals(freshNote.commitment, result.commitment)
+        assertTrue(result.recoveredNotes.single { it.commitment == usedNote.commitment }.isSpent)
+        assertTrue(result.recoveredNotes.single { it.commitment == freshNote.commitment }.isSpent)
+    }
+
+    @Test
+    fun transferCanUseReferencePrefixForProverWhileSubmittingChainCreator() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(
+            core,
+            accountAddress = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                "0x1000000000000000000000000000000000000101",
+                "maroo"
+            )
+        )
+        val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
+        val secondNote = recovered(core, account, amount = 6, txHash = "0xnote2", height = 4)
+        val signer = RecordingSigner()
+        val prover = RecordingProver()
+        val client = client(
+            signer = signer,
+            api = PathCosmosApi(auditConfigJson = account.auditConfigJson()),
+            prover = prover,
+            accountPrefix = "maroo",
+            transferProverAccountPrefix = "clair"
+        )
+
+        val result = client.transfer(
+            account = account,
+            recipient = account.material.shieldedAddress,
+            amount = BaseUnits.of(13),
+            scannedNotes = listOf(firstNote, secondNote),
+            autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = false)
+        )
+
+        assertTrue(prover.lastTransferRequest!!.payload.creator.startsWith("clair1"))
+        assertEquals(account.accountAddress, result.payload.creator)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+    }
+
     private fun client(
         balanceWei: BigInteger = BigInteger.TEN,
         rpc: RecordingRpc = RecordingRpc(balanceWei),
         signer: EvmSigner = RecordingSigner(),
-        restEndpoint: String = "http://127.0.0.1:1",
-        api: ClairveilCosmosApi = DeployedCosmosApi
+        restEndpoint: String = "https://privacy-rest.example",
+        api: ClairveilCosmosApi = DeployedCosmosApi,
+        prover: ClairveilProverClient = RecordingProver(),
+        accountPrefix: String = "test",
+        transferProverAccountPrefix: String? = null,
+        withdrawProverAccountPrefix: String? = null
     ): ClairveilEvmWalletClient =
         ClairveilEvmWalletClient(
             config = ClairveilEvmWalletConfig(
@@ -186,7 +383,9 @@ class ClairveilEvmWalletClientTest {
                     rpcUrl = "https://rpc.example",
                     restEndpoint = restEndpoint,
                     chainId = "test-chain",
-                    accountPrefix = "test",
+                    accountPrefix = accountPrefix,
+                    transferProverAccountPrefix = transferProverAccountPrefix,
+                    withdrawProverAccountPrefix = withdrawProverAccountPrefix,
                     shieldedAddressPrefix = "clairs",
                     denom = "utest",
                     displayExponent = 6,
@@ -195,19 +394,23 @@ class ClairveilEvmWalletClientTest {
             ),
             rpc = rpc,
             signer = signer,
-            api = api
+            api = api,
+            prover = prover
         )
 
-    private fun account(core: ClairveilCore): ClairveilEvmAccount {
+    private fun account(
+        core: ClairveilCore,
+        accountAddress: String = "test1account"
+    ): ClairveilEvmAccount {
         val material: PrivacyMaterial = core.derivePrivacyMaterial(
             rootSeed = RootSeed.fromBytes(ByteArray(32) { index -> (index + 1).toByte() }),
             addressPrefix = "clairs",
-            context = "test1account"
+            context = accountAddress
         )
         return ClairveilEvmAccount(
             transparentAddress = "0x1000000000000000000000000000000000000101",
             transparentPublicKey = ByteArray(33) { 1 },
-            accountAddress = "test1account",
+            accountAddress = accountAddress,
             rootSigningMessage = ByteArray(0),
             rootSignature = ByteArray(0),
             material = material
@@ -237,11 +440,14 @@ class ClairveilEvmWalletClientTest {
     }
 
     private class RecordingRpc(
-        private val balanceWei: BigInteger
+        private val balanceWei: BigInteger,
+        private val latestBlock: Long = 1
     ) : EvmRpcClient {
         override suspend fun call(to: String, data: ByteArray, blockTag: String): ByteArray = ByteArray(0)
 
         override suspend fun sendRawTransaction(rawTransaction: ByteArray): TxResult = TxResult(txHash = "0xsent")
+
+        override suspend fun getBlockNumber(): Long = latestBlock
 
         override suspend fun getBalanceWei(address: String, blockTag: String): BigInteger = balanceWei
     }
@@ -284,6 +490,79 @@ class ClairveilEvmWalletClientTest {
         override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("unused")
 
         override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("unused")
+    }
+
+    private class PathCosmosApi(
+        private val auditConfigJson: String? = null,
+        private val usedNullifiers: Set<Bytes32> = emptySet()
+    ) : ClairveilCosmosApi {
+        override suspend fun getChainReport(): CosmosChainReport =
+            DeployedCosmosApi.getChainReport().copy(auditConfigJson = auditConfigJson)
+
+        override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage = error("unused")
+
+        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = nullifier in usedNullifiers
+
+        override suspend fun getMerklePath(commitment: Bytes32): MerklePath {
+            fun bytes32(value: Int): Bytes32 = Bytes32.from(ByteArray(Bytes32.SIZE) { value.toByte() })
+            return MerklePath(
+                root = bytes32(0x42),
+                siblings = List(32) { bytes32(0) },
+                leafIndex = 0,
+                pathHelper = List(32) { 0 }
+            )
+        }
+
+        override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("unused")
+
+        override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("unused")
+    }
+
+    private class EventCosmosApi(
+        private val events: List<NormalizedPrivacyEvent>,
+        private val usedNullifiers: Set<Bytes32> = emptySet()
+    ) : ClairveilCosmosApi {
+        override suspend fun getChainReport(): CosmosChainReport = DeployedCosmosApi.getChainReport()
+
+        override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage =
+            CosmosEventPage(events = events, nextCursor = null)
+
+        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = nullifier in usedNullifiers
+
+        override suspend fun getMerklePath(commitment: Bytes32): MerklePath = error("unused")
+
+        override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("unused")
+
+        override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("unused")
+    }
+
+    private fun ClairveilEvmAccount.auditConfigJson(): String {
+        val auditKey = material.viewPublicKey ?: error("missing view public key")
+        val auditKeyHex = GoClairveilCompat.encodePointHex(EdwardsPoint(auditKey.x, auditKey.y))
+        return """{"audit_master_pubkey_hex":"$auditKeyHex"}"""
+    }
+
+    private class RecordingProver : ClairveilProverClient {
+        var lastTransferRequest: TransferProverRequest? = null
+        var lastWithdrawRequest: WithdrawProverRequest? = null
+
+        override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
+            lastTransferRequest = request
+            return TransferProof(
+                responseVersion = ClairveilProtocol.PROVER_RESPONSE_VERSION,
+                payloadHash = request.payload.payloadHash(),
+                proofBytes = byteArrayOf(1, 2, 3)
+            )
+        }
+
+        override suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof {
+            lastWithdrawRequest = request
+            return WithdrawProof(
+                responseVersion = ClairveilProtocol.PROVER_RESPONSE_VERSION,
+                payloadHash = request.payload.payloadHash(),
+                proofBytes = byteArrayOf(1, 2, 3)
+            )
+        }
     }
 
     private object UndeployedCosmosApi : ClairveilCosmosApi {

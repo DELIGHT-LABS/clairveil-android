@@ -8,10 +8,12 @@ public data class ClairveilEvmConfig(
     public val chainId: String,
     public val evmChainId: Long? = null,
     public val accountPrefix: String,
+    public val transferProverAccountPrefix: String? = null,
+    public val withdrawProverAccountPrefix: String? = null,
     public val shieldedAddressPrefix: String,
     public val denom: String,
     public val displayExponent: Int,
-    public val gasLimit: Long = 3_500_000L,
+    public val gasLimit: Long = 5_000_000L,
     public val privacyPrecompileAddress: String = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
     public val deploymentBlock: Long = 0L,
     public val scanBlockRange: Long = 9_999L,
@@ -25,6 +27,12 @@ public data class ClairveilEvmConfig(
         require(chainId.isNotBlank()) { "chainId must not be blank" }
         require(evmChainId == null || evmChainId > 0) { "evmChainId must be positive" }
         require(accountPrefix.isNotBlank()) { "accountPrefix must not be blank" }
+        require(transferProverAccountPrefix == null || transferProverAccountPrefix.isNotBlank()) {
+            "transferProverAccountPrefix must not be blank"
+        }
+        require(withdrawProverAccountPrefix == null || withdrawProverAccountPrefix.isNotBlank()) {
+            "withdrawProverAccountPrefix must not be blank"
+        }
         require(shieldedAddressPrefix.isNotBlank()) { "shieldedAddressPrefix must not be blank" }
         require(denom.isNotBlank()) { "denom must not be blank" }
         require(displayExponent >= 0) { "displayExponent must be non-negative" }
