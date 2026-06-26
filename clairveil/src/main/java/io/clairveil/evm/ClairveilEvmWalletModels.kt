@@ -66,6 +66,17 @@ public data class ClairveilEvmScanRequest(
     }
 }
 
+public data class ClairveilEvmAutoPlanOptions(
+    public val enabled: Boolean = true,
+    public val autoDummy: Boolean = true,
+    public val maxSteps: Int = 6,
+    public val scanRequest: ClairveilEvmScanRequest = ClairveilEvmScanRequest()
+) {
+    init {
+        require(maxSteps > 0) { "maxSteps must be positive" }
+    }
+}
+
 public data class ClairveilEvmScanResult(
     public val eventCount: Int,
     public val notes: List<ClairveilEvmRecoveredNote>,
@@ -83,18 +94,38 @@ public data class ClairveilEvmDepositResult(
     public val amount: BaseUnits
 )
 
+public enum class ClairveilEvmAutoPlanAction {
+    PREPARE_DUMMY,
+    SELF_MERGE,
+    FINAL_TRANSFER,
+    WITHDRAW
+}
+
+public data class ClairveilEvmAutoPlanStep(
+    public val action: ClairveilEvmAutoPlanAction,
+    public val tx: TxResult,
+    public val selectedInputCount: Int = 0,
+    public val outputCount: Int = 0,
+    public val selectedInputTotal: BaseUnits = BaseUnits.ZERO,
+    public val changeAmount: BaseUnits? = null
+)
+
 public data class ClairveilEvmTransferResult(
     public val tx: TxResult,
     public val payload: TransferPayload,
     public val selectedInputCount: Int,
     public val outputCount: Int,
-    public val changeAmount: BaseUnits?
+    public val changeAmount: BaseUnits?,
+    public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
+    public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
 )
 
 public data class ClairveilEvmWithdrawResult(
     public val tx: TxResult,
     public val payload: WithdrawPayload,
-    public val commitment: Bytes32
+    public val commitment: Bytes32,
+    public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
+    public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
 )
 
 public data class ClairveilEvmCapabilities(
