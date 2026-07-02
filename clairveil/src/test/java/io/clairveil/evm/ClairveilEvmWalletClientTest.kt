@@ -10,11 +10,15 @@ import io.clairveil.core.ClairveilNoteCodec
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.EdwardsPoint
 import io.clairveil.core.GoClairveilCompat
+import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.RootSeed
+import io.clairveil.core.TransferDisclosurePolicy
 import io.clairveil.core.TxResult
+import io.clairveil.core.UserDisclosureMode
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.CosmosAccountInfo
 import io.clairveil.cosmos.CosmosChainReport
@@ -302,6 +306,148 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
+    fun prepareRelayWithdrawBuildsPayloadWithoutSubmittingTransaction() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val note = recovered(core, account, amount = 13, txHash = "0xnote", height = 3)
+        val signer = RecordingSigner()
+        val prover = RecordingProver()
+        val recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+            "0x1000000000000000000000000000000000000202",
+            "maroo"
+        )
+        val client = client(
+            signer = signer,
+            api = PathCosmosApi(),
+            prover = prover,
+            accountPrefix = "maroo",
+            withdrawProverAccountPrefix = "clair"
+        )
+
+        val result = client.prepareWithdrawForRelay(
+            account = account,
+            transparentRecipient = recipient,
+            amount = BaseUnits.of(13),
+            scannedNotes = listOf(note),
+            expiresAtUnix = 1_900_000_000L,
+            autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = false)
+        )
+
+        assertEquals("13utest", result.preparedPayload.amount)
+        assertEquals(recipient, result.preparedPayload.recipient)
+        assertEquals("test-chain", result.preparedPayload.chainId)
+        assertEquals(note.commitment, result.commitment)
+        assertTrue(result.preparedPayload.payloadHash.isNotBlank())
+        assertTrue(prover.lastWithdrawRequest!!.payload.transparentRecipient.startsWith("clair1"))
+        assertEquals(null, signer.lastCall)
+    }
+
+    @Test
+    fun relayWithdrawAutoPlanUsesRelayerSubmitterForPreparationTransfer() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
+        val secondNote = recovered(core, account, amount = 6, txHash = "0xnote2", height = 4)
+        val userSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000101")
+        val relayerSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000303")
+        val api = PathCosmosApi(auditConfigJson = account.auditConfigJson())
+        val prover = RecordingProver()
+        val userClient = client(signer = userSigner, api = api, prover = prover)
+        val relayerClient = client(signer = relayerSigner, api = api, prover = prover)
+
+        runCatching {
+            userClient.prepareWithdrawForRelay(
+                account = account,
+                transparentRecipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                    "0x1000000000000000000000000000000000000202",
+                    "test"
+                ),
+                amount = BaseUnits.of(13),
+                scannedNotes = listOf(firstNote, secondNote),
+                expiresAtUnix = 1_900_000_000L,
+                autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = true, autoDummy = false, autoSign = true, maxSteps = 1),
+                autoPlanSubmitter = relayerClient
+            )
+        }
+
+        assertEquals(null, userSigner.lastCall)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, relayerSigner.lastCall!!.data.copyOfRange(0, 4))
+        val preparationTransfer =
+            ClairveilEvmPrivacyCallDecoder.decode(relayerSigner.lastCall!!.data) as ClairveilEvmPrivacyCall.Transfer
+        assertEquals(TransferDisclosurePolicy.ALL_PRIVATE.wireValue, preparationTransfer.userPrivacyPolicy)
+        assertEquals(UserDisclosureMode.NONE.wireValue, preparationTransfer.userDisclosureMode)
+        assertEquals(null, preparationTransfer.preparedUserDisclosure.digest)
+        assertTrue(preparationTransfer.preparedUserDisclosure.payload.isEmpty())
+    }
+
+    @Test
+    fun relayWithdrawPlanStepUsesRelayerSubmitterForOnePreparationTransfer() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
+        val secondNote = recovered(core, account, amount = 6, txHash = "0xnote2", height = 4)
+        val userSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000101")
+        val relayerSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000303")
+        val api = PathCosmosApi(auditConfigJson = account.auditConfigJson())
+        val prover = RecordingProver()
+        val userClient = client(signer = userSigner, api = api, prover = prover)
+        val relayerClient = client(signer = relayerSigner, api = api, prover = prover)
+
+        val progress = userClient.executeRelayWithdrawPlanStep(
+            account = account,
+            transparentRecipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                "0x1000000000000000000000000000000000000202",
+                "test"
+            ),
+            amount = BaseUnits.of(13),
+            scannedNotes = listOf(firstNote, secondNote),
+            expiresAtUnix = 1_900_000_000L,
+            autoPlanOptions = ClairveilEvmAutoPlanOptions(
+                enabled = true,
+                autoDummy = false,
+                autoSign = false,
+                scanRequest = ClairveilEvmScanRequest(fromBlock = 2, blockLimit = 100, maxPages = 1)
+            ),
+            autoPlanSubmitter = relayerClient
+        )
+
+        assertEquals(null, userSigner.lastCall)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, relayerSigner.lastCall!!.data.copyOfRange(0, 4))
+        assertEquals(ClairveilEvmAutoPlanAction.FINAL_TRANSFER, progress.action)
+        assertEquals(false, progress.isFinal)
+        assertEquals(true, progress.requiresRescan)
+    }
+
+    @Test
+    fun relayerSubmitPreparedWithdrawSignsPrecompileCall() = runSuspend {
+        val signer = RecordingSigner()
+        val client = client(signer = signer)
+        val prepared = PreparedWithdrawPayload(
+            proofHex = "010203",
+            rootHex = hex32(0x22),
+            nullifierHex = hex32(0x32),
+            amount = "13utest",
+            recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                "0x1000000000000000000000000000000000000202",
+                "test"
+            ),
+            chainId = "test-chain",
+            expiresAtUnix = 1_900_000_000L
+        )
+
+        val tx = client.submitPreparedWithdrawAsRelayer(prepared)
+
+        assertEquals("0xsent", tx.txHash)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.withdrawSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+        val tupleBase = EvmAbi.functionTupleBase(signer.lastCall!!.data, ClairveilEvmPrecompileAbi.withdrawSelector)
+        assertArrayEquals(Bytes32.fromHex(prepared.rootHex).toByteArray(), EvmAbi.bytesComponent(signer.lastCall!!.data, tupleBase, 1))
+        assertArrayEquals(Bytes32.fromHex(prepared.nullifierHex).toByteArray(), EvmAbi.bytesComponent(signer.lastCall!!.data, tupleBase, 2))
+        assertEquals("13utest", EvmAbi.stringComponent(signer.lastCall!!.data, tupleBase, 5))
+        assertEquals("test-chain", EvmAbi.stringComponent(signer.lastCall!!.data, tupleBase, 7))
+        assertEquals(BigInteger.valueOf(1_900_000_000L), EvmAbi.uintComponent(signer.lastCall!!.data, tupleBase, 8))
+    }
+
+    @Test
     fun withdrawSkipsChainUsedNullifierBeforePlanning() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
@@ -439,6 +585,8 @@ class ClairveilEvmWalletClientTest {
         )
     }
 
+    private fun hex32(seed: Int): String = Hex.encode(ByteArray(Bytes32.SIZE) { (seed + it).toByte() })
+
     private class RecordingRpc(
         private val balanceWei: BigInteger,
         private val latestBlock: Long = 1
@@ -453,12 +601,13 @@ class ClairveilEvmWalletClientTest {
     }
 
     private class RecordingSigner(
-        private val rootSignature: ByteArray = ByteArray(64)
+        private val rootSignature: ByteArray = ByteArray(64),
+        private val address: String = "0x1000000000000000000000000000000000000101"
     ) : EvmSigner {
         var lastCall: EvmCall? = null
         var lastRootMessage: ByteArray? = null
 
-        override suspend fun address(): String = "0x1000000000000000000000000000000000000101"
+        override suspend fun address(): String = address
 
         override suspend fun signTransaction(call: EvmCall): ByteArray {
             lastCall = call
