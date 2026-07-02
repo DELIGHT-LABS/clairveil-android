@@ -37,8 +37,12 @@ public class JavaNetEvmRpcClient(
         val response = request("eth_sendRawTransaction", JSONArray().put("0x${Hex.encode(rawTransaction)}"))
         val txHash = response.optString("result")
         val receipt = waitForReceipt(txHash)
-        if (receipt?.optString("status").equals("0x0", ignoreCase = true)) {
-            throw ClairveilException(ClairveilErrorCode.NETWORK_ERROR, "EVM transaction reverted: $txHash")
+        if (receipt != null && receipt.optString("status").equals("0x0", ignoreCase = true)) {
+            val reason = revertReason(txHash, receipt)
+            throw ClairveilException(
+                ClairveilErrorCode.NETWORK_ERROR,
+                "EVM transaction reverted: $txHash${reason?.let { ": $it" }.orEmpty()}"
+            )
         }
         return TxResult(
             txHash = txHash,
@@ -84,6 +88,18 @@ public class JavaNetEvmRpcClient(
         }
 
     private fun request(method: String, params: JSONArray): JSONObject {
+        return requestInternal(method, params, allowRpcError = false)
+    }
+
+    private fun requestAllowingRpcError(method: String, params: JSONArray): JSONObject {
+        return requestInternal(method, params, allowRpcError = true)
+    }
+
+    private fun requestInternal(
+        method: String,
+        params: JSONArray,
+        allowRpcError: Boolean
+    ): JSONObject {
         val body = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
@@ -109,6 +125,7 @@ public class JavaNetEvmRpcClient(
             }
             val json = JSONObject(text)
             json.optJSONObject("error")?.let { error ->
+                if (allowRpcError) return json
                 throw ClairveilException(
                     ClairveilErrorCode.NETWORK_ERROR,
                     "EVM RPC ${error.optInt("code")}: ${error.optString("message")}"
@@ -126,6 +143,46 @@ public class JavaNetEvmRpcClient(
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun revertReason(txHash: String, receipt: JSONObject): String? {
+        val tx = runCatching {
+            request("eth_getTransactionByHash", JSONArray().put(txHash)).optJSONObject("result")
+        }.getOrNull() ?: return null
+        val to = tx.optString("to").takeIf { it.isNotBlank() } ?: return null
+        val data = tx.optString("input").ifBlank { tx.optString("data") }.takeIf { it.isNotBlank() } ?: return null
+        val call = JSONObject()
+            .put("to", to)
+            .put("data", data)
+        tx.optString("from").takeIf { it.isNotBlank() }?.let { call.put("from", it) }
+        tx.optString("value").takeIf { it.isNotBlank() }?.let { call.put("value", it) }
+        tx.optString("gas").takeIf { it.isNotBlank() }?.let { call.put("gas", it) }
+        tx.optString("gasPrice").takeIf { it.isNotBlank() }?.let { call.put("gasPrice", it) }
+
+        val blockTag = receipt.optString("blockNumber").ifBlank { "latest" }
+        val response = runCatching {
+            requestAllowingRpcError("eth_call", JSONArray().put(call).put(blockTag))
+        }.getOrNull() ?: return null
+        val error = response.optJSONObject("error")
+        if (error != null) {
+            return decodeStandardRevert(error.optString("data"))
+                ?: error.optString("message").takeIf { it.isNotBlank() }
+        }
+        return decodeStandardRevert(response.optString("result"))
+    }
+
+    private fun decodeStandardRevert(hex: String): String? {
+        val clean = hex.trim().removePrefix("0x").removePrefix("0X")
+        if (clean.isBlank()) return null
+        val bytes = runCatching { Hex.decode(clean) }.getOrNull() ?: return hex
+        if (bytes.size < 68 || Hex.encode(bytes.copyOfRange(0, 4)) != "08c379a0") {
+            return hex
+        }
+        val length = BigInteger(1, bytes.copyOfRange(36, 68)).toInt()
+        val start = 68
+        val end = start + length
+        if (length < 0 || end > bytes.size) return hex
+        return bytes.copyOfRange(start, end).toString(Charsets.UTF_8)
     }
 
     private fun waitForReceipt(txHash: String): JSONObject? {

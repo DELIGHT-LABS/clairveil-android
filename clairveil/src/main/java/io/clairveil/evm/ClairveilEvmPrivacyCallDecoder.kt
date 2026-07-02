@@ -2,6 +2,7 @@ package io.clairveil.evm
 
 import io.clairveil.core.Bytes32
 import io.clairveil.core.EncryptedNote
+import io.clairveil.core.PreparedDisclosure
 
 public object ClairveilEvmPrivacyCallDecoder {
     public fun decode(data: ByteArray): ClairveilEvmPrivacyCall? = when {
@@ -26,7 +27,19 @@ public object ClairveilEvmPrivacyCallDecoder {
             root = Bytes32.from(EvmAbi.bytesComponent(data, tupleBase, 1)),
             nullifiers = EvmAbi.bytesArrayComponent(data, tupleBase, 2).map(Bytes32::from),
             commitments = EvmAbi.bytesArrayComponent(data, tupleBase, 3).map(Bytes32::from),
-            encryptedNotes = EvmAbi.bytesArrayComponent(data, tupleBase, 4).map(::decodeTransferEncryptedNote)
+            encryptedNotes = EvmAbi.bytesArrayComponent(data, tupleBase, 4).map(::decodeTransferEncryptedNote),
+            userPrivacyPolicy = EvmAbi.uintComponent(data, tupleBase, 5).toInt(),
+            userDisclosureMode = EvmAbi.uintComponent(data, tupleBase, 7).toInt(),
+            preparedUserDisclosure = PreparedDisclosure(
+                digest = EvmAbi.bytesComponent(data, tupleBase, 6).toBytes32OrNull(),
+                targetPubKey = EvmAbi.bytesComponent(data, tupleBase, 8),
+                payload = EvmAbi.bytesComponent(data, tupleBase, 9)
+            ),
+            preparedAuditDisclosure = PreparedDisclosure(
+                digest = EvmAbi.bytesComponent(data, tupleBase, 10).toBytes32OrNull(),
+                targetPubKey = EvmAbi.bytesComponent(data, tupleBase, 11),
+                payload = EvmAbi.bytesComponent(data, tupleBase, 12)
+            )
         )
     }
 
@@ -40,4 +53,7 @@ public object ClairveilEvmPrivacyCallDecoder {
 
     private fun decodeTransferEncryptedNote(bytes: ByteArray): EncryptedNote =
         runCatching { EncryptedNote.fromEciesBytes(bytes) }.getOrElse { EncryptedNote.fromBytes(bytes) }
+
+    private fun ByteArray.toBytes32OrNull(): Bytes32? =
+        takeIf { it.isNotEmpty() }?.let(Bytes32::from)
 }

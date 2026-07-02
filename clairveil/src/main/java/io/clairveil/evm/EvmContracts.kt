@@ -3,6 +3,7 @@ package io.clairveil.evm
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawPayload
@@ -34,4 +35,9 @@ public interface ClairveilPrivacyAbiAdapter {
     public fun encodeDeposit(request: DepositSubmitRequest): EvmCall
     public fun encodeTransfer(payload: TransferPayload, proofBytes: ByteArray): EvmCall
     public fun encodeWithdraw(payload: WithdrawPayload, proofBytes: ByteArray): EvmCall
+    public fun encodePreparedWithdraw(payload: PreparedWithdrawPayload): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Prepared withdraw ABI encoding is not implemented"
+        )
 }

@@ -2,6 +2,7 @@ package io.clairveil.evm
 
 import io.clairveil.core.Bytes32
 import io.clairveil.core.EncryptedNote
+import io.clairveil.core.PreparedDisclosure
 
 public data class EvmLogEntry(
     public val address: String? = null,
@@ -44,7 +45,11 @@ public sealed class ClairveilEvmPrivacyCall {
         public val root: Bytes32,
         public val nullifiers: List<Bytes32>,
         public val commitments: List<Bytes32>,
-        public val encryptedNotes: List<EncryptedNote>
+        public val encryptedNotes: List<EncryptedNote>,
+        public val userPrivacyPolicy: Int = 0,
+        public val userDisclosureMode: Int = 0,
+        public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null)
     ) : ClairveilEvmPrivacyCall()
 
     public data class Withdraw(
