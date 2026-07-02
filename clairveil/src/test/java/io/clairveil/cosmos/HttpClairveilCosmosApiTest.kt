@@ -14,7 +14,8 @@ import kotlin.coroutines.startCoroutine
 class HttpClairveilCosmosApiTest {
     @Test
     fun merklePathPadsShortFieldElementsToBytes32() = runSuspend {
-        val root = "2e4facc0b7a9aa8294d7f698b9bfaa804ab22c2127d406bb91224526bd567b23"
+        val shortRoot = "4facc0b7a9aa8294d7f698b9bfaa804ab22c2127d406bb91224526bd567b23"
+        val root = "00$shortRoot"
         val fullSibling = "2c871b3e2ada2276e1a23a0c88db4b2b6e6f188e5d97da4e3c173f1861377e95"
         val server = MockWebServer()
         server.enqueue(
@@ -25,7 +26,7 @@ class HttpClairveilCosmosApiTest {
                     {
                       "path": ["00", "0f", "$fullSibling"],
                       "path_helper": [0, 1, 0],
-                      "root": "$root"
+                      "root": "$shortRoot"
                     }
                     """.trimIndent()
                 )
