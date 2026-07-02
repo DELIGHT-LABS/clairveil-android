@@ -50,7 +50,7 @@ public data class ClairveilEvmBalance(
     public val transparentError: String?,
     public val shieldedBaseUnits: BaseUnits,
     public val shieldedSpendableNotes: List<ClairveilEvmRecoveredNote>,
-    public val transparentSource: String = "unavailable"
+    public val transparentSource: String = ClairveilEvmTransparentBalanceSource.UNAVAILABLE
 ) {
     public val hasTransparentBalance: Boolean get() = transparentWei != null
 }

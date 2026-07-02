@@ -195,19 +195,28 @@ public class ClairveilEvmWalletClient(
         account: ClairveilEvmAccount,
         amount: BaseUnits,
         memo: String? = null,
-        requireTransparentBalance: Boolean = true
+        requireTransparentBalance: Boolean = true,
+        transparentBalanceReserve: BaseUnits = BaseUnits.ZERO
     ): ClairveilEvmDepositResult {
         ensurePrivacyDeployed("deposit")
         if (requireTransparentBalance) {
-            val balance = transparentBalanceReader.read(account).amount
-                ?: throw ClairveilException(
+            val transparent = transparentBalanceReader.readEvmSpendable(account)
+            val balance = transparent.amount
+            if (balance == null || transparent.source != ClairveilEvmTransparentBalanceSource.EVM_RPC) {
+                throw ClairveilException(
                     ClairveilErrorCode.NETWORK_ERROR,
-                    "Transparent native balance was unavailable before deposit"
+                    "EVM transparent native balance was unavailable before deposit" +
+                        transparent.error?.let { ": $it" }.orEmpty()
                 )
-            if (balance < amount.value) {
+            }
+            val required = amount + transparentBalanceReserve
+            if (balance < required.value) {
                 throw ClairveilException(
                     ClairveilErrorCode.INVALID_AMOUNT,
-                    "Insufficient transparent native balance: balance=$balance${config.evm.denom}, deposit=${amount.value}${config.evm.denom}"
+                    "Insufficient transparent native balance: balance=$balance${config.evm.denom}, " +
+                        "deposit=${amount.value}${config.evm.denom}, " +
+                        "reserve=${transparentBalanceReserve.value}${config.evm.denom}, " +
+                        "required=${required.value}${config.evm.denom}"
                 )
             }
         }
@@ -345,8 +354,7 @@ public class ClairveilEvmWalletClient(
         amount: BaseUnits,
         scannedNotes: List<ClairveilEvmRecoveredNote>,
         expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
-        autoPlanOptions: ClairveilEvmAutoPlanOptions = ClairveilEvmAutoPlanOptions(),
-        autoPlanSubmitter: ClairveilEvmWalletClient? = null
+        autoPlanOptions: ClairveilEvmAutoPlanOptions = ClairveilEvmAutoPlanOptions()
     ): ClairveilEvmPreparedWithdrawResult {
         ensurePrivacyDeployed("relay withdraw prepare")
         val freshNotes = refreshSpentStates(scannedNotes)
@@ -358,8 +366,7 @@ public class ClairveilEvmWalletClient(
                 amount = amount,
                 scannedNotes = freshNotes,
                 expiresAtUnix = expiresAtUnix,
-                autoPlanOptions = autoPlanOptions,
-                autoPlanSubmitter = autoPlanSubmitter ?: this
+                autoPlanOptions = autoPlanOptions
             )
         }
         val selected = ClairveilPlanner.planWithdraw(
@@ -534,8 +541,7 @@ public class ClairveilEvmWalletClient(
             notes = notes,
             spendable = spendable,
             memo = "withdraw exact note",
-            autoPlanOptions = autoPlanOptions,
-            submitter = this
+            autoPlanOptions = autoPlanOptions
         )
     }
 
@@ -545,8 +551,7 @@ public class ClairveilEvmWalletClient(
         amount: BaseUnits,
         scannedNotes: List<ClairveilEvmRecoveredNote>,
         expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
-        autoPlanOptions: ClairveilEvmAutoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = true, autoDummy = true),
-        autoPlanSubmitter: ClairveilEvmWalletClient? = null
+        autoPlanOptions: ClairveilEvmAutoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = true, autoDummy = true)
     ): ClairveilEvmAutoPlanProgress {
         ensurePrivacyDeployed("relay withdraw plan step")
         val freshNotes = refreshSpentStates(scannedNotes)
@@ -576,8 +581,7 @@ public class ClairveilEvmWalletClient(
             notes = notes,
             spendable = spendable,
             memo = "relay withdraw exact note",
-            autoPlanOptions = autoPlanOptions,
-            submitter = autoPlanSubmitter ?: this
+            autoPlanOptions = autoPlanOptions
         )
     }
 
@@ -654,8 +658,7 @@ public class ClairveilEvmWalletClient(
         notes: List<ClairveilEvmRecoveredNote>,
         spendable: List<SpendableNote>,
         memo: String,
-        autoPlanOptions: ClairveilEvmAutoPlanOptions,
-        submitter: ClairveilEvmWalletClient
+        autoPlanOptions: ClairveilEvmAutoPlanOptions
     ): ClairveilEvmAutoPlanProgress {
         val assetId = AssetId(config.evm.denom)
         if (ClairveilPlanner.needsZeroDummy(spendable, assetId, amount)) {
@@ -665,7 +668,7 @@ public class ClairveilEvmWalletClient(
                     "Withdraw needs a zero-value helper note to split a larger note into the exact amount. Enable autoDummy or deposit 0${config.evm.denom} first."
                 )
             }
-            val dummy = submitter.deposit(
+            val dummy = deposit(
                 account = account,
                 amount = BaseUnits.ZERO,
                 memo = "zero helper note",
@@ -694,7 +697,7 @@ public class ClairveilEvmWalletClient(
             ),
             changeAddress = account.material.shieldedAddress
         )
-        val submitted = submitter.submitTransferPlan(account, plan)
+        val submitted = submitTransferPlan(account, plan)
         val spentNullifiers = submitted.payload.inputs.map { it.nullifier }.toSet()
         val outputCount = plan.recipients.size + if (plan.change != null) 1 else 0
         val step = ClairveilEvmAutoPlanStep(
@@ -884,8 +887,7 @@ public class ClairveilEvmWalletClient(
         amount: BaseUnits,
         scannedNotes: List<ClairveilEvmRecoveredNote>,
         expiresAtUnix: Long,
-        autoPlanOptions: ClairveilEvmAutoPlanOptions,
-        autoPlanSubmitter: ClairveilEvmWalletClient
+        autoPlanOptions: ClairveilEvmAutoPlanOptions
     ): ClairveilEvmPreparedWithdrawResult {
         val assetId = AssetId(config.evm.denom)
         val steps = mutableListOf<ClairveilEvmAutoPlanStep>()
@@ -915,7 +917,7 @@ public class ClairveilEvmWalletClient(
                         "Relay withdraw needs a zero-value helper note to split a larger note into the exact amount. Enable autoDummy or deposit 0${config.evm.denom} first."
                     )
                 }
-                val dummy = autoPlanSubmitter.deposit(
+                val dummy = deposit(
                     account = account,
                     amount = BaseUnits.ZERO,
                     memo = "zero helper note",
@@ -939,7 +941,7 @@ public class ClairveilEvmWalletClient(
                 ),
                 changeAddress = account.material.shieldedAddress
             )
-            val submitted = autoPlanSubmitter.submitTransferPlan(account, plan)
+            val submitted = submitTransferPlan(account, plan)
             val spentNullifiers = submitted.payload.inputs.map { it.nullifier }.toSet()
             val outputCount = plan.recipients.size + if (plan.change != null) 1 else 0
             steps += ClairveilEvmAutoPlanStep(
