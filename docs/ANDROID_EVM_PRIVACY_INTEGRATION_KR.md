@@ -30,11 +30,12 @@ clairveil-android AAR
   - commitment/nullifier 계산
   - note scan
   - transfer/withdraw planner
+  - relayed withdraw payload 준비
   - prover request 생성
   - EVM precompile ABI calldata 생성
   - receipt 검증
         |
-        +---- EVM RPC ----> Maroo EVM precompile
+        +---- EVM RPC ----> EVM privacy precompile
         |                    - deposit
         |                    - transfer
         |                    - withdraw
@@ -51,8 +52,8 @@ clairveil-android AAR
                              - withdraw proof
 ```
 
-Maroo 기준으로 보면 Android 앱은 Ethereum transaction을 보냅니다. 그 tx의 `to` 주소가 privacy
-precompile이고, Maroo node 내부 precompile이 `x/privacy` keeper 로직을 실행합니다.
+EVM-facing chain 기준으로 보면 Android 앱은 Ethereum transaction을 보냅니다. 그 tx의 `to` 주소가
+privacy precompile이고, node 내부 precompile이 privacy keeper 로직을 실행합니다.
 
 ## 2. clairveil-android 내부 패키지 책임
 
@@ -291,7 +292,7 @@ val account = client.deriveAccount(
 val result = client.deposit(
     account = session.account,
     amount = BaseUnits.of(...),
-    memo = "Maroo privacy deposit",
+    memo = "privacy deposit",
 )
 ```
 
@@ -367,6 +368,67 @@ SDK 책임:
 - auto plan step들을 UI에 보여주기
 - 각 on-chain tx sign
 
+User disclosure는 선택 사항입니다. 기본값은 all-private user disclosure입니다. 반면 audit
+disclosure는 chain에서 필요로 하므로 `audit_config` 기반으로 항상 구성됩니다.
+
+```kotlin
+val publicDisclosure = TransferDisclosureOptions.publicDisclosure(
+    TransferDisclosurePolicy.AMOUNT_TO,
+)
+
+val recipientEncryptedDisclosure = TransferDisclosureOptions.recipientEncrypted(
+    policy = TransferDisclosurePolicy.AMOUNT_FROM,
+    targetPubKey = recipientDisclosurePubKey,
+)
+```
+
+Transfer 호출에 옵션을 넘기면 됩니다.
+
+```kotlin
+client.transfer(
+    account = session.account,
+    recipient = shieldedRecipient,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+    userDisclosureOptions = publicDisclosure,
+)
+```
+
+지원 policy는 현재 Maroo/Clairveil `v0.0.0` wire value와 맞습니다. `ALL_PRIVATE`, `AMOUNT`,
+`TO`, `AMOUNT_TO`, `FROM`, `AMOUNT_FROM`, `FROM_TO`, `AMOUNT_FROM_TO`를 사용할 수 있습니다.
+지원 user disclosure mode는 `NONE`, `PUBLIC`, `RECIPIENT_ENCRYPTED`입니다. Zero-note 준비나
+self-merge 같은 planner helper tx는 all-private로 유지되고, 사용자가 요청한 disclosure는 최종
+사용자 transfer에만 적용됩니다.
+
+### Transfer Disclosure 복호화
+
+앱에서 tx history를 보고 transfer disclosure를 확인해야 한다면 EVM transaction input을 읽고,
+Clairveil precompile call을 decode한 다음 user disclosure payload를 decode하면 됩니다.
+
+```kotlin
+val input = evmRpc.getTransactionInput(txHash)
+    ?: error("Transaction input not found")
+val call = ClairveilEvmPrivacyCallDecoder.decode(input)
+val transfer = call as? ClairveilEvmPrivacyCall.Transfer
+    ?: error("Not a Clairveil transfer")
+
+val decoded = ClairveilCore().decodeUserDisclosure(
+    policy = transfer.userPrivacyPolicy,
+    mode = transfer.userDisclosureMode,
+    preparedDisclosure = transfer.preparedUserDisclosure,
+    disclosureKey = account.material.disclosureKey,
+)
+```
+
+`PUBLIC` disclosure는 payload 자체가 plaintext라 별도 key가 필요 없습니다.
+`RECIPIENT_ENCRYPTED`는 recipient의 `PrivacyMaterial.disclosureKey`가 필요합니다. 앱은
+encrypted disclosure target을 설정할 때 `PrivacyMaterial.disclosurePublicKey?.compressed`를
+recipient disclosure public key로 노출할 수 있습니다.
+
+SDK가 복호화하는 대상은 user disclosure입니다. Audit disclosure는 chain `audit_config`에서 받은
+audit public key 기반으로 auditor/chain flow를 위해 encode됩니다. Audit private key는 Android wallet
+secret이 아니며 SDK가 관리하지 않습니다.
+
 ### Withdraw
 
 ```kotlin
@@ -396,6 +458,79 @@ SDK 책임:
 - 최신 scan notes 전달
 - auto plan step들을 UI에 보여주기
 - 각 on-chain tx sign
+
+### Relayed Withdraw
+
+Relayed withdraw는 준비와 제출을 분리합니다. Shielded note owner가 최종 withdraw payload를
+준비하고, relayer가 자기 transparent EVM signer로 같은 withdraw call을 제출합니다.
+
+```kotlin
+val prepared = client.prepareWithdrawForRelay(
+    account = session.account,
+    transparentRecipient = evmAddressOrAccountAddress,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+)
+
+val tx = relayerClient.submitPreparedWithdrawAsRelayer(prepared.preparedPayload)
+```
+
+SDK 책임:
+
+- exact withdraw note 찾기 또는 생성
+- 사용자의 privacy material로 withdraw payload 구성
+- withdraw proof 요청
+- canonical `PreparedWithdrawPayload` 생성
+- submit 전에 `payload_hash`, `chain_id`, denom, recipient prefix, expiration 검증
+- relayer가 제출할 withdraw call ABI encode
+
+앱 또는 relayer service 책임:
+
+- prepared payload를 relayer에게 어떻게 전달할지 결정
+- relay request 인증, rate limit, policy check
+- relayer private key를 사용자 wallet 밖에서 관리
+- relayer account로 gas 지불
+- transparent recipient는 relayer가 아니라 payload의 recipient라는 점을 UI/정책에서 유지
+
+SDK에는 production relay HTTP server가 포함되어 있지 않습니다. Local/dev 앱은 relayer signer를 가진
+`ClairveilEvmWalletClient`를 주입해서 테스트할 수 있지만, 운영에서는 보통 backend relayer service가
+prepared payload를 검증한 뒤 `submitPreparedWithdrawAsRelayer`를 호출하는 구조가 맞습니다.
+
+### Auto-plan과 Manual Signing
+
+`ClairveilEvmAutoPlanOptions`는 SDK가 최종 transfer/withdraw 전에 helper tx를 만들 수 있는지를
+제어합니다.
+
+```kotlin
+ClairveilEvmAutoPlanOptions(
+    enabled = true,
+    autoDummy = true,
+    autoSign = true,
+)
+```
+
+`autoSign=true`이면 `transfer`, `withdraw`, `prepareWithdrawForRelay` 같은 high-level 호출이 필요한
+planner step들을 자동으로 제출할 수 있습니다.
+
+`autoSign=false`이면 high-level 호출은 의도적으로 즉시 실패합니다. 앱은 아래처럼 한 번에 한 step만
+호출해야 합니다.
+
+```kotlin
+val progress = client.executeWithdrawPlanStep(
+    account = session.account,
+    transparentRecipient = evmAddressOrAccountAddress,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+    autoPlanOptions = ClairveilEvmAutoPlanOptions(
+        enabled = true,
+        autoDummy = true,
+        autoSign = false,
+    ),
+)
+```
+
+SDK는 다음 protocol step을 판단하고 `ClairveilEvmAutoPlanProgress`를 반환합니다. Dialog,
+`Sign next step` 버튼, 취소, 재시도, status message 같은 UX는 앱 책임입니다.
 
 ## 5. 앱에서 반드시 구현해야 하는 것
 
@@ -480,7 +615,7 @@ Prover:  <prover-url>
 `adb reverse`, 사설 IP, 포트 매핑 같은 값은 SDK 문서에 고정하지 않고 각 개발자의 로컬 실행
 문서에서 관리합니다.
 
-## 5. Local Test Environment
+## 6. Local Test Environment
 
 로컬 테스트 환경은 SDK가 기대하는 외부 의존성을 확인하기 위한 용도입니다. SDK 문서에서는 특정
 머신의 주소, 포트, 작업 디렉터리를 고정하지 않습니다.
@@ -502,9 +637,9 @@ privacyChainId=<chain-id>
 nativeDenom=<denom>
 ```
 
-## 6. Maroo testnet/mainnet에 붙일 때 체크리스트
+## 7. Testnet/Mainnet에 붙일 때 체크리스트
 
-Maroo testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint 설정만 바꾸면 되는 구조가
+EVM testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint 설정만 바꾸면 되는 구조가
 되어야 합니다. 단, 아래 조건이 충족되어야 합니다.
 
 ### Chain side
@@ -517,6 +652,10 @@ Maroo testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint �
 - Merkle tree state와 merkle path query가 정상이어야 합니다.
 - Nullifier query가 정상이어야 합니다.
 - Deposit/transfer/withdraw event가 index되어야 합니다.
+- State-changing precompile tx는 direct EOA에서 보내야 합니다. 현재 Maroo-compatible precompile은
+  forwarding contract와 EIP-7702 delegated EOA code를 거부합니다.
+- SDK에 설정한 denom은 chain의 native privacy coin denom과 같아야 합니다. Deposit/withdraw amount는
+  예를 들어 `100aokrw` 같은 native-denom coin string입니다.
 
 ### Prover side
 
@@ -535,7 +674,7 @@ Maroo testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint �
 - 기존 local cache는 chain id가 다르면 반드시 분리하거나 초기화합니다.
 - scan은 deployment block 또는 0부터 다시 수행할 수 있어야 합니다.
 
-## 7. Gas / fee 정책
+## 8. Gas / fee 정책
 
 현재 구현은 gasLimit 기본값을 `5_000_000`으로 둡니다. 최근 local E2E에서 transfer/self-merge가
 3.5M보다 조금 더 필요해 out-of-gas가 발생했기 때문입니다.
@@ -565,7 +704,7 @@ gas fee가 0이어도 gasLimit은 충분해야 합니다.
 gasLimit이 부족하면 tx는 out-of-gas로 실패합니다.
 ```
 
-## 8. 보안/운영 주의점
+## 9. 보안/운영 주의점
 
 ### Private key
 
@@ -587,7 +726,7 @@ scan/nullifier 조회로 spent 상태를 다시 맞춰야 합니다.
 Local, testnet, mainnet을 바꿔가며 테스트하면 stale note가 쉽게 생깁니다. Chain id나 endpoint가
 바뀌면 notes를 재스캔하고, 필요하면 cache를 지워야 합니다.
 
-## 9. 흔한 문제와 원인
+## 10. 흔한 문제와 원인
 
 ### Scan 했는데 spent=false로 보임
 
@@ -624,7 +763,7 @@ out-of-gas는 receipt의 `gasUsed`가 tx `gas`와 정확히 같고, 같은 calld
 정상입니다. Deposit은 transparent -> shielded pool tx이고, 앱 shielded balance는 scan으로 note를
 복구한 뒤 증가해야 합니다.
 
-## 10. 개발자가 기억할 핵심
+## 11. 개발자가 기억할 핵심
 
 ```text
 1. 앱은 private key와 EVM tx signing을 책임진다.
@@ -634,6 +773,9 @@ out-of-gas는 receipt의 `gasUsed`가 tx `gas`와 정확히 같고, 같은 calld
 5. transfer/withdraw는 proof server가 필요하다.
 6. withdraw는 exact-match note가 필요해서 내부 self-transfer가 선행될 수 있다.
 7. 각 on-chain tx는 매번 별도 sign이 필요하다.
-8. gasLimit은 tx별 estimate 기반으로 잡는 것이 맞다.
-9. mainnet/testnet 전환 시 endpoint/chain id/denom/cache를 반드시 분리한다.
+8. relayed withdraw는 user client가 준비하고 relayer signer가 제출한다.
+9. relayer 지원은 제품/backend 계약이 필요하고, SDK는 payload와 submit helper를 제공한다.
+10. gasLimit은 tx별 estimate 기반으로 잡는 것이 맞다.
+11. mainnet/testnet 전환 시 endpoint/chain id/denom/cache를 반드시 분리한다.
+12. Maroo-compatible state-changing EVM privacy call은 direct EOA signer가 필요하다.
 ```

@@ -30,6 +30,7 @@ clairveil-android AAR
   - computes commitments and nullifiers
   - scans notes
   - plans transfer/withdraw operations
+  - prepares relayed-withdraw payloads
   - builds prover requests
   - builds EVM precompile ABI calldata
   - verifies transaction receipts
@@ -51,9 +52,9 @@ clairveil-android AAR
                              - withdraw proof
 ```
 
-On an EVM-facing chain such as Maroo, the Android app sends a normal Ethereum transaction. The
-transaction `to` address is the privacy precompile address, and the node-side precompile executes
-the chain's privacy keeper logic.
+On an EVM-facing chain, the Android app sends a normal Ethereum transaction. The transaction `to`
+address is the privacy precompile address, and the node-side precompile executes the chain's
+privacy keeper logic.
 
 ## 2. Package Responsibilities
 
@@ -370,6 +371,67 @@ Host app responsibilities:
 - display auto-plan steps
 - sign each on-chain transaction
 
+User disclosure is optional. The default is all-private user disclosure, while audit disclosure is
+still built from `audit_config` because the chain requires it.
+
+```kotlin
+val publicDisclosure = TransferDisclosureOptions.publicDisclosure(
+    TransferDisclosurePolicy.AMOUNT_TO,
+)
+
+val recipientEncryptedDisclosure = TransferDisclosureOptions.recipientEncrypted(
+    policy = TransferDisclosurePolicy.AMOUNT_FROM,
+    targetPubKey = recipientDisclosurePubKey,
+)
+```
+
+Pass the option to transfer calls:
+
+```kotlin
+client.transfer(
+    account = session.account,
+    recipient = shieldedRecipient,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+    userDisclosureOptions = publicDisclosure,
+)
+```
+
+Supported policies map to the current Maroo/Clairveil `v0.0.0` wire values: `ALL_PRIVATE`,
+`AMOUNT`, `TO`, `AMOUNT_TO`, `FROM`, `AMOUNT_FROM`, `FROM_TO`, and `AMOUNT_FROM_TO`.
+Supported user disclosure modes are `NONE`, `PUBLIC`, and `RECIPIENT_ENCRYPTED`. Planner helper
+transactions such as zero-note preparation and self-merge stay all-private; the requested user
+disclosure is applied only to the final user-facing transfer.
+
+### Decode Transfer Disclosure
+
+Apps that need to inspect a transfer disclosure from transaction history should read the EVM
+transaction input, decode the Clairveil precompile call, then decode the user disclosure payload.
+
+```kotlin
+val input = evmRpc.getTransactionInput(txHash)
+    ?: error("Transaction input not found")
+val call = ClairveilEvmPrivacyCallDecoder.decode(input)
+val transfer = call as? ClairveilEvmPrivacyCall.Transfer
+    ?: error("Not a Clairveil transfer")
+
+val decoded = ClairveilCore().decodeUserDisclosure(
+    policy = transfer.userPrivacyPolicy,
+    mode = transfer.userDisclosureMode,
+    preparedDisclosure = transfer.preparedUserDisclosure,
+    disclosureKey = account.material.disclosureKey,
+)
+```
+
+`PUBLIC` disclosure returns plaintext directly and does not require a key. `RECIPIENT_ENCRYPTED`
+requires the recipient's `PrivacyMaterial.disclosureKey`. Apps may expose
+`PrivacyMaterial.disclosurePublicKey?.compressed` as the recipient disclosure public key for
+encrypted disclosure targets.
+
+The SDK decodes user disclosure. Audit disclosure is encoded from chain `audit_config` for the
+chain/auditor flow; the audit private key is not an Android wallet secret and is not managed by the
+SDK.
+
 ### Withdraw
 
 ```kotlin
@@ -399,6 +461,79 @@ Host app responsibilities:
 - pass fresh scanned notes
 - display auto-plan steps
 - sign each on-chain transaction
+
+### Relayed Withdraw
+
+Relayed withdraw splits preparation and submission. The shielded note owner prepares a final
+withdraw payload, and a relayer submits the same withdraw call with its own transparent EVM signer.
+
+```kotlin
+val prepared = client.prepareWithdrawForRelay(
+    account = session.account,
+    transparentRecipient = evmAddressOrAccountAddress,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+)
+
+val tx = relayerClient.submitPreparedWithdrawAsRelayer(prepared.preparedPayload)
+```
+
+SDK responsibilities:
+
+- find or create the exact withdraw note
+- build the withdraw payload from the user's privacy material
+- request the withdraw proof
+- create a canonical `PreparedWithdrawPayload`
+- validate `payload_hash`, `chain_id`, denom, recipient prefix, and expiration before submit
+- ABI-encode the relayer-submitted withdraw call
+
+Host app or relayer service responsibilities:
+
+- decide how the prepared payload is handed to the relayer
+- authenticate, rate limit, and policy-check relay requests
+- keep the relayer private key outside the user wallet
+- pay gas with the relayer account
+- display that the transparent recipient is the payload recipient, not the relayer
+
+The SDK does not include a production relay HTTP server. A local/dev app may use an injected
+`ClairveilEvmWalletClient` with a relayer signer, but production should normally use a backend
+relayer service that validates the prepared payload and then calls `submitPreparedWithdrawAsRelayer`.
+
+### Auto-plan and Manual Signing
+
+`ClairveilEvmAutoPlanOptions` controls whether the SDK may create helper transactions before the
+final transfer or withdraw.
+
+```kotlin
+ClairveilEvmAutoPlanOptions(
+    enabled = true,
+    autoDummy = true,
+    autoSign = true,
+)
+```
+
+When `autoSign=true`, high-level calls such as `transfer`, `withdraw`, and
+`prepareWithdrawForRelay` may submit every required planner step automatically.
+
+When `autoSign=false`, high-level calls intentionally fail fast. The host app should call exactly
+one step at a time:
+
+```kotlin
+val progress = client.executeWithdrawPlanStep(
+    account = session.account,
+    transparentRecipient = evmAddressOrAccountAddress,
+    amount = BaseUnits.of(...),
+    scannedNotes = notes,
+    autoPlanOptions = ClairveilEvmAutoPlanOptions(
+        enabled = true,
+        autoDummy = true,
+        autoSign = false,
+    ),
+)
+```
+
+The SDK decides the next protocol step and returns `ClairveilEvmAutoPlanProgress`. The host app
+owns the UX: dialogs, "Sign next step" buttons, cancellation, retry, and status messages.
 
 ## 5. Host App Responsibilities
 
@@ -517,6 +652,10 @@ chain configuration changes. The following requirements must still be satisfied.
 - Merkle tree state and Merkle path queries work.
 - Nullifier query works.
 - Deposit/transfer/withdraw events are indexed.
+- State-changing precompile transactions are sent from a direct EOA. The current Maroo-compatible
+  precompile rejects forwarding contracts and EIP-7702 delegated EOA code.
+- The configured SDK denom matches the chain's native privacy coin denom. Deposit and withdraw
+  amounts are native-denom coin strings, for example `100aokrw`.
 
 ### Prover side
 
@@ -634,6 +773,9 @@ increase only after scan recovers the note from chain events.
 5. Transfer/withdraw require a proof server.
 6. Withdraw may require an internal self-transfer because it needs an exact-match note.
 7. Every on-chain transaction requires a separate signature.
-8. Gas limit should be based on per-transaction estimation.
-9. Endpoint, chain id, denom, and cache must be separated across local/testnet/mainnet.
+8. Relayed withdraw is prepared by the user client and submitted by the relayer signer.
+9. Relayer support requires a product/backend contract; the SDK supplies payload and submit helpers.
+10. Gas limit should be based on per-transaction estimation.
+11. Endpoint, chain id, denom, and cache must be separated across local/testnet/mainnet.
+12. Maroo-compatible state-changing EVM privacy calls require a direct EOA signer.
 ```

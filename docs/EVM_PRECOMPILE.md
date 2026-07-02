@@ -11,6 +11,12 @@ Status: implemented under `io.clairveil.evm` for the Clairveil EVM `private/intr
 precompile ABI. State-changing privacy operations are submitted through EVM calldata; tree,
 Merkle, nullifier, audit-config, and normalized event scanning use the Cosmos REST query surface.
 
+Compatibility baseline: this Android implementation is cross-checked against the Clairveil module
+version currently wired into Maroo `private/introduce-privacy` (`github.com/DELIGHT-LABS/clairveil
+v0.0.0`) and the Maroo `IPrivacy` precompile ABI. Fields or flows that are not present in that
+Maroo ABI are intentionally not encoded in the Maroo-compatible EVM path yet, even if they exist in
+newer local Clairveil work.
+
 ## Clairveil EVM Flow
 
 ```text
@@ -51,6 +57,13 @@ interface ClairveilPrivacyAbiAdapter {
 
 The Clairveil EVM ABI adapter now locks selectors and event topics for the current precompile contract.
 
+Maroo-compatible precompile calls have two important operational constraints:
+
+- State-changing calls must be direct EOA transactions. The current precompile rejects forwarding
+  contracts and EIP-7702 delegated EOA code.
+- Deposit and withdraw amounts must use the chain's native privacy denom. The SDK denom should match
+  that native coin string.
+
 ## Reference ABI Versus Clairveil EVM ABI
 
 The public `clairveiljs` repository already contains a reference EVM transport for a
@@ -65,11 +78,57 @@ transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,byt
 withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
 ```
 
+Current transfer tuple components:
+
+```text
+0  proof
+1  root
+2  nullifiers
+3  commitments
+4  encryptedNotes
+5  userPrivacyPolicy
+6  userDisclosureDigest
+7  userDisclosureMode
+8  userDisclosureTargetPubKey
+9  userDisclosurePayload
+10 auditDisclosureDigest
+11 auditDisclosureTargetPubKey
+12 auditDisclosurePayload
+```
+
 The Android EVM package supports that ABI behind a named adapter:
 
 ```kotlin
 class ClairveilEvmPrecompileAbiAdapter : ClairveilPrivacyAbiAdapter
 ```
+
+`ClairveilEvmPrivacyCallDecoder.decode` can recover those fields from EVM transaction input.
+Apps can then pass `userPrivacyPolicy`, `userDisclosureMode`, and `preparedUserDisclosure` to
+`ClairveilCore.decodeUserDisclosure`.
+
+## Relayed Withdraw
+
+Relayed withdraw uses the same `withdraw` precompile method. The difference is who submits the EVM
+transaction:
+
+```text
+user client
+  -> selects an exact withdraw note
+  -> builds withdraw payload
+  -> requests withdraw proof
+  -> creates PreparedWithdrawPayload JSON
+  -> hands payload to relayer
+
+relayer
+  -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix
+  -> ABI-encodes withdraw(...)
+  -> signs and broadcasts with relayer EVM account
+```
+
+The withdraw recipient is the payload `recipient`. It is not replaced with the relayer address.
+`ClairveilEvmPrecompileAbiAdapter.encodePreparedWithdraw` fills the legacy tuple placeholder fields
+with zero bytes because the current Solidity-facing request struct still contains them, while
+Cosmos `MsgWithdraw` itself has those fields reserved and does not create an output note.
 
 ## Possible Final Precompile Shape
 
@@ -125,38 +184,15 @@ data class ClairveilEvmConfig(
 )
 ```
 
-```kotlin
-sealed interface ClairveilEvmCall {
-    data class Deposit(
-        val valueWei: BigInteger,
-        val commitment: Bytes32,
-        val encryptedNote: ByteArray,
-    ) : ClairveilEvmCall
-
-    data class Transfer(
-        val proof: ByteArray,
-        val root: Bytes32,
-        val nullifiers: List<Bytes32>,
-        val commitments: List<Bytes32>,
-        val encryptedNotes: List<ByteArray>,
-        val disclosure: ByteArray,
-    ) : ClairveilEvmCall
-
-    data class Withdraw(
-        val proof: ByteArray,
-        val root: Bytes32,
-        val nullifier: Bytes32,
-        val amountWei: BigInteger,
-        val recipient: EvmAddress,
-        val expiresAtUnix: Long,
-    ) : ClairveilEvmCall
-}
-```
+The public ABI adapter converts core privacy payloads into `EvmCall`, which contains the
+precompile `to` address, calldata, value, gas limit, and fee fields required by the host signer.
+Historical transaction input can be decoded back into `ClairveilEvmPrivacyCall` for inspection.
 
 ABI calldata:
 
 ```kotlin
-val data = abiAdapter.encodeDeposit(request)
+val call = abiAdapter.encodeDeposit(request)
+val rawTransaction = signer.signTransaction(call)
 ```
 
 EVM tx:
@@ -274,22 +310,16 @@ shielded_transfer:
 
 ## Amount Handling
 
-Avoid `"1uclair"` in EVM mode.
-
-Use:
-
-```text
-display amount -> BigDecimal
-base unit -> BigInteger
-ABI -> uint256
-UI -> nativeSymbol + decimals
-```
+The current tuple ABI uses canonical Cosmos coin strings in calldata, for example
+`1000000000000000000aokrw`. The host app may show display units, but SDK calldata must use the
+configured base-unit denom.
 
 For a concrete EVM deployment:
 
 ```text
 chainId = configured-evm-chain-id
 native symbol = native-token
+denom = base-unit denom used by the privacy module
 ```
 
 Do not bake these values into `io.clairveil.core`. They are chain config.
@@ -307,4 +337,3 @@ Do not bake these values into `io.clairveil.core`. They are chain config.
 - Whether the reference `clairveiljs` tuple ABI is the target, or the deployment defines a different ABI.
 - Whether root signing uses EIP-191, EIP-712, or another wallet flow.
 - Whether the deployment keeps the same shielded address prefix and internal account identity model.
-- Whether the EVM path supports direct withdraw only or relayed withdraw too.
