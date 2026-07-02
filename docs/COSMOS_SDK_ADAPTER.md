@@ -119,6 +119,13 @@ MsgWithdraw:
   no output note fields
   no dummy new_note_commitment
   no dummy encrypted_note
+
+Prepared/relayed withdraw:
+  user client builds PreparedWithdrawPayload
+  relayer uses the same MsgWithdraw type URL
+  relayer address becomes creator
+  payload recipient stays the transparent withdraw recipient
+  payload_hash, chain_id, denom, recipient prefix, and expiration must validate before submit
 ```
 
 ## Address Model

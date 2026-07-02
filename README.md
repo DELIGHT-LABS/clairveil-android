@@ -43,10 +43,17 @@ The current Clairveil EVM adapter follows the `private/introduce-privacy` precom
 
 - precompile address
 - deposit/transfer/withdraw ABI
+- direct and relayed withdraw helpers
 - event topics
 - Cosmos REST query surface for tree/nullifier/Merkle/event scanning
 - amount model
+- all-private, public, and recipient-encrypted user disclosure options
+- transfer disclosure decoding from EVM transaction calldata
 - prover payload hash compatibility
+- auto-plan step APIs for manual transaction approval flows
+
+For the Maroo-compatible EVM path, state-changing privacy calls are expected to be direct EOA
+transactions and the configured SDK denom must match the chain's native privacy coin denom.
 
 ## Documents
 
@@ -113,5 +120,8 @@ val txHash = client.deposit(amount = "1.0")
 
 Advanced apps can inject their own RPC, signer, storage, and prover implementations.
 
-For EVM-facing chains, `ClairveilEvmClient` mirrors the Cosmos high-level flow while submitting
-state-changing privacy operations through the Clairveil EVM precompile ABI.
+For EVM-facing chains, `ClairveilEvmClient` and `ClairveilEvmWalletClient` mirror the Cosmos
+high-level flow while submitting state-changing privacy operations through the Clairveil EVM
+precompile ABI. The SDK owns privacy payloads, proof requests, precompile calldata, auto-planning,
+and prepared relayed-withdraw payloads; host apps still own wallet key custody, signing UX,
+endpoint selection, and any production relayer service.

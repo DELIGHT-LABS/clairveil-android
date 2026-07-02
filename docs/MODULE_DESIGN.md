@@ -85,7 +85,8 @@ Responsibilities:
 - note encryption/decryption.
 - nullifier calculation.
 - transfer and withdraw payload construction.
-- selective disclosure payloads.
+- prepared withdraw payload construction for relayed withdraw.
+- selective disclosure payload encode/decode.
 - planner for transfer and withdraw note selection.
 - normalized event decryption.
 - stable error codes.
@@ -172,6 +173,7 @@ Responsibilities:
 - Cosmos Merkle path query.
 - Cosmos nullifier query.
 - `MsgDeposit`, `MsgTransfer`, `MsgWithdraw` creation.
+- prepared/relayed withdraw payload submission using `MsgWithdraw`.
 - Cosmos transaction signing or signed tx broadcast adapter.
 - generated proto bindings for `clairveil.privacy.v1`.
 
@@ -188,9 +190,15 @@ Responsibilities:
 - EVM signer interface.
 - precompile ABI adapter interface.
 - Clairveil EVM privacy precompile calldata and event helpers.
+- precompile transaction input decoder for transfer disclosure inspection.
 - Cosmos REST query reuse for tree, Merkle, nullifier, and event scanning.
 - config model.
-- `ClairveilEvmClient` high-level deposit, transfer, withdraw, and scan flows.
+- `ClairveilEvmClient` high-level deposit, transfer, withdraw, relayed withdraw, and scan flows.
+- Maroo-compatible direct EOA and native-denom precompile constraints documented at the adapter edge.
+
+Relayer policy, relay HTTP APIs, request authentication, rate limits, and relayer key custody are
+host app/backend responsibilities. The SDK should expose canonical payload models and submit
+helpers, not a production relay service.
 
 ## Conformance Package
 

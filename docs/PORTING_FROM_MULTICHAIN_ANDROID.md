@@ -22,7 +22,7 @@ ClairveilCrypto.kt
   -> mostly io.clairveil.core
 
 ClairveilPrivacyClient.kt
-  -> split internally into io.clairveil.cosmos, io.clairveil.evm, io.clairveil.prover
+  -> split internally into io.clairveil.cosmos, io.clairveil.evm, io.clairveil.prover, io.clairveil.storage
 
 ClairveilTxBroadcaster.kt
   -> io.clairveil.cosmos only
@@ -57,6 +57,8 @@ note merge and spent-nullifier application
 display/base-unit parsing and formatting
 EVM address to configured bech32 conversion
 deposit, scan, transfer, withdraw orchestration
+relayed withdraw preparation/submission helpers
+user disclosure encode/decode helpers
 ```
 
 Recommended porting order:
@@ -74,7 +76,7 @@ Recommended porting order:
 
 ## Remove Completely For EVM Precompile
 
-This section applies only when implementing the future Clairveil EVM adapter. Do not remove these from
+This section applies only to the implemented Clairveil EVM precompile adapter. Do not remove these from
 `io.clairveil.cosmos`, because they are required for the current Clairveil reference chain.
 
 From `ClairveilTxBroadcaster.kt`:
@@ -107,14 +109,13 @@ typeUrl = /clairveil.privacy.v1.MsgWithdraw
 Replace with:
 
 ```text
-ClairveilEvmCall.Deposit
-ClairveilEvmCall.Transfer
-ClairveilEvmCall.Withdraw
+EvmCall produced by ClairveilPrivacyAbiAdapter
+ClairveilEvmPrivacyCall decoded from historical transaction input
 ABI calldata
 ```
 
-Until Clairveil EVM ABI is final, this replacement should stay behind interfaces such as
-`ClairveilPrivacyAbiAdapter`, not concrete production code.
+The EVM replacement stays behind `ClairveilPrivacyAbiAdapter` so the SDK can keep the current
+Maroo-compatible tuple ABI separate from any future chain ABI revision.
 
 ## Keep In Core
 
@@ -162,7 +163,7 @@ recipient:
 
 amount:
   "1uclair"
-  -> BigInteger base unit
+  -> BaseUnits plus configured denom, encoded as a canonical coin string in the current tuple ABI
 
 event scan:
   LCD events page/height
@@ -173,8 +174,8 @@ broadcast:
   -> EVM signed transaction
 ```
 
-These are not stable yet. Add them only as explicit EVM abstractions until the chain
-team confirms ABI, event schema, and signing fixtures.
+Keep these differences isolated in explicit EVM abstractions so future chain ABI, event schema, or
+signing-fixture changes do not leak into `io.clairveil.core`.
 
 ## Keep For Cosmos
 
@@ -199,7 +200,7 @@ MsgWithdraw has no output note fields.
 Do not port legacy new_note_commitment or encrypted_note withdraw values.
 ```
 
-## Suggested Intermediate Core Types
+## Core Material Boundaries
 
 ```kotlin
 data class DepositMaterial(
@@ -223,7 +224,8 @@ data class WithdrawMaterial(
 )
 ```
 
-Chain packages then convert these into:
+The concrete implementation may expose richer models, but the boundary remains the same: core builds
+privacy material and chain packages convert it into transport-specific submissions.
 
 ```text
 io.clairveil.cosmos -> Cosmos Msg*
