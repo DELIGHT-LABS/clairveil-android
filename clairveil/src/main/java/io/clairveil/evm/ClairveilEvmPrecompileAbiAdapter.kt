@@ -4,6 +4,7 @@ import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
 import io.clairveil.core.protocolEncryptedNote
@@ -62,6 +63,26 @@ public class ClairveilEvmPrecompileAbiAdapter(
                 EvmAbi.Value.BytesValue(payload.protocolNewNoteCommitment()),
                 EvmAbi.Value.BytesValue(payload.protocolEncryptedNote()),
                 EvmAbi.Value.StringValue(formatCoin(payload.input.amount.value, payload.assetDenom)),
+                EvmAbi.Value.AddressValue(ClairveilEvmAddressCodec.withdrawRecipientBytes(payload)),
+                EvmAbi.Value.StringValue(payload.chainId),
+                EvmAbi.Value.UintValue(payload.expiresAtUnix, bits = 64)
+            )
+        )
+        return EvmCall(
+            to = precompileAddress,
+            data = EvmAbi.functionCall(ClairveilEvmPrecompileAbi.WITHDRAW_SIGNATURE, tuple)
+        )
+    }
+
+    override fun encodePreparedWithdraw(payload: PreparedWithdrawPayload): EvmCall {
+        val tuple = EvmAbi.Value.Tuple(
+            listOf(
+                EvmAbi.Value.BytesValue(payload.proofBytes()),
+                EvmAbi.Value.BytesValue(payload.root().toByteArray()),
+                EvmAbi.Value.BytesValue(payload.nullifier().toByteArray()),
+                EvmAbi.Value.BytesValue(ByteArray(Bytes32.SIZE)),
+                EvmAbi.Value.BytesValue(ByteArray(Bytes32.SIZE)),
+                EvmAbi.Value.StringValue(payload.amount),
                 EvmAbi.Value.AddressValue(ClairveilEvmAddressCodec.withdrawRecipientBytes(payload)),
                 EvmAbi.Value.StringValue(payload.chainId),
                 EvmAbi.Value.UintValue(payload.expiresAtUnix, bits = 64)

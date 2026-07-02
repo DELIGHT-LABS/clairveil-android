@@ -83,6 +83,9 @@ internal object EvmAbi {
         }
     }
 
+    fun uintComponent(data: ByteArray, tupleBase: Int, componentIndex: Int): BigInteger =
+        BigInteger(1, readWord(data, tupleBase + componentIndex * WORD_SIZE))
+
     fun decodeSingleString(data: ByteArray): String = decodeSingleBytes(data).decodeToString()
 
     fun decodeSingleBytes(data: ByteArray): ByteArray {
