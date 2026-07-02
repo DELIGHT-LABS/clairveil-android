@@ -17,6 +17,7 @@ public class ClairveilCore {
         val disclosureScalar = GoClairveilCompat.deriveDisclosureScalar(seed)
         val spendPublicKey = GoClairveilCompat.derivePublicKey(spendScalar)
         val viewPublicKey = GoClairveilCompat.derivePublicKey(viewScalar)
+        val disclosurePublicKey = GoClairveilCompat.derivePublicKey(disclosureScalar)
         val address = ShieldedAddressCodec.encode(
             prefix = addressPrefix,
             spendPublicKey = spendPublicKey,
@@ -29,6 +30,7 @@ public class ClairveilCore {
             spendKey = Bytes32.from(GoClairveilCompat.scalarBytes(spendScalar)),
             viewKey = Bytes32.from(GoClairveilCompat.scalarBytes(viewScalar)),
             disclosureKey = Bytes32.from(GoClairveilCompat.scalarBytes(disclosureScalar)),
+            disclosurePublicKey = disclosurePublicKey.toPublicKey(GoClairveilCompat.encodePoint(disclosurePublicKey)),
             encryptionPublicKey = address.encryptionPublicKey,
             shieldedAddress = address
         )
@@ -124,6 +126,54 @@ public class ClairveilCore {
         }
     }
 
+    public fun decodeUserDisclosure(
+        policy: Int,
+        mode: Int,
+        preparedDisclosure: PreparedDisclosure,
+        disclosureKey: Bytes32? = null
+    ): DecodedUserDisclosure {
+        val disclosurePolicy = TransferDisclosurePolicy.fromWireValue(policy)
+        val disclosureMode = UserDisclosureMode.fromWireValue(mode)
+        if (disclosurePolicy == TransferDisclosurePolicy.ALL_PRIVATE || disclosureMode == UserDisclosureMode.NONE) {
+            clairveilRequire(disclosurePolicy == TransferDisclosurePolicy.ALL_PRIVATE, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "User disclosure mode NONE is only valid for all-private transfers"
+            }
+            return DecodedUserDisclosure(
+                policy = disclosurePolicy,
+                mode = disclosureMode,
+                digest = preparedDisclosure.digest,
+                targetPubKey = preparedDisclosure.targetPubKey.copyOf(),
+                payload = preparedDisclosure.payload.copyOf(),
+                plaintext = null
+            )
+        }
+
+        val plaintext = when (disclosureMode) {
+            UserDisclosureMode.PUBLIC -> preparedDisclosure.payload
+            UserDisclosureMode.RECIPIENT_ENCRYPTED -> {
+                val key = disclosureKey
+                    ?: throw ClairveilException(
+                        ClairveilErrorCode.INVALID_PAYLOAD,
+                        "Recipient-encrypted user disclosure requires a disclosure private key"
+                    )
+                GoClairveilCompat.asymDecrypt(
+                    ciphertext = preparedDisclosure.payload,
+                    privateScalar = BigInteger(1, key.toByteArray())
+                )
+            }
+            UserDisclosureMode.NONE -> null
+        }
+
+        return DecodedUserDisclosure(
+            policy = disclosurePolicy,
+            mode = disclosureMode,
+            digest = preparedDisclosure.digest,
+            targetPubKey = preparedDisclosure.targetPubKey.copyOf(),
+            payload = preparedDisclosure.payload.copyOf(),
+            plaintext = plaintext?.copyOf()
+        )
+    }
+
     public fun buildTransferPayload(
         inputs: List<SpendableNote>,
         outputNotes: List<ClairveilNote>,
@@ -132,6 +182,7 @@ public class ClairveilCore {
         creator: String = "",
         assetDenom: String = outputNotes.firstOrNull()?.assetId?.value ?: inputs.firstOrNull()?.note?.assetId?.value ?: "",
         auditDisclosureTargetPubKey: ByteArray = ByteArray(0),
+        userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate(),
         includeUserDisclosure: Boolean = true,
         includeAuditDisclosure: Boolean = true
     ): TransferPayload {
@@ -215,17 +266,25 @@ public class ClairveilCore {
             assetDenom = assetDenom,
             targetPubKey = auditDisclosureTargetPubKey
         )
+        val userDisclosure = buildUserDisclosure(
+            fromNote = inputs.first().note,
+            recipientOutput = outputs.first(),
+            assetDenom = assetDenom,
+            options = userDisclosureOptions
+        )
         return TransferPayload(
             creator = creator,
             root = root,
             assetId = firstOutput.assetId,
             inputs = transferInputs,
             outputs = outputs,
-            userDisclosure = disclosure.takeIf { includeUserDisclosure },
+            userDisclosure = disclosure.takeIf {
+                includeUserDisclosure && userDisclosureOptions.policy != TransferDisclosurePolicy.ALL_PRIVATE
+            },
             auditDisclosure = disclosure.takeIf { includeAuditDisclosure },
-            userPrivacyPolicy = 0,
-            userDisclosureMode = 0,
-            preparedUserDisclosure = PreparedDisclosure(digest = null),
+            userPrivacyPolicy = userDisclosureOptions.policy.wireValue,
+            userDisclosureMode = userDisclosureOptions.mode.wireValue,
+            preparedUserDisclosure = userDisclosure,
             preparedAuditDisclosure = auditDisclosure.takeIf { includeAuditDisclosure }
                 ?: PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE)))
         )
@@ -368,6 +427,97 @@ public class ClairveilCore {
             payload = GoClairveilCompat.asymEncrypt(payloadJson, GoClairveilCompat.decodePoint(targetPubKey))
         )
     }
+
+    private fun buildUserDisclosure(
+        fromNote: ClairveilNote,
+        recipientOutput: TransferOutput,
+        assetDenom: String,
+        options: TransferDisclosureOptions
+    ): PreparedDisclosure {
+        if (options.policy == TransferDisclosurePolicy.ALL_PRIVATE) {
+            return PreparedDisclosure(digest = null)
+        }
+
+        val recipientNote = recipientOutput.note
+        val digest = Bytes32.from(
+            GoClairveilCompat.canonicalBytes(
+                GoClairveilCompat.mimcHash(
+                    BigInteger.valueOf(options.policy.wireValue.toLong()),
+                    BigInteger.ZERO,
+                    BigInteger(1, recipientOutput.commitment.toByteArray()),
+                    if (options.policy.disclosesAmount) recipientNote.amount.value else BigInteger.ZERO,
+                    if (options.policy.disclosesAmount) recipientNote.assetField else BigInteger.ZERO,
+                    if (options.policy.disclosesFrom) fromNote.receiverSpendPubKeyX else BigInteger.ZERO,
+                    if (options.policy.disclosesFrom) fromNote.receiverSpendPubKeyY else BigInteger.ZERO,
+                    if (options.policy.disclosesFrom) fromNote.receiverViewPubKeyX else BigInteger.ZERO,
+                    if (options.policy.disclosesFrom) fromNote.receiverViewPubKeyY else BigInteger.ZERO,
+                    if (options.policy.disclosesTo) recipientNote.receiverSpendPubKeyX else BigInteger.ZERO,
+                    if (options.policy.disclosesTo) recipientNote.receiverSpendPubKeyY else BigInteger.ZERO,
+                    if (options.policy.disclosesTo) recipientNote.receiverViewPubKeyX else BigInteger.ZERO,
+                    if (options.policy.disclosesTo) recipientNote.receiverViewPubKeyY else BigInteger.ZERO
+                )
+            )
+        )
+        val payloadJson = buildDisclosurePayloadJson(
+            plane = "user",
+            policy = options.policy.wireValue,
+            recipientOutput = recipientOutput,
+            disclosureDigest = digest,
+            assetDenom = assetDenom,
+            amount = recipientNote.amount.takeIf { options.policy.disclosesAmount },
+            assetField = recipientNote.assetField.takeIf { options.policy.disclosesAmount },
+            fromShieldedAddress = fromNote.recipient.encoded.takeIf { options.policy.disclosesFrom },
+            toShieldedAddress = recipientNote.recipient.encoded.takeIf { options.policy.disclosesTo }
+        )
+        val payloadBytes = when (options.mode) {
+            UserDisclosureMode.PUBLIC -> payloadJson
+            UserDisclosureMode.RECIPIENT_ENCRYPTED -> GoClairveilCompat.asymEncrypt(
+                payloadJson,
+                GoClairveilCompat.decodePoint(options.targetPubKey)
+            )
+            UserDisclosureMode.NONE -> clairveilError(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "User disclosure mode NONE is only valid for all-private transfers"
+            )
+        }
+        return PreparedDisclosure(
+            digest = digest,
+            targetPubKey = options.targetPubKey.copyOf(),
+            payload = payloadBytes
+        )
+    }
+
+    private fun buildDisclosurePayloadJson(
+        plane: String,
+        policy: Int,
+        recipientOutput: TransferOutput,
+        disclosureDigest: Bytes32,
+        assetDenom: String,
+        amount: BaseUnits? = null,
+        assetField: BigInteger? = null,
+        fromShieldedAddress: String? = null,
+        toShieldedAddress: String? = null
+    ): ByteArray = buildString {
+        append('{')
+        append("\"version\":\"v4\"")
+        append(",\"plane\":\"").append(plane).append('"')
+        append(",\"policy\":").append(policy)
+        append(",\"output_index\":0")
+        append(",\"commitment_hex\":\"").append(recipientOutput.commitment.toHex()).append('"')
+        append(",\"disclosure_digest_hex\":\"").append(disclosureDigest.toHex()).append('"')
+        if (amount != null && assetField != null) {
+            append(",\"amount\":\"").append(amount.value).append('"')
+            append(",\"asset_id_hex\":\"").append(GoClairveilCompat.canonicalHex(assetField)).append('"')
+            append(",\"asset_denom\":\"").append(escapeJson(assetDenom)).append('"')
+        }
+        if (fromShieldedAddress != null) {
+            append(",\"from_shielded_address\":\"").append(escapeJson(fromShieldedAddress)).append('"')
+        }
+        if (toShieldedAddress != null) {
+            append(",\"to_shielded_address\":\"").append(escapeJson(toShieldedAddress)).append('"')
+        }
+        append('}')
+    }.encodeToByteArray()
 
     private fun escapeJson(value: String): String =
         buildString {

@@ -167,8 +167,16 @@ public data class PrivacyMaterial(
     public val spendKey: Bytes32,
     public val viewKey: Bytes32,
     public val disclosureKey: Bytes32,
+    public val disclosurePublicKey: ShieldedPublicKey? = null,
     public val encryptionPublicKey: Bytes32,
     public val shieldedAddress: ShieldedAddress,
     public val spendPublicKey: ShieldedPublicKey? = shieldedAddress.spendPublicKey,
     public val viewPublicKey: ShieldedPublicKey? = shieldedAddress.viewPublicKey
 )
+
+internal fun EdwardsPoint.toPublicKey(compressed: ByteArray): ShieldedPublicKey =
+    ShieldedPublicKey(
+        x = x,
+        y = y,
+        compressed = Bytes32.from(compressed)
+    )

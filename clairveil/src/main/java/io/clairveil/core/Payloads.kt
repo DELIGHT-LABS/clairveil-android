@@ -53,6 +53,108 @@ public data class PreparedDisclosure(
     public val payload: ByteArray = ByteArray(0)
 )
 
+public enum class TransferDisclosurePolicy(public val wireValue: Int) {
+    ALL_PRIVATE(0),
+    AMOUNT(1),
+    TO(2),
+    AMOUNT_TO(3),
+    FROM(4),
+    AMOUNT_FROM(5),
+    FROM_TO(6),
+    AMOUNT_FROM_TO(7);
+
+    public val disclosesAmount: Boolean
+        get() = (wireValue and AMOUNT.wireValue) != 0
+
+    public val disclosesTo: Boolean
+        get() = (wireValue and TO.wireValue) != 0
+
+    public val disclosesFrom: Boolean
+        get() = (wireValue and FROM.wireValue) != 0
+
+    public companion object {
+        public fun fromWireValue(value: Int): TransferDisclosurePolicy =
+            values().firstOrNull { it.wireValue == value }
+                ?: throw ClairveilException(
+                    ClairveilErrorCode.INVALID_PAYLOAD,
+                    "Unsupported transfer disclosure policy wire value: $value"
+                )
+    }
+}
+
+public enum class UserDisclosureMode(public val wireValue: Int) {
+    NONE(0),
+    PUBLIC(1),
+    RECIPIENT_ENCRYPTED(2);
+
+    public companion object {
+        public fun fromWireValue(value: Int): UserDisclosureMode =
+            values().firstOrNull { it.wireValue == value }
+                ?: throw ClairveilException(
+                    ClairveilErrorCode.INVALID_PAYLOAD,
+                    "Unsupported user disclosure mode wire value: $value"
+                )
+    }
+}
+
+public data class DecodedUserDisclosure(
+    public val policy: TransferDisclosurePolicy,
+    public val mode: UserDisclosureMode,
+    public val digest: Bytes32?,
+    public val targetPubKey: ByteArray,
+    public val payload: ByteArray,
+    public val plaintext: ByteArray?
+) {
+    public val plaintextText: String?
+        get() = plaintext?.decodeToString()
+}
+
+public data class TransferDisclosureOptions(
+    public val policy: TransferDisclosurePolicy = TransferDisclosurePolicy.ALL_PRIVATE,
+    public val mode: UserDisclosureMode = UserDisclosureMode.NONE,
+    public val targetPubKey: ByteArray = ByteArray(0)
+) {
+    init {
+        if (policy == TransferDisclosurePolicy.ALL_PRIVATE) {
+            clairveilRequire(mode == UserDisclosureMode.NONE, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "All-private transfers must use user disclosure mode NONE"
+            }
+            clairveilRequire(targetPubKey.isEmpty(), ClairveilErrorCode.INVALID_PAYLOAD) {
+                "All-private transfers must not set a user disclosure target public key"
+            }
+        } else {
+            clairveilRequire(mode != UserDisclosureMode.NONE, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "Non-private transfer disclosure requires PUBLIC or RECIPIENT_ENCRYPTED mode"
+            }
+            when (mode) {
+                UserDisclosureMode.PUBLIC -> clairveilRequire(targetPubKey.isEmpty(), ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Public user disclosure must not set a target public key"
+                }
+                UserDisclosureMode.RECIPIENT_ENCRYPTED -> clairveilRequire(targetPubKey.size == Bytes32.SIZE, ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Recipient-encrypted user disclosure target public key must be ${Bytes32.SIZE} bytes"
+                }
+                UserDisclosureMode.NONE -> Unit
+            }
+        }
+    }
+
+    public companion object {
+        public fun allPrivate(): TransferDisclosureOptions = TransferDisclosureOptions()
+
+        public fun publicDisclosure(policy: TransferDisclosurePolicy): TransferDisclosureOptions =
+            TransferDisclosureOptions(policy = policy, mode = UserDisclosureMode.PUBLIC)
+
+        public fun recipientEncrypted(
+            policy: TransferDisclosurePolicy,
+            targetPubKey: ByteArray
+        ): TransferDisclosureOptions = TransferDisclosureOptions(
+            policy = policy,
+            mode = UserDisclosureMode.RECIPIENT_ENCRYPTED,
+            targetPubKey = targetPubKey
+        )
+    }
+}
+
 public data class TransferPayload(
     public val version: String = ClairveilProtocol.TRANSFER_PAYLOAD_VERSION,
     public val creator: String = "",
@@ -120,19 +222,11 @@ public object PayloadHasher {
     public fun finalWithdrawPayloadHash(
         payload: WithdrawPayload,
         proofBytes: ByteArray
-    ): Bytes32 = Bytes32.from(
-        CryptoPrimitives.sha256(
-            buildString {
-                appendLine(payload.version)
-                appendLine(Hex.encode(proofBytes))
-                appendLine(payload.root.toHex())
-                appendLine(payload.input.nullifier.toHex())
-                appendLine(payload.input.amount.value.toString())
-                appendLine(payload.transparentRecipient)
-                appendLine(payload.chainId)
-                append(payload.expiresAtUnix)
-            }.encodeToByteArray()
-        )
+    ): Bytes32 = Bytes32.fromHex(
+        PreparedWithdrawPayload.fromWithdrawPayload(
+            payload = payload,
+            proofBytes = proofBytes
+        ).payloadHash
     )
 
     public fun disclosureDigest(
