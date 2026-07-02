@@ -14,16 +14,21 @@ import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NoteScanResult
+import io.clairveil.core.PreparedWithdrawPayload
+import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.ScanPage
 import io.clairveil.core.ShieldedAddress
 import io.clairveil.core.SpendableNote
+import io.clairveil.core.TransferDisclosureOptions
+import io.clairveil.core.TransferPayload
 import io.clairveil.core.TransferRecipient
 import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
+import io.clairveil.core.WithdrawPayload
 import io.clairveil.core.WithdrawSubmitRequest
 import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
@@ -127,7 +132,8 @@ public class ClairveilEvmClient(
     public suspend fun transfer(
         material: PrivacyMaterial,
         recipients: List<TransferRecipient>,
-        changeAddress: ShieldedAddress = material.shieldedAddress
+        changeAddress: ShieldedAddress = material.shieldedAddress,
+        userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
     ): TxResult {
         val assetId = recipients.firstOrNull()?.assetId
             ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer recipients must not be empty")
@@ -148,9 +154,10 @@ public class ClairveilEvmClient(
             root = root,
             creator = signerAccountAddress(),
             assetDenom = config.denom,
-            auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey()
+            auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey(),
+            userDisclosureOptions = userDisclosureOptions
         )
-        val proof = prover.proveTransfer(TransferProverRequest(payload = payload))
+        val proof = prover.proveTransfer(TransferProverRequest(payload = payload.forTransferProver()))
         return submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
     }
 
@@ -183,8 +190,43 @@ public class ClairveilEvmClient(
             chainId = config.chainId,
             expiresAtUnix = expiresAtUnix
         )
-        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
+        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload.forWithdrawProver()))
         return submitWithdraw(WithdrawSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+    }
+
+    public suspend fun prepareWithdrawForRelay(
+        amount: String,
+        transparentRecipient: String,
+        material: PrivacyMaterial,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): PreparedWithdrawPayload {
+        return prepareWithdrawForRelay(
+            amount = CosmosAmountParser.parseAmount(amount, config.toCosmosQueryConfig()),
+            transparentRecipient = transparentRecipient,
+            material = material,
+            expiresAtUnix = expiresAtUnix
+        )
+    }
+
+    public suspend fun prepareWithdrawForRelay(
+        amount: BaseUnits,
+        transparentRecipient: String,
+        material: PrivacyMaterial,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): PreparedWithdrawPayload {
+        val spendable = listSpendableWithMerkle(AssetId(config.denom))
+        val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
+        val normalizedRecipient = normalizeTransparentRecipient(transparentRecipient)
+        val payload = core.buildWithdrawPayload(
+            input = input,
+            material = material,
+            root = input.merklePath.root,
+            transparentRecipient = normalizedRecipient,
+            chainId = config.chainId,
+            expiresAtUnix = expiresAtUnix
+        )
+        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload.forWithdrawProver()))
+        return PreparedWithdrawPayload.fromWithdrawPayload(payload, proof.proofBytes)
     }
 
     override suspend fun getConfig(): ClairveilChainConfig = ClairveilChainConfig(
@@ -248,6 +290,28 @@ public class ClairveilEvmClient(
         return tx
     }
 
+    override suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult {
+        ensurePrivacyDeployment("relay withdraw")
+        request.payload.validate(
+            expectedChainId = config.chainId,
+            expectedDenom = config.denom,
+            expectedRecipientPrefix = config.accountPrefix
+        )
+        val tx = signAndSend(abi.encodePreparedWithdraw(request.payload))
+        if (config.requirePrivacyReceiptVerification) {
+            ClairveilEvmReceiptVerifier.requireWithdraw(
+                tx = tx,
+                precompileAddress = config.privacyPrecompileAddress,
+                expectedAmount = request.payload.amount,
+                expectedRecipient = ClairveilEvmAddressCodec.withdrawRecipientHex(request.payload)
+            )
+        }
+        return tx
+    }
+
+    public suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
+        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
+
     private suspend fun ensurePrivacyDeployment(operation: String) {
         if (!config.requirePrivacyDeploymentSignal) return
         val report = runCatching { api.getChainReport() }.getOrElse { error ->
@@ -283,6 +347,23 @@ public class ClairveilEvmClient(
         if (!value.startsWith("0x", ignoreCase = true)) return value
         val addressBytes = Hex.decode(value).asEvmAddressBytes("transparentRecipient")
         return Bech32.encode(config.accountPrefix, addressBytes)
+    }
+
+    private fun TransferPayload.forTransferProver(): TransferPayload {
+        val proverPrefix = config.transferProverAccountPrefix?.trim().orEmpty()
+        if (proverPrefix.isBlank() || proverPrefix == config.accountPrefix) return this
+        val creatorBytes = Bech32.decode(creator).second
+        return copy(creator = Bech32.encode(proverPrefix, creatorBytes))
+    }
+
+    private fun WithdrawPayload.forWithdrawProver(): WithdrawPayload {
+        val proverPrefix = config.withdrawProverAccountPrefix?.trim().orEmpty()
+        if (proverPrefix.isBlank() || proverPrefix == config.accountPrefix) return this
+        val recipientBytes = ClairveilEvmAddressCodec.withdrawRecipientBytes(this)
+        return copy(
+            transparentRecipient = Bech32.encode(proverPrefix, recipientBytes),
+            recipientBytes = recipientBytes
+        )
     }
 
     private suspend fun listSpendableWithMerkle(assetId: AssetId): List<SpendableNote> {
