@@ -13,7 +13,6 @@ public data class ClairveilEvmConfig(
     public val shieldedAddressPrefix: String,
     public val denom: String,
     public val displayExponent: Int,
-    public val gasLimit: Long = 5_000_000L,
     public val privacyPrecompileAddress: String = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
     public val deploymentBlock: Long = 0L,
     public val scanBlockRange: Long = 9_999L,
@@ -36,7 +35,6 @@ public data class ClairveilEvmConfig(
         require(shieldedAddressPrefix.isNotBlank()) { "shieldedAddressPrefix must not be blank" }
         require(denom.isNotBlank()) { "denom must not be blank" }
         require(displayExponent >= 0) { "displayExponent must be non-negative" }
-        require(gasLimit > 0) { "gasLimit must be positive" }
         require(privacyPrecompileAddress.isNotBlank()) { "privacyPrecompileAddress must not be blank" }
         require(deploymentBlock >= 0) { "deploymentBlock must be non-negative" }
         require(scanBlockRange > 0) { "scanBlockRange must be positive" }

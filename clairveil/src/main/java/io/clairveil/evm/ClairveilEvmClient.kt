@@ -331,12 +331,9 @@ public class ClairveilEvmClient(
     }
 
     private suspend fun signAndSend(call: EvmCall): TxResult {
-        val raw = signer.signTransaction(call.withDefaultGas())
+        val raw = signer.signTransaction(call)
         return rpc.sendRawTransaction(raw)
     }
-
-    private fun EvmCall.withDefaultGas(): EvmCall =
-        if (gasLimit == null) copy(gasLimit = config.gasLimit) else this
 
     private suspend fun signerAccountAddress(): String {
         val addressBytes = Hex.decode(signer.address()).asEvmAddressBytes("signer address")
