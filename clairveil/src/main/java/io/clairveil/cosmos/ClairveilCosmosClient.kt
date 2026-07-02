@@ -12,12 +12,15 @@ import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NoteScanResult
+import io.clairveil.core.PreparedWithdrawPayload
+import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.ScanPage
 import io.clairveil.core.ShieldedAddress
 import io.clairveil.core.SpendableNote
+import io.clairveil.core.TransferDisclosureOptions
 import io.clairveil.core.TransferRecipient
 import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
@@ -118,7 +121,8 @@ public class ClairveilCosmosClient(
     public suspend fun transfer(
         material: PrivacyMaterial,
         recipients: List<TransferRecipient>,
-        changeAddress: ShieldedAddress = material.shieldedAddress
+        changeAddress: ShieldedAddress = material.shieldedAddress,
+        userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
     ): TxResult {
         val assetId = recipients.firstOrNull()?.assetId
             ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer recipients must not be empty")
@@ -140,7 +144,8 @@ public class ClairveilCosmosClient(
             root = root,
             creator = creator,
             assetDenom = config.denom,
-            auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey()
+            auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey(),
+            userDisclosureOptions = userDisclosureOptions
         )
         val proof = prover.proveTransfer(TransferProverRequest(payload = payload))
         return submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
@@ -176,6 +181,40 @@ public class ClairveilCosmosClient(
         )
         val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
         return submitWithdraw(WithdrawSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+    }
+
+    public suspend fun prepareWithdrawForRelay(
+        amount: String,
+        transparentRecipient: String,
+        material: PrivacyMaterial,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): PreparedWithdrawPayload {
+        return prepareWithdrawForRelay(
+            amount = CosmosAmountParser.parseAmount(amount, config),
+            transparentRecipient = transparentRecipient,
+            material = material,
+            expiresAtUnix = expiresAtUnix
+        )
+    }
+
+    public suspend fun prepareWithdrawForRelay(
+        amount: BaseUnits,
+        transparentRecipient: String,
+        material: PrivacyMaterial,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): PreparedWithdrawPayload {
+        val spendable = listSpendableWithMerkle(AssetId(config.denom))
+        val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
+        val payload = core.buildWithdrawPayload(
+            input = input,
+            material = material,
+            root = input.merklePath.root,
+            transparentRecipient = transparentRecipient,
+            chainId = config.chainId,
+            expiresAtUnix = expiresAtUnix
+        )
+        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
+        return PreparedWithdrawPayload.fromWithdrawPayload(payload, proof.proofBytes)
     }
 
     override suspend fun getConfig(): ClairveilChainConfig = ClairveilChainConfig(
@@ -238,6 +277,20 @@ public class ClairveilCosmosClient(
         )
         return signAndBroadcast(listOf(msg))
     }
+
+    override suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult {
+        request.payload.validate(
+            expectedChainId = config.chainId,
+            expectedDenom = config.denom,
+            expectedRecipientPrefix = config.accountPrefix
+        )
+        val creator = signer.address(config.accountPrefix)
+        val msg = txBuilder.buildPreparedWithdrawMsg(creator, request.payload)
+        return signAndBroadcast(listOf(msg))
+    }
+
+    public suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
+        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
 
     private suspend fun signAndBroadcast(messages: List<CosmosClairveilMsg>): TxResult {
         val address = signer.address(config.accountPrefix)

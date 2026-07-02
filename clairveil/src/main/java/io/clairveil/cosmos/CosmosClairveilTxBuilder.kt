@@ -3,6 +3,7 @@ package io.clairveil.cosmos
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
 import io.clairveil.prover.TransferProof
@@ -49,6 +50,16 @@ public class CosmosClairveilTxBuilder(
             payloadHash = payload.payloadHash(),
             nullifier = payload.input.nullifier,
             proofBytes = proof.proofBytes
+        )
+    }
+
+    public fun buildPreparedWithdrawMsg(
+        creator: String,
+        payload: PreparedWithdrawPayload
+    ): CosmosClairveilMsg.PreparedWithdraw {
+        return CosmosClairveilMsg.PreparedWithdraw(
+            creator = creator,
+            payload = payload
         )
     }
 
