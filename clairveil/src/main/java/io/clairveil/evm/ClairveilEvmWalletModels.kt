@@ -4,6 +4,7 @@ import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilNote
 import io.clairveil.core.EncryptedNote
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.TxResult
@@ -67,8 +68,9 @@ public data class ClairveilEvmScanRequest(
 }
 
 public data class ClairveilEvmAutoPlanOptions(
-    public val enabled: Boolean = true,
-    public val autoDummy: Boolean = true,
+    public val enabled: Boolean = false,
+    public val autoDummy: Boolean = false,
+    public val autoSign: Boolean = false,
     public val maxSteps: Int = 6,
     public val scanRequest: ClairveilEvmScanRequest = ClairveilEvmScanRequest()
 ) {
@@ -110,6 +112,19 @@ public data class ClairveilEvmAutoPlanStep(
     public val changeAmount: BaseUnits? = null
 )
 
+public data class ClairveilEvmAutoPlanProgress(
+    public val action: ClairveilEvmAutoPlanAction,
+    public val step: ClairveilEvmAutoPlanStep? = null,
+    public val transfer: ClairveilEvmTransferResult? = null,
+    public val withdraw: ClairveilEvmWithdrawResult? = null,
+    public val preparedWithdraw: ClairveilEvmPreparedWithdrawResult? = null,
+    public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList(),
+    public val requiresRescan: Boolean = false
+) {
+    public val isFinal: Boolean
+        get() = transfer != null || withdraw != null || preparedWithdraw != null
+}
+
 public data class ClairveilEvmTransferResult(
     public val tx: TxResult,
     public val payload: TransferPayload,
@@ -122,6 +137,14 @@ public data class ClairveilEvmTransferResult(
 
 public data class ClairveilEvmWithdrawResult(
     public val tx: TxResult,
+    public val payload: WithdrawPayload,
+    public val commitment: Bytes32,
+    public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
+    public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
+)
+
+public data class ClairveilEvmPreparedWithdrawResult(
+    public val preparedPayload: PreparedWithdrawPayload,
     public val payload: WithdrawPayload,
     public val commitment: Bytes32,
     public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
