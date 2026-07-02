@@ -16,8 +16,15 @@ public data class ClairveilEvmTransparentBalance(
     public val error: String? = null
 )
 
+public object ClairveilEvmTransparentBalanceSource {
+    public const val EVM_RPC: String = "evm_rpc"
+    public const val COSMOS_BANK: String = "cosmos_bank"
+    public const val UNAVAILABLE: String = "unavailable"
+}
+
 public interface ClairveilEvmTransparentBalanceReader {
     public suspend fun read(account: ClairveilEvmAccount): ClairveilEvmTransparentBalance
+    public suspend fun readEvmSpendable(account: ClairveilEvmAccount): ClairveilEvmTransparentBalance = read(account)
 }
 
 public class DefaultClairveilEvmTransparentBalanceReader(
@@ -25,23 +32,38 @@ public class DefaultClairveilEvmTransparentBalanceReader(
     private val rpc: EvmRpcClient
 ) : ClairveilEvmTransparentBalanceReader {
     override suspend fun read(account: ClairveilEvmAccount): ClairveilEvmTransparentBalance {
+        val evm = readEvmSpendable(account)
+        evm.amount?.let {
+            return evm
+        }
         val bank = runCatching { readBankBalance(account.accountAddress) }
         bank.getOrNull()?.let { amount ->
-            return ClairveilEvmTransparentBalance(amount = amount, source = "cosmos_bank")
-        }
-        val evm = runCatching { rpc.getBalanceWei(account.transparentAddress) }
-        evm.getOrNull()?.let { amount ->
-            return ClairveilEvmTransparentBalance(amount = amount, source = "evm_rpc")
+            return ClairveilEvmTransparentBalance(amount = amount, source = ClairveilEvmTransparentBalanceSource.COSMOS_BANK)
         }
         return ClairveilEvmTransparentBalance(
             amount = null,
-            source = "unavailable",
+            source = ClairveilEvmTransparentBalanceSource.UNAVAILABLE,
             error = listOfNotNull(
-                bank.exceptionOrNull()?.message?.let { "bank=$it" },
-                evm.exceptionOrNull()?.message?.let { "evm=$it" }
+                evm.error?.let { "evm=$it" },
+                bank.exceptionOrNull()?.message?.let { "bank=$it" }
             ).joinToString("; ").ifBlank { null }
         )
     }
+
+    override suspend fun readEvmSpendable(account: ClairveilEvmAccount): ClairveilEvmTransparentBalance =
+        runCatching { rpc.getBalanceWei(account.transparentAddress) }
+            .fold(
+                onSuccess = { amount ->
+                    ClairveilEvmTransparentBalance(amount = amount, source = ClairveilEvmTransparentBalanceSource.EVM_RPC)
+                },
+                onFailure = { error ->
+                    ClairveilEvmTransparentBalance(
+                        amount = null,
+                        source = ClairveilEvmTransparentBalanceSource.UNAVAILABLE,
+                        error = error.message ?: error::class.java.simpleName
+                    )
+                }
+            )
 
     private fun readBankBalance(address: String): BigInteger {
         val url = buildString {
