@@ -1,5 +1,6 @@
 package io.clairveil.core
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -19,6 +20,8 @@ class ClairveilCoreTest {
         assertEquals("clairs", decoded.prefix)
         assertEquals(material.encryptionPublicKey, decoded.encryptionPublicKey)
         assertEquals(material.shieldedAddress, decoded)
+        assertNotNull(material.disclosurePublicKey)
+        assertEquals(Bytes32.SIZE, material.disclosurePublicKey!!.compressed.toByteArray().size)
     }
 
     @Test
@@ -180,6 +183,120 @@ class ClairveilCoreTest {
 
         assertTrue(selection.needsZeroDummy)
         assertEquals(BaseUnits.ZERO, selection.total)
+    }
+
+    @Test
+    fun transferPayloadBuildsPublicUserDisclosure() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val payload = transferPayload(
+            material = material,
+            userDisclosureOptions = TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.AMOUNT_TO)
+        )
+
+        assertEquals(TransferDisclosurePolicy.AMOUNT_TO.wireValue, payload.userPrivacyPolicy)
+        assertEquals(UserDisclosureMode.PUBLIC.wireValue, payload.userDisclosureMode)
+        assertNotNull(payload.preparedUserDisclosure.digest)
+        assertTrue(payload.preparedUserDisclosure.targetPubKey.isEmpty())
+
+        val disclosureJson = payload.preparedUserDisclosure.payload.decodeToString()
+        assertTrue(disclosureJson.contains(""""plane":"user""""))
+        assertTrue(disclosureJson.contains(""""policy":3"""))
+        assertTrue(disclosureJson.contains(""""amount":"6""""))
+        assertTrue(disclosureJson.contains(""""to_shielded_address":"${material.shieldedAddress.encoded}""""))
+        assertTrue(!disclosureJson.contains("from_shielded_address"))
+    }
+
+    @Test
+    fun decodePublicUserDisclosureDoesNotRequireDisclosureKey() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val payload = transferPayload(
+            material = material,
+            userDisclosureOptions = TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.AMOUNT_TO)
+        )
+
+        val decoded = core.decodeUserDisclosure(
+            policy = payload.userPrivacyPolicy,
+            mode = payload.userDisclosureMode,
+            preparedDisclosure = payload.preparedUserDisclosure
+        )
+
+        assertEquals(TransferDisclosurePolicy.AMOUNT_TO, decoded.policy)
+        assertEquals(UserDisclosureMode.PUBLIC, decoded.mode)
+        assertEquals(payload.preparedUserDisclosure.digest, decoded.digest)
+        assertTrue(decoded.plaintextText!!.contains(""""amount":"6""""))
+        assertTrue(decoded.plaintextText!!.contains(""""to_shielded_address":"${material.shieldedAddress.encoded}""""))
+    }
+
+    @Test
+    fun transferPayloadBuildsRecipientEncryptedUserDisclosure() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val targetPubKey = material.disclosurePublicKey!!.compressed.toByteArray()
+        val payload = transferPayload(
+            material = material,
+            userDisclosureOptions = TransferDisclosureOptions.recipientEncrypted(
+                policy = TransferDisclosurePolicy.AMOUNT_FROM,
+                targetPubKey = targetPubKey
+            )
+        )
+
+        assertEquals(TransferDisclosurePolicy.AMOUNT_FROM.wireValue, payload.userPrivacyPolicy)
+        assertEquals(UserDisclosureMode.RECIPIENT_ENCRYPTED.wireValue, payload.userDisclosureMode)
+        assertArrayEquals(targetPubKey, payload.preparedUserDisclosure.targetPubKey)
+        assertTrue(!payload.preparedUserDisclosure.payload.decodeToString().startsWith("{"))
+
+        val decoded = core.decodeUserDisclosure(
+            policy = payload.userPrivacyPolicy,
+            mode = payload.userDisclosureMode,
+            preparedDisclosure = payload.preparedUserDisclosure,
+            disclosureKey = material.disclosureKey
+        )
+        val disclosureJson = decoded.plaintextText!!
+        assertTrue(disclosureJson.contains(""""plane":"user""""))
+        assertTrue(disclosureJson.contains(""""policy":5"""))
+        assertTrue(disclosureJson.contains(""""amount":"6""""))
+        assertTrue(disclosureJson.contains(""""from_shielded_address":"${material.shieldedAddress.encoded}""""))
+        assertTrue(!disclosureJson.contains("to_shielded_address"))
+    }
+
+    @Test(expected = ClairveilException::class)
+    fun decodeRecipientEncryptedUserDisclosureRequiresDisclosureKey() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val payload = transferPayload(
+            material = material,
+            userDisclosureOptions = TransferDisclosureOptions.recipientEncrypted(
+                policy = TransferDisclosurePolicy.AMOUNT_FROM,
+                targetPubKey = material.disclosurePublicKey!!.compressed.toByteArray()
+            )
+        )
+
+        core.decodeUserDisclosure(
+            policy = payload.userPrivacyPolicy,
+            mode = payload.userDisclosureMode,
+            preparedDisclosure = payload.preparedUserDisclosure
+        )
+    }
+
+    private fun transferPayload(
+        material: PrivacyMaterial,
+        userDisclosureOptions: TransferDisclosureOptions
+    ): TransferPayload {
+        return core.buildTransferPayload(
+            inputs = listOf(spendableNote(material, amount = 7), spendableNote(material, amount = 3)),
+            outputNotes = listOf(
+                core.createNote(
+                    assetId = AssetId("uclair"),
+                    amount = BaseUnits.of(6),
+                    recipient = material.shieldedAddress,
+                    memo = "recipient"
+                )
+            ),
+            material = material,
+            root = Bytes32.from(ByteArray(32) { 1 }),
+            creator = "clair1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5l7lrmx",
+            assetDenom = "uclair",
+            auditDisclosureTargetPubKey = material.viewPublicKey!!.compressed.toByteArray(),
+            userDisclosureOptions = userDisclosureOptions
+        )
     }
 
     private fun spendableNote(material: PrivacyMaterial, amount: Long): SpendableNote {
