@@ -15,7 +15,8 @@ public class JavaNetEvmRpcClient(
     rpcUrl: String,
     private val timeoutMillis: Int = 30_000,
     private val receiptPolls: Int = 20,
-    private val receiptPollDelayMillis: Long = 1_500L
+    private val receiptPollDelayMillis: Long = 1_500L,
+    private val failureResolver: EvmTransactionFailureResolver = NoOpEvmTransactionFailureResolver
 ) : EvmRpcClient {
     private val endpoint = rpcUrl.trimEnd('/')
 
@@ -38,7 +39,7 @@ public class JavaNetEvmRpcClient(
         val txHash = response.optString("result")
         val receipt = waitForReceipt(txHash)
         if (receipt != null && receipt.optString("status").equals("0x0", ignoreCase = true)) {
-            val reason = revertReason(txHash, receipt)
+            val reason = resolvedFailureReason(txHash, receipt) ?: revertReason(txHash, receipt)
             throw ClairveilException(
                 ClairveilErrorCode.NETWORK_ERROR,
                 "EVM transaction reverted: $txHash${reason?.let { ": $it" }.orEmpty()}"
@@ -165,24 +166,36 @@ public class JavaNetEvmRpcClient(
         }.getOrNull() ?: return null
         val error = response.optJSONObject("error")
         if (error != null) {
-            return decodeStandardRevert(error.optString("data"))
+            val data = error.optString("data")
+            return decodeStandardRevert(data)
+                ?: data.takeIf { it.isInformativeRevertData() }
                 ?: error.optString("message").takeIf { it.isNotBlank() }
         }
         return decodeStandardRevert(response.optString("result"))
     }
 
+    private fun resolvedFailureReason(txHash: String, receipt: JSONObject): String? =
+        runCatching { failureResolver.resolve(txHash, receipt.toString()) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+
     private fun decodeStandardRevert(hex: String): String? {
         val clean = hex.trim().removePrefix("0x").removePrefix("0X")
         if (clean.isBlank()) return null
-        val bytes = runCatching { Hex.decode(clean) }.getOrNull() ?: return hex
+        val bytes = runCatching { Hex.decode(clean) }.getOrNull() ?: return null
         if (bytes.size < 68 || Hex.encode(bytes.copyOfRange(0, 4)) != "08c379a0") {
-            return hex
+            return null
         }
         val length = BigInteger(1, bytes.copyOfRange(36, 68)).toInt()
         val start = 68
         val end = start + length
-        if (length < 0 || end > bytes.size) return hex
+        if (length < 0 || end > bytes.size) return null
         return bytes.copyOfRange(start, end).toString(Charsets.UTF_8)
+    }
+
+    private fun String.isInformativeRevertData(): Boolean {
+        val clean = trim().removePrefix("0x").removePrefix("0X")
+        return clean.isNotBlank() && clean != "0" && clean.any { it != '0' }
     }
 
     private fun waitForReceipt(txHash: String): JSONObject? {
