@@ -34,6 +34,10 @@ public data class WithdrawSubmitRequest(
     public val proofBytes: ByteArray
 )
 
+public data class PreparedWithdrawSubmitRequest(
+    public val payload: PreparedWithdrawPayload
+)
+
 public interface ClairveilChainGateway {
     public suspend fun getConfig(): ClairveilChainConfig
     public suspend fun getTreeState(): TreeState
@@ -43,4 +47,9 @@ public interface ClairveilChainGateway {
     public suspend fun submitDeposit(request: DepositSubmitRequest): TxResult
     public suspend fun submitTransfer(request: TransferSubmitRequest): TxResult
     public suspend fun submitWithdraw(request: WithdrawSubmitRequest): TxResult
+    public suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Prepared withdraw relay submit is not implemented for this gateway"
+        )
 }
