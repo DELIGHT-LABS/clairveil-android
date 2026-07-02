@@ -57,14 +57,16 @@ transactions and the configured SDK denom must match the chain's native privacy 
 
 ## Documents
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Module Design](docs/MODULE_DESIGN.md)
-- [Clairveil EVM Precompile](docs/EVM_PRECOMPILE.md)
-- [Android EVM Privacy Integration Guide](docs/ANDROID_EVM_PRIVACY_INTEGRATION.md)
-- [Android EVM Privacy Integration Guide (KR)](docs/ANDROID_EVM_PRIVACY_INTEGRATION_KR.md)
-- [Cosmos SDK Adapter](docs/COSMOS_SDK_ADAPTER.md)
-- [Distribution and R8](docs/DISTRIBUTION_AND_R8.md)
-- [Validation Summary](docs/VALIDATION_SUMMARY.md)
+- [Architecture](docs/ARCHITECTURE.md) / [KR](docs/ARCHITECTURE_KR.md)
+- [Module Design](docs/MODULE_DESIGN.md) / [KR](docs/MODULE_DESIGN_KR.md)
+- [Clairveil EVM Precompile](docs/EVM_PRECOMPILE.md) / [KR](docs/EVM_PRECOMPILE_KR.md)
+- [Android EVM Privacy Integration Guide](docs/ANDROID_EVM_PRIVACY_INTEGRATION.md) /
+  [KR](docs/ANDROID_EVM_PRIVACY_INTEGRATION_KR.md)
+- [Cosmos SDK Adapter](docs/COSMOS_SDK_ADAPTER.md) / [KR](docs/COSMOS_SDK_ADAPTER_KR.md)
+- [Distribution and R8](docs/DISTRIBUTION_AND_R8.md) / [KR](docs/DISTRIBUTION_AND_R8_KR.md)
+- [Porting from Multichain Android](docs/PORTING_FROM_MULTICHAIN_ANDROID.md) /
+  [KR](docs/PORTING_FROM_MULTICHAIN_ANDROID_KR.md)
+- [Validation Summary](docs/VALIDATION_SUMMARY.md) / [KR](docs/VALIDATION_SUMMARY_KR.md)
 
 ## Short Direction
 
