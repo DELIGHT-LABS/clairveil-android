@@ -44,6 +44,67 @@ import kotlin.coroutines.startCoroutine
 
 class ClairveilEvmWalletClientTest {
     @Test
+    fun defaultTransparentBalanceReaderPrefersEvmRpcBalance() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val rpcBalance = BigInteger.valueOf(7)
+        val reader = DefaultClairveilEvmTransparentBalanceReader(
+            config = evmConfig(restEndpoint = "https://unused-bank.example"),
+            rpc = RecordingRpc(balanceWei = rpcBalance)
+        )
+
+        val balance = reader.read(account)
+
+        assertEquals(rpcBalance, balance.amount)
+        assertEquals(ClairveilEvmTransparentBalanceSource.EVM_RPC, balance.source)
+    }
+
+    @Test
+    fun defaultTransparentBalanceReaderFallsBackToBankForDisplayOnly() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"balance":{"denom":"utest","amount":"42"}}""")
+        )
+        server.start()
+        try {
+            val core = ClairveilCore()
+            val account = account(core)
+            val reader = DefaultClairveilEvmTransparentBalanceReader(
+                config = evmConfig(restEndpoint = server.url("/").toString()),
+                rpc = RecordingRpc(
+                    balanceWei = BigInteger.ZERO,
+                    balanceError = IllegalStateException("rpc offline")
+                )
+            )
+
+            val display = reader.read(account)
+            val spendable = reader.readEvmSpendable(account)
+
+            assertEquals(BigInteger.valueOf(42), display.amount)
+            assertEquals(ClairveilEvmTransparentBalanceSource.COSMOS_BANK, display.source)
+            assertEquals(null, spendable.amount)
+            assertEquals(ClairveilEvmTransparentBalanceSource.UNAVAILABLE, spendable.source)
+            assertTrue(spendable.error.orEmpty().contains("rpc offline"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun parseMarooDisplayAmountKeepsExpectedBaseUnits() {
+        val amount = ClairveilEvmAmounts.parse(
+            value = "6.999999999995",
+            denom = "aokrw",
+            decimals = 18,
+            symbol = "tOKRW"
+        )
+
+        assertEquals(BigInteger("6999999999995000000"), amount.value)
+    }
+
+    @Test
     fun refreshBalanceOnlyUsesScanDerivedNotes() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
@@ -114,7 +175,75 @@ class ClairveilEvmWalletClientTest {
         assertEquals("0xsent", deposit.tx.txHash)
         assertEquals(BigInteger.ZERO, balance.shieldedBaseUnits.value)
         assertTrue(signer.lastCall?.to.equals(ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS, ignoreCase = true))
+        assertEquals(null, signer.lastCall!!.gasLimit)
         assertArrayEquals(ClairveilEvmPrecompileAbi.depositSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+    }
+
+    @Test
+    fun depositRequiresTransparentBalanceForAmountAndReserve() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val signer = RecordingSigner()
+        val client = client(
+            rpc = RecordingRpc(balanceWei = BigInteger.valueOf(100)),
+            signer = signer
+        )
+
+        try {
+            client.deposit(
+                account = account,
+                amount = BaseUnits.of(98),
+                memo = "sdk deposit",
+                transparentBalanceReserve = BaseUnits.of(3)
+            )
+            fail("deposit should reserve transparent gas balance before signing")
+        } catch (error: ClairveilException) {
+            assertEquals(ClairveilErrorCode.INVALID_AMOUNT, error.code)
+            assertTrue(error.message.orEmpty().contains("required=101utest"))
+        }
+
+        assertEquals(null, signer.lastCall)
+    }
+
+    @Test
+    fun depositRequiresEvmRpcBalanceEvenWhenBankBalanceExists() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"balance":{"denom":"utest","amount":"1000"}}""")
+        )
+        server.start()
+        try {
+            val core = ClairveilCore()
+            val account = account(core)
+            val signer = RecordingSigner()
+            val client = client(
+                rpc = RecordingRpc(
+                    balanceWei = BigInteger.ZERO,
+                    balanceError = IllegalStateException("rpc offline")
+                ),
+                signer = signer,
+                restEndpoint = server.url("/").toString()
+            )
+
+            try {
+                client.deposit(
+                    account = account,
+                    amount = BaseUnits.of(9),
+                    memo = "sdk deposit"
+                )
+                fail("deposit should require EVM RPC balance before signing")
+            } catch (error: ClairveilException) {
+                assertEquals(ClairveilErrorCode.NETWORK_ERROR, error.code)
+                assertTrue(error.message.orEmpty().contains("EVM transparent native balance"))
+            }
+
+            assertEquals(null, signer.lastCall)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test
@@ -141,7 +270,7 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
-    fun refreshBalancePrefersBankBalanceOverEvmBalance() = runSuspend {
+    fun refreshBalancePrefersEvmRpcBalanceOverBankBalance() = runSuspend {
         val server = MockWebServer()
         server.enqueue(
             MockResponse()
@@ -159,8 +288,8 @@ class ClairveilEvmWalletClientTest {
 
             val balance = client.refreshBalance(account, scannedNotes = emptyList())
 
-            assertEquals(BigInteger.valueOf(42), balance.transparentWei)
-            assertEquals("cosmos_bank", balance.transparentSource)
+            assertEquals(BigInteger.valueOf(1_000), balance.transparentWei)
+            assertEquals(ClairveilEvmTransparentBalanceSource.EVM_RPC, balance.transparentSource)
         } finally {
             server.shutdown()
         }
@@ -343,17 +472,15 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
-    fun relayWithdrawAutoPlanUsesRelayerSubmitterForPreparationTransfer() = runSuspend {
+    fun relayWithdrawAutoPlanUsesUserSignerForPreparationTransfer() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
         val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
         val secondNote = recovered(core, account, amount = 6, txHash = "0xnote2", height = 4)
         val userSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000101")
-        val relayerSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000303")
         val api = PathCosmosApi(auditConfigJson = account.auditConfigJson())
         val prover = RecordingProver()
         val userClient = client(signer = userSigner, api = api, prover = prover)
-        val relayerClient = client(signer = relayerSigner, api = api, prover = prover)
 
         runCatching {
             userClient.prepareWithdrawForRelay(
@@ -365,15 +492,13 @@ class ClairveilEvmWalletClientTest {
                 amount = BaseUnits.of(13),
                 scannedNotes = listOf(firstNote, secondNote),
                 expiresAtUnix = 1_900_000_000L,
-                autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = true, autoDummy = false, autoSign = true, maxSteps = 1),
-                autoPlanSubmitter = relayerClient
+                autoPlanOptions = ClairveilEvmAutoPlanOptions(enabled = true, autoDummy = false, autoSign = true, maxSteps = 1)
             )
         }
 
-        assertEquals(null, userSigner.lastCall)
-        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, relayerSigner.lastCall!!.data.copyOfRange(0, 4))
+        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, userSigner.lastCall!!.data.copyOfRange(0, 4))
         val preparationTransfer =
-            ClairveilEvmPrivacyCallDecoder.decode(relayerSigner.lastCall!!.data) as ClairveilEvmPrivacyCall.Transfer
+            ClairveilEvmPrivacyCallDecoder.decode(userSigner.lastCall!!.data) as ClairveilEvmPrivacyCall.Transfer
         assertEquals(TransferDisclosurePolicy.ALL_PRIVATE.wireValue, preparationTransfer.userPrivacyPolicy)
         assertEquals(UserDisclosureMode.NONE.wireValue, preparationTransfer.userDisclosureMode)
         assertEquals(null, preparationTransfer.preparedUserDisclosure.digest)
@@ -381,17 +506,15 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
-    fun relayWithdrawPlanStepUsesRelayerSubmitterForOnePreparationTransfer() = runSuspend {
+    fun relayWithdrawPlanStepUsesUserSignerForOnePreparationTransfer() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
         val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
         val secondNote = recovered(core, account, amount = 6, txHash = "0xnote2", height = 4)
         val userSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000101")
-        val relayerSigner = RecordingSigner(address = "0x1000000000000000000000000000000000000303")
         val api = PathCosmosApi(auditConfigJson = account.auditConfigJson())
         val prover = RecordingProver()
         val userClient = client(signer = userSigner, api = api, prover = prover)
-        val relayerClient = client(signer = relayerSigner, api = api, prover = prover)
 
         val progress = userClient.executeRelayWithdrawPlanStep(
             account = account,
@@ -407,12 +530,10 @@ class ClairveilEvmWalletClientTest {
                 autoDummy = false,
                 autoSign = false,
                 scanRequest = ClairveilEvmScanRequest(fromBlock = 2, blockLimit = 100, maxPages = 1)
-            ),
-            autoPlanSubmitter = relayerClient
+            )
         )
 
-        assertEquals(null, userSigner.lastCall)
-        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, relayerSigner.lastCall!!.data.copyOfRange(0, 4))
+        assertArrayEquals(ClairveilEvmPrecompileAbi.transferSelector, userSigner.lastCall!!.data.copyOfRange(0, 4))
         assertEquals(ClairveilEvmAutoPlanAction.FINAL_TRANSFER, progress.action)
         assertEquals(false, progress.isFinal)
         assertEquals(true, progress.requiresRescan)
@@ -544,6 +665,18 @@ class ClairveilEvmWalletClientTest {
             prover = prover
         )
 
+    private fun evmConfig(restEndpoint: String = "https://privacy-rest.example"): ClairveilEvmConfig =
+        ClairveilEvmConfig(
+            rpcUrl = "https://rpc.example",
+            restEndpoint = restEndpoint,
+            chainId = "test-chain",
+            accountPrefix = "test",
+            shieldedAddressPrefix = "clairs",
+            denom = "utest",
+            displayExponent = 6,
+            requirePrivacyReceiptVerification = false
+        )
+
     private fun account(
         core: ClairveilCore,
         accountAddress: String = "test1account"
@@ -589,7 +722,8 @@ class ClairveilEvmWalletClientTest {
 
     private class RecordingRpc(
         private val balanceWei: BigInteger,
-        private val latestBlock: Long = 1
+        private val latestBlock: Long = 1,
+        private val balanceError: RuntimeException? = null
     ) : EvmRpcClient {
         override suspend fun call(to: String, data: ByteArray, blockTag: String): ByteArray = ByteArray(0)
 
@@ -597,7 +731,10 @@ class ClairveilEvmWalletClientTest {
 
         override suspend fun getBlockNumber(): Long = latestBlock
 
-        override suspend fun getBalanceWei(address: String, blockTag: String): BigInteger = balanceWei
+        override suspend fun getBalanceWei(address: String, blockTag: String): BigInteger {
+            balanceError?.let { throw it }
+            return balanceWei
+        }
     }
 
     private class RecordingSigner(

@@ -3,6 +3,7 @@ package io.clairveil.evm
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilException
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.EncryptedNote
@@ -22,6 +23,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.math.BigInteger
 import kotlin.coroutines.Continuation
@@ -29,6 +31,80 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 
 class ClairveilEvmClientTest {
+    @Test
+    fun sendRawTransactionDoesNotUseSuccessfulEthCallReturnAsRevertReason() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":"0xabc"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"jsonrpc":"2.0","id":1,"result":{"status":"0x0","blockNumber":"0x1"}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "jsonrpc": "2.0",
+                  "id": 1,
+                  "result": {
+                    "from": "0x1000000000000000000000000000000000000101",
+                    "to": "0x100000000000000000000000000000000000000b",
+                    "input": "0x68a36263",
+                    "value": "0x0",
+                    "gas": "0x4c4b40",
+                    "gasPrice": "0x1"
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"jsonrpc":"2.0","id":1,"result":"0x0000000000000000000000000000000000000000000000000000000000000001"}"""
+            )
+        )
+
+        try {
+            val client = JavaNetEvmRpcClient(server.url("/").toString(), receiptPolls = 1)
+            client.sendRawTransaction(byteArrayOf(1))
+            fail("Expected reverted transaction to throw")
+        } catch (error: ClairveilException) {
+            assertEquals("EVM transaction reverted: 0xabc", error.message)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun sendRawTransactionUsesFailureResolverForRevertedReceipt() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"jsonrpc":"2.0","id":1,"result":"0xabc"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"jsonrpc":"2.0","id":1,"result":{"status":"0x0","blockNumber":"0x1"}}"""
+            )
+        )
+
+        try {
+            val client = JavaNetEvmRpcClient(
+                rpcUrl = server.url("/").toString(),
+                receiptPolls = 1,
+                receiptPollDelayMillis = 0,
+                failureResolver = EvmTransactionFailureResolver { txHash, receiptJson ->
+                    assertEquals("0xabc", txHash)
+                    assertTrue(receiptJson.contains("blockNumber"))
+                    "failed to lock tokens"
+                }
+            )
+            client.sendRawTransaction(byteArrayOf(1))
+            fail("Expected reverted transaction to throw")
+        } catch (error: ClairveilException) {
+            assertEquals("EVM transaction reverted: 0xabc: failed to lock tokens", error.message)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test
     fun scanEventsUsesEvmRpcLogsAndTransactionInput() = runSuspend {
         val commitment = bytes32(0x21)
