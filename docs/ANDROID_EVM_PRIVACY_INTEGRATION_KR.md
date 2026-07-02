@@ -592,8 +592,9 @@ gas policy
 
 ### 4. Balance 표시
 
-Transparent balance는 EVM RPC 또는 bank REST에서 읽을 수 있습니다. Shielded balance는 spendable
-note들의 합입니다.
+Transparent balance 표시값은 EVM RPC 조회가 실패하면 bank REST로 fallback할 수 있습니다. 하지만
+deposit preflight는 더 엄격합니다. EVM precompile tx에서 실제 지불 가능한 native balance는 EVM RPC
+balance만 신뢰합니다. Shielded balance는 spendable note들의 합입니다.
 
 ```text
 shielded balance = scan으로 복구된 notes 중 isSpent=false인 note 합
@@ -676,8 +677,9 @@ EVM testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint 설
 
 ## 8. Gas / fee 정책
 
-현재 구현은 gasLimit 기본값을 `5_000_000`으로 둡니다. 최근 local E2E에서 transfer/self-merge가
-3.5M보다 조금 더 필요해 out-of-gas가 발생했기 때문입니다.
+SDK는 chain 전체 또는 operation별 gasLimit을 결정하지 않습니다. `EvmCall.gasLimit`은 nullable이고,
+SDK가 생성한 precompile call은 호출자가 명시적으로 넣지 않는 한 null 상태로 signer에 전달됩니다.
+Host app의 signer가 tx별로 gas를 estimate한 뒤 최종 EVM tx를 서명해야 합니다.
 
 프로덕션 권장 구조:
 
@@ -752,6 +754,11 @@ endpoint와 scan range를 먼저 확인해야 합니다.
 
 out-of-gas는 receipt의 `gasUsed`가 tx `gas`와 정확히 같고, 같은 calldata `eth_call`은 성공하는 형태로
 나오는 경우가 많습니다.
+
+일부 EVM-compatible chain은 native precompile 실패 원인을 표준 EVM revert data가 아니라 chain-specific
+tx log에만 노출합니다. `JavaNetEvmRpcClient`는 선택적으로 `EvmTransactionFailureResolver`를 받을 수
+있으므로, host app은 chain adapter에서 더 자세한 실패 원인을 붙일 수 있고 SDK는 chain-neutral 구조를
+유지할 수 있습니다.
 
 ### Withdraw가 바로 안 되고 transfer가 먼저 나감
 

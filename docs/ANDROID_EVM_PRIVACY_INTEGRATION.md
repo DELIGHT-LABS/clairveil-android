@@ -606,8 +606,9 @@ Recommended production storage behavior:
 
 ### Balance Display
 
-Transparent balance can be read from EVM RPC or bank REST. Shielded balance is the sum of spendable
-notes.
+Transparent balance display may fall back from EVM RPC to bank REST when the RPC balance query is
+unavailable. Deposit preflight is stricter: the SDK only trusts the EVM RPC balance as the spendable
+native balance for an EVM precompile transaction. Shielded balance is the sum of spendable notes.
 
 ```text
 shielded balance = sum(notes recovered by scan where isSpent=false)
@@ -676,8 +677,9 @@ chain configuration changes. The following requirements must still be satisfied.
 
 ## 8. Gas and Fee Policy
 
-The current default gas limit is `5_000_000`, because local transfer/self-merge E2E flows exceeded
-3.5M gas.
+The SDK does not choose a chain-wide or operation-wide gas limit. `EvmCall.gasLimit` is nullable, and
+SDK-generated precompile calls leave it null unless the caller explicitly supplies one. The host app's
+signer should estimate gas per transaction and then sign the finalized EVM transaction.
 
 Recommended production flow:
 
@@ -752,6 +754,11 @@ Possible causes:
 
 Out-of-gas often appears as a receipt where `gasUsed` exactly equals the transaction `gas`, while
 the same calldata succeeds through `eth_call`.
+
+Some EVM-compatible chains surface native precompile failures only in chain-specific transaction logs
+rather than standard EVM revert data. `JavaNetEvmRpcClient` accepts an optional
+`EvmTransactionFailureResolver` so the host app can attach richer diagnostics from its chain adapter
+while the SDK remains chain-neutral.
 
 ### Withdraw sends transfer first
 
