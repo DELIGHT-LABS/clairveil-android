@@ -9,10 +9,14 @@ import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
+import io.clairveil.core.PreparedDisclosure
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.ShieldedAddressCodec
+import io.clairveil.core.TransferDisclosurePolicy
 import io.clairveil.core.TransferInput
 import io.clairveil.core.TransferOutput
 import io.clairveil.core.TransferPayload
+import io.clairveil.core.UserDisclosureMode
 import io.clairveil.core.WithdrawPayload
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -158,6 +162,31 @@ class ClairveilEvmPrecompileAbiTest {
         )
     }
 
+    @Test
+    fun transferCallDecoderRestoresUserDisclosureFields() {
+        val userDigest = bytes32(0x71)
+        val targetPubKey = ByteArray(Bytes32.SIZE) { index -> (index + 1).toByte() }
+        val payloadBytes = """{"version":"v4","plane":"user"}""".encodeToByteArray()
+        val payload = transferPayload(
+            userPrivacyPolicy = TransferDisclosurePolicy.AMOUNT_TO.wireValue,
+            userDisclosureMode = UserDisclosureMode.RECIPIENT_ENCRYPTED.wireValue,
+            preparedUserDisclosure = PreparedDisclosure(
+                digest = userDigest,
+                targetPubKey = targetPubKey,
+                payload = payloadBytes
+            )
+        )
+
+        val callData = ClairveilEvmPrecompileAbiAdapter().encodeTransfer(payload, byteArrayOf(0x01)).data
+        val decoded = ClairveilEvmPrivacyCallDecoder.decode(callData) as ClairveilEvmPrivacyCall.Transfer
+
+        assertEquals(TransferDisclosurePolicy.AMOUNT_TO.wireValue, decoded.userPrivacyPolicy)
+        assertEquals(UserDisclosureMode.RECIPIENT_ENCRYPTED.wireValue, decoded.userDisclosureMode)
+        assertEquals(userDigest, decoded.preparedUserDisclosure.digest)
+        assertArrayEquals(targetPubKey, decoded.preparedUserDisclosure.targetPubKey)
+        assertArrayEquals(payloadBytes, decoded.preparedUserDisclosure.payload)
+    }
+
     @Test(expected = io.clairveil.core.ClairveilException::class)
     fun transferAdapterRejectsInvalidJoinSplitShape() {
         val payload = TransferPayload(
@@ -266,6 +295,40 @@ class ClairveilEvmPrecompileAbiTest {
     }
 
     @Test
+    fun preparedWithdrawAdapterEncodesRelayPayloadForMarooPrecompile() {
+        val payload = PreparedWithdrawPayload(
+            proofHex = "010203",
+            rootHex = Hex.encode(ByteArray(Bytes32.SIZE) { 0x22 }),
+            nullifierHex = Hex.encode(ByteArray(Bytes32.SIZE) { 0x32 }),
+            amount = "7utest",
+            recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
+                "0x1000000000000000000000000000000000000102",
+                "test"
+            ),
+            chainId = "test-chain",
+            expiresAtUnix = 1234L
+        )
+
+        val call = ClairveilEvmPrecompileAbiAdapter().encodePreparedWithdraw(payload)
+
+        assertArrayEquals(ClairveilEvmPrecompileAbi.withdrawSelector, call.data.copyOfRange(0, 4))
+        val tupleBase = 4 + EvmAbi.WORD_SIZE
+        val proofBase = tupleBase + readWordInt(call.data, tupleBase)
+        val amountBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 5)
+        val addressWord = call.data.copyOfRange(
+            tupleBase + EvmAbi.WORD_SIZE * 6,
+            tupleBase + EvmAbi.WORD_SIZE * 7
+        )
+
+        assertEquals(3, readWordInt(call.data, proofBase))
+        assertArrayEquals(byteArrayOf(1, 2, 3), call.data.copyOfRange(proofBase + EvmAbi.WORD_SIZE, proofBase + EvmAbi.WORD_SIZE + 3))
+        assertEquals(6, readWordInt(call.data, amountBase))
+        assertEquals("7utest", call.data.copyOfRange(amountBase + EvmAbi.WORD_SIZE, amountBase + EvmAbi.WORD_SIZE + 6).decodeToString())
+        assertArrayEquals(ByteArray(12) + Hex.decode("0x1000000000000000000000000000000000000102"), addressWord)
+        assertEquals(1234, readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 8))
+    }
+
+    @Test
     fun receiptVerifierRequiresTransferEventRoot() {
         val root = bytes32(0x22)
         val receipt = """
@@ -360,6 +423,52 @@ class ClairveilEvmPrecompileAbiTest {
         assertNull(decoded)
     }
 
+    private fun transferPayload(
+        userPrivacyPolicy: Int = 0,
+        userDisclosureMode: Int = 0,
+        preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null)
+    ): TransferPayload {
+        val nullifier = bytes32(0x31)
+        val commitment = bytes32(0x41)
+        val secondNullifier = bytes32(0x32)
+        val secondCommitment = bytes32(0x42)
+        return TransferPayload(
+            root = bytes32(0x21),
+            assetId = AssetId("utest"),
+            inputs = listOf(
+                TransferInput(
+                    assetId = AssetId("utest"),
+                    amount = BaseUnits.of(7),
+                    commitment = bytes32(0x11),
+                    nullifier = nullifier,
+                    merklePath = MerklePath(root = bytes32(0x21), siblings = emptyList(), leafIndex = 0)
+                ),
+                TransferInput(
+                    assetId = AssetId("utest"),
+                    amount = BaseUnits.of(3),
+                    commitment = bytes32(0x12),
+                    nullifier = secondNullifier,
+                    merklePath = MerklePath(root = bytes32(0x21), siblings = emptyList(), leafIndex = 1)
+                )
+            ),
+            outputs = listOf(
+                TransferOutput(
+                    note = note(7),
+                    commitment = commitment,
+                    encryptedNote = encryptedNote(0x51)
+                ),
+                TransferOutput(
+                    note = note(3),
+                    commitment = secondCommitment,
+                    encryptedNote = encryptedNote(0x52)
+                )
+            ),
+            userPrivacyPolicy = userPrivacyPolicy,
+            userDisclosureMode = userDisclosureMode,
+            preparedUserDisclosure = preparedUserDisclosure
+        )
+    }
+
     private fun readWordInt(bytes: ByteArray, offset: Int): Int =
         BigInteger(1, bytes.copyOfRange(offset, offset + EvmAbi.WORD_SIZE)).toInt()
 
@@ -409,6 +518,6 @@ class ClairveilEvmPrecompileAbiTest {
         recipientKey = bytes32(seed),
         keySalt = bytes32(seed + 1),
         nonce = ByteArray(EncryptedNote.NONCE_SIZE) { (seed + 2 + it).toByte() },
-        ciphertext = byteArrayOf(seed.toByte(), (seed + 1).toByte(), (seed + 2).toByte())
+        ciphertext = ByteArray(17) { (seed + 20 + it).toByte() }
     )
 }
