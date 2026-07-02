@@ -161,7 +161,7 @@ public class HttpClairveilCosmosApi(
         val json = JSONObject(response)
         val state = json.optJSONObject("tree_state") ?: json.optJSONObject("state") ?: json
         return TreeState(
-            root = Bytes32.fromHex(state.optString("root", state.optString("root_hash"))),
+            root = parseFieldElement(state.optString("root", state.optString("root_hash"))),
             height = state.optString("height", state.optString("leaf_count", "0")).toLong(),
             size = state.optString("size", state.optString("leaf_count", "0")).toLong()
         )
@@ -204,7 +204,7 @@ public class HttpClairveilCosmosApi(
                     .ifBlank { attributes["commitment"].orEmpty() }
                 if (encryptedHex.isBlank() || commitmentHex.isBlank()) return null
                 val encrypted = parseEncryptedNoteOrNull(encryptedHex) ?: return null
-                val commitment = Bytes32.fromHex(commitmentHex)
+                val commitment = parseFieldElement(commitmentHex)
                 NormalizedPrivacyEvent.Deposit(height, txHash, commitment, encrypted)
             }
             "shielded_transfer", "transfer", "msg_transfer" -> {
@@ -219,7 +219,7 @@ public class HttpClairveilCosmosApi(
                         listOfNotNull(
                             attributes["commitment_1"]?.takeIf { it.isNotBlank() },
                             attributes["commitment_2"]?.takeIf { it.isNotBlank() }
-                        ).map(Bytes32::fromHex)
+                        ).map(::parseFieldElement)
                     }
                 val nullifiers = parseBytes32Array(json.optJSONArray("nullifiers"))
                     .ifEmpty {
@@ -227,7 +227,7 @@ public class HttpClairveilCosmosApi(
                             attributes["nullifier_1"]?.takeIf { it.isNotBlank() },
                             attributes["nullifier_2"]?.takeIf { it.isNotBlank() },
                             attributes["nullifier"]?.takeIf { it.isNotBlank() }
-                        ).map(Bytes32::fromHex)
+                        ).map(::parseFieldElement)
                     }
                 NormalizedPrivacyEvent.ShieldedTransfer(
                     heightOrBlock = height,
@@ -243,7 +243,7 @@ public class HttpClairveilCosmosApi(
                     .ifBlank { attributes["nullifier"].orEmpty() }
                     .ifBlank { attributes["nullifier_hex"].orEmpty() }
                     .takeIf { it.isNotBlank() }
-                    ?.let { runCatching { Bytes32.fromHex(it) }.getOrNull() }
+                    ?.let { runCatching { parseFieldElement(it) }.getOrNull() }
                     ?: return null
                 NormalizedPrivacyEvent.ShieldedTransfer(
                     heightOrBlock = height,
@@ -274,7 +274,7 @@ public class HttpClairveilCosmosApi(
         val path = json.optJSONObject("merkle_path") ?: json.optJSONObject("path") ?: json
         val siblings = parseMerkleSiblingArray(path.optJSONArray("siblings") ?: path.optJSONArray("aunts") ?: path.optJSONArray("path"))
         return MerklePath(
-            root = Bytes32.fromHex(path.optString("root", path.optString("root_hash"))),
+            root = parseFieldElement(path.optString("root", path.optString("root_hash"))),
             siblings = siblings,
             leafIndex = leafIndex ?: path.optString("leaf_index", path.optString("index", "0")).toLong(),
             pathHelper = parseIntArray(path.optJSONArray("path_helper") ?: path.optJSONArray("merkle_path_helper"))
@@ -301,7 +301,7 @@ public class HttpClairveilCosmosApi(
 
     private fun parseBytes32Array(array: JSONArray?): List<Bytes32> {
         if (array == null) return emptyList()
-        return List(array.length()) { index -> Bytes32.fromHex(array.getString(index)) }
+        return List(array.length()) { index -> parseFieldElement(array.getString(index)) }
     }
 
     private fun parseMerkleSiblingArray(array: JSONArray?): List<Bytes32> {
@@ -310,6 +310,10 @@ public class HttpClairveilCosmosApi(
     }
 
     private fun parseMerkleSibling(value: String): Bytes32 {
+        return parseFieldElement(value)
+    }
+
+    private fun parseFieldElement(value: String): Bytes32 {
         val clean = value.trim().removePrefix("0x").removePrefix("0X")
         if (clean.isBlank()) return Bytes32.from(ByteArray(Bytes32.SIZE))
         return Bytes32.fromHex(clean.padStart(Bytes32.SIZE * 2, '0'))
