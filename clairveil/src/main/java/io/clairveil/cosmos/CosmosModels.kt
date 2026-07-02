@@ -5,6 +5,7 @@ import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.TreeState
 import io.clairveil.core.WithdrawPayload
@@ -109,6 +110,13 @@ public sealed class CosmosClairveilMsg {
         public val payloadHash: Bytes32,
         public val nullifier: Bytes32,
         public val proofBytes: ByteArray
+    ) : CosmosClairveilMsg() {
+        override val typeUrl: String = ClairveilProtocol.MSG_WITHDRAW_TYPE_URL
+    }
+
+    public data class PreparedWithdraw(
+        public val creator: String,
+        public val payload: PreparedWithdrawPayload
     ) : CosmosClairveilMsg() {
         override val typeUrl: String = ClairveilProtocol.MSG_WITHDRAW_TYPE_URL
     }

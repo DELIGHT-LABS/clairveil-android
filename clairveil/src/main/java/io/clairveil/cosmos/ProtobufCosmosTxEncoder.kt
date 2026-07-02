@@ -1,8 +1,5 @@
 package io.clairveil.cosmos
 
-import io.clairveil.core.ClairveilProtocol
-import io.clairveil.core.protocolEncryptedNote
-import io.clairveil.core.protocolNewNoteCommitment
 import java.io.ByteArrayOutputStream
 
 public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
@@ -91,12 +88,22 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
                     Proto.bytes(2, message.proofBytes),
                     Proto.bytes(3, message.payload.root.toByteArray()),
                     Proto.bytes(4, message.nullifier.toByteArray()),
-                    Proto.bytes(5, message.payload.protocolNewNoteCommitment()),
-                    Proto.bytes(6, message.payload.protocolEncryptedNote()),
                     Proto.string(7, message.amount),
                     Proto.string(8, message.recipient),
                     Proto.string(9, message.chainId),
                     Proto.int64(10, message.expiresAtUnix)
+                )
+
+            is CosmosClairveilMsg.PreparedWithdraw ->
+                Proto.message(
+                    Proto.string(1, message.creator),
+                    Proto.bytes(2, message.payload.proofBytes()),
+                    Proto.bytes(3, message.payload.root().toByteArray()),
+                    Proto.bytes(4, message.payload.nullifier().toByteArray()),
+                    Proto.string(7, message.payload.amount),
+                    Proto.string(8, message.payload.recipient),
+                    Proto.string(9, message.payload.chainId),
+                    Proto.int64(10, message.payload.expiresAtUnix)
                 )
         }
 
@@ -236,6 +243,3 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
         const val SIGN_MODE_DIRECT = 1
     }
 }
-
-@Suppress("UNUSED_PARAMETER")
-private fun unused(protocol: ClairveilProtocol) = Unit
