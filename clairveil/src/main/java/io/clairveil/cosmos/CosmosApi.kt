@@ -1,14 +1,21 @@
 package io.clairveil.cosmos
 
 import android.util.Base64
+import io.clairveil.core.AuditConfig
 import io.clairveil.core.Bytes32
+import io.clairveil.core.CircuitConfig
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.CommitmentInfo
+import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.NullifierStatus
+import io.clairveil.core.ReserveState
 import io.clairveil.core.ScanCursor
+import io.clairveil.core.ScanEventsPage
 import io.clairveil.core.ScanPage
 import io.clairveil.core.TreeState
 import org.json.JSONArray
@@ -21,10 +28,27 @@ import java.net.URLEncoder
 public interface ClairveilCosmosApi {
     public suspend fun getChainReport(): CosmosChainReport
     public suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage
+    public suspend fun getScanEvents(cursor: CosmosScanCursor): ScanEventsPage =
+        unsupportedQuery("scan_events")
+    public suspend fun getCommitmentInfo(commitment: Bytes32): CommitmentInfo =
+        unsupportedQuery("commitment")
     public suspend fun isNullifierUsed(nullifier: Bytes32): Boolean
+    public suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus> =
+        unsupportedQuery("nullifiers")
     public suspend fun getMerklePath(commitment: Bytes32): MerklePath
+    public suspend fun getAuditConfig(): AuditConfig =
+        unsupportedQuery("audit_config")
+    public suspend fun getDisclosureConfig(): DisclosureConfig =
+        unsupportedQuery("disclosure_config")
+    public suspend fun getCircuitConfig(): CircuitConfig =
+        unsupportedQuery("circuit_config")
+    public suspend fun getReserve(denom: String): ReserveState =
+        unsupportedQuery("reserve")
     public suspend fun getAccountInfo(address: String): CosmosAccountInfo
     public suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult
+
+    private fun unsupportedQuery(name: String): Nothing =
+        throw ClairveilException(ClairveilErrorCode.UNSUPPORTED_OPERATION, "Cosmos privacy query is not implemented: $name")
 }
 
 public interface CosmosHttpTransport {
@@ -163,7 +187,11 @@ public class HttpClairveilCosmosApi(
         return TreeState(
             root = parseFieldElement(state.optString("root", state.optString("root_hash"))),
             height = state.optString("height", state.optString("leaf_count", "0")).toLong(),
-            size = state.optString("size", state.optString("leaf_count", "0")).toLong()
+            size = state.optString("size", state.optString("leaf_count", "0")).toLong(),
+            depth = state.optString("depth", "0").toIntOrNull() ?: 0,
+            initialized = state.optBoolean("initialized", state.optString("leaf_count", "0").toLongOrNull().orZero() > 0),
+            maxLeaves = state.optString("max_leaves", "0").toLongOrNull().orZero(),
+            remainingLeaves = state.optString("remaining_leaves", "0").toLongOrNull().orZero()
         )
     }
 
@@ -337,6 +365,17 @@ public class HttpClairveilCosmosApi(
 }
 
 internal fun CosmosEventPage.toScanPage(chainId: String): ScanPage {
-    val next = nextCursor?.let { ScanCursor(chainId = chainId, heightOrBlock = it.height, pageToken = it.pageKey, limit = it.limit) }
+    val next = nextCursor?.let {
+        ScanCursor(
+            chainId = chainId,
+            heightOrBlock = it.height,
+            pageToken = it.pageKey,
+            limit = it.limit,
+            sequence = it.sequence,
+            eventTypes = it.eventTypes
+        )
+    }
     return ScanPage(events = events, nextCursor = next)
 }
+
+private fun Long?.orZero(): Long = this ?: 0L

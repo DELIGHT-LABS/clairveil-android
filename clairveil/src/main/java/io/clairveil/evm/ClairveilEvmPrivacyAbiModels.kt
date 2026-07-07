@@ -49,7 +49,9 @@ public sealed class ClairveilEvmPrivacyCall {
         public val userPrivacyPolicy: Int = 0,
         public val userDisclosureMode: Int = 0,
         public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
-        public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null)
+        public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        public val preparedSelfViewDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        public val viewTags: List<ByteArray> = emptyList()
     ) : ClairveilEvmPrivacyCall()
 
     public data class Withdraw(
