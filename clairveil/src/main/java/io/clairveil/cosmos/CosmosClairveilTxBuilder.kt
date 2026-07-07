@@ -17,7 +17,8 @@ public class CosmosClairveilTxBuilder(
             creator = creator,
             amount = request.amount.toCosmosCoin(config.denom),
             noteCommitment = request.commitment,
-            encryptedNote = request.encryptedNote
+            encryptedNote = request.encryptedNote,
+            proofBytes = request.proofBytes
         )
     }
 

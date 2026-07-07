@@ -54,10 +54,13 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
         when (message) {
             is CosmosClairveilMsg.Deposit ->
                 Proto.message(
-                    Proto.string(1, message.creator),
-                    Proto.string(2, message.amount),
-                    Proto.bytes(3, message.noteCommitment.toByteArray()),
-                    Proto.bytes(4, message.encryptedNote.toByteArray())
+                    listOfNotNull(
+                        Proto.string(1, message.creator),
+                        Proto.string(2, message.amount),
+                        Proto.bytes(3, message.noteCommitment.toByteArray()),
+                        Proto.bytes(4, message.encryptedNote.toByteArray()),
+                        Proto.bytesOrNull(5, message.proofBytes)
+                    )
                 )
 
             is CosmosClairveilMsg.Transfer ->
@@ -78,8 +81,11 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
                             Proto.bytesOrNull(11, message.payload.preparedUserDisclosure.payload),
                             message.payload.preparedAuditDisclosure.digest?.let { Proto.bytes(12, it.toByteArray()) },
                             Proto.bytesOrNull(13, message.payload.preparedAuditDisclosure.targetPubKey),
-                            Proto.bytesOrNull(14, message.payload.preparedAuditDisclosure.payload)
-                        )
+                            Proto.bytesOrNull(14, message.payload.preparedAuditDisclosure.payload),
+                            message.payload.preparedSelfViewDisclosure.digest?.let { Proto.bytes(15, it.toByteArray()) },
+                            Proto.bytesOrNull(16, message.payload.preparedSelfViewDisclosure.payload)
+                        ) +
+                        message.payload.viewTags.map { Proto.bytes(17, it) }
                 )
 
             is CosmosClairveilMsg.Withdraw ->

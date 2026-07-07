@@ -55,8 +55,17 @@ public data class CosmosChainReport(
 public data class CosmosScanCursor(
     public val height: Long = 0,
     public val pageKey: String? = null,
-    public val limit: Int? = null
-)
+    public val limit: Int? = null,
+    public val sequence: Long = 0,
+    public val eventTypes: List<String> = emptyList()
+) {
+    init {
+        require(height >= 0) { "height must be non-negative" }
+        require(sequence >= 0) { "sequence must be non-negative" }
+        require(limit == null || limit > 0) { "limit must be positive" }
+        require(eventTypes.none { it.isBlank() }) { "eventTypes must not contain blank values" }
+    }
+}
 
 public data class CosmosEventPage(
     public val events: List<NormalizedPrivacyEvent>,
@@ -85,7 +94,8 @@ public sealed class CosmosClairveilMsg {
         public val creator: String,
         public val amount: String,
         public val noteCommitment: Bytes32,
-        public val encryptedNote: EncryptedNote
+        public val encryptedNote: EncryptedNote,
+        public val proofBytes: ByteArray = ByteArray(0)
     ) : CosmosClairveilMsg() {
         override val typeUrl: String = ClairveilProtocol.MSG_DEPOSIT_TYPE_URL
     }
