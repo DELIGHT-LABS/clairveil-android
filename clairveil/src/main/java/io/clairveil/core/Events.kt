@@ -4,7 +4,9 @@ public data class ScanCursor(
     public val chainId: String,
     public val heightOrBlock: Long = 0,
     public val pageToken: String? = null,
-    public val limit: Int? = null
+    public val limit: Int? = null,
+    public val sequence: Long = 0,
+    public val eventTypes: List<String> = emptyList()
 ) {
     init {
         clairveilRequire(chainId.isNotBlank(), ClairveilErrorCode.INVALID_CURSOR) {
@@ -15,6 +17,12 @@ public data class ScanCursor(
         }
         clairveilRequire(limit == null || limit > 0, ClairveilErrorCode.INVALID_CURSOR) {
             "Cursor limit must be positive"
+        }
+        clairveilRequire(sequence >= 0, ClairveilErrorCode.INVALID_CURSOR) {
+            "Cursor sequence must be non-negative"
+        }
+        clairveilRequire(eventTypes.none { it.isBlank() }, ClairveilErrorCode.INVALID_CURSOR) {
+            "Cursor event types must not contain blank values"
         }
     }
 }
