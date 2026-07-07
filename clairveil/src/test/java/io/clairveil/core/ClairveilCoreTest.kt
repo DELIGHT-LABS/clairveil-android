@@ -195,6 +195,9 @@ class ClairveilCoreTest {
 
         assertEquals(TransferDisclosurePolicy.AMOUNT_TO.wireValue, payload.userPrivacyPolicy)
         assertEquals(UserDisclosureMode.PUBLIC.wireValue, payload.userDisclosureMode)
+        assertEquals(ClairveilProtocol.TRANSFER_PAYLOAD_VERSION, payload.version)
+        assertEquals(2, payload.viewTags.size)
+        assertTrue(payload.viewTags.all { it.size == ClairveilProtocol.VIEW_TAG_LENGTH })
         assertNotNull(payload.preparedUserDisclosure.digest)
         assertTrue(payload.preparedUserDisclosure.targetPubKey.isEmpty())
 

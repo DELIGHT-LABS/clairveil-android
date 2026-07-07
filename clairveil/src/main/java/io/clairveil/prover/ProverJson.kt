@@ -98,6 +98,9 @@ internal object ProverJson {
             .put("audit_disclosure_digest_hex", payload.preparedAuditDisclosure.digest?.toHex().orEmpty())
             .put("audit_disclosure_target_pubkey_hex", Hex.encode(payload.preparedAuditDisclosure.targetPubKey))
             .put("audit_disclosure_payload_hex", Hex.encode(payload.preparedAuditDisclosure.payload))
+            .put("self_view_disclosure_digest_hex", payload.preparedSelfViewDisclosure.digest?.toHex().orEmpty())
+            .put("self_view_disclosure_payload_hex", Hex.encode(payload.preparedSelfViewDisclosure.payload))
+            .put("view_tag_hexes", JSONArray(payload.viewTags.map { Hex.encode(it) }))
             .put("payload_hash", payload.payloadHash().toHex())
 
     private fun withdrawPayloadJson(payload: WithdrawPayload): JSONObject {

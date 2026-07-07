@@ -19,6 +19,11 @@ internal data class GoPlainNote(
     val memo: String
 )
 
+internal data class GoEncryptedTransferNote(
+    val ciphertext: ByteArray,
+    val viewTag: ByteArray
+)
+
 internal object GoClairveilCompat {
     private const val ROOT_SIGNING_DOMAIN = "clairveil-root-v1"
     private const val SPEND_DOMAIN = "privacy-spend"
@@ -142,7 +147,46 @@ internal object GoClairveilCompat {
     fun asymEncrypt(
         plaintext: ByteArray,
         receiverPublicKey: EdwardsPoint
+    ): ByteArray = asymEncryptInternal(plaintext, receiverPublicKey).first
+
+    fun asymEncryptWithViewTag(
+        plaintext: ByteArray,
+        receiverPublicKey: EdwardsPoint,
+        outputCommitment: ByteArray,
+        outputIndex: Int
+    ): GoEncryptedTransferNote {
+        val (ciphertext, sharedPoint) = asymEncryptInternal(plaintext, receiverPublicKey)
+        return GoEncryptedTransferNote(
+            ciphertext = ciphertext,
+            viewTag = deriveViewTag(sharedPoint, outputCommitment, outputIndex)
+        )
+    }
+
+    fun deriveViewTag(
+        sharedPoint: EdwardsPoint,
+        outputCommitment: ByteArray,
+        outputIndex: Int
     ): ByteArray {
+        clairveilRequire(outputCommitment.size == Bytes32.SIZE, ClairveilErrorCode.INVALID_BYTES) {
+            "Output commitment must be ${Bytes32.SIZE} bytes"
+        }
+        clairveilRequire(outputIndex >= 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Output index must be non-negative"
+        }
+        val viewTagFull = mimcHash(
+            hashString("clairveil.view_tag.v1"),
+            sharedPoint.x,
+            sharedPoint.y,
+            BigInteger(1, outputCommitment),
+            BigInteger.valueOf(outputIndex.toLong())
+        )
+        return canonicalBytes(viewTagFull).copyOfRange(0, ClairveilProtocol.VIEW_TAG_LENGTH)
+    }
+
+    private fun asymEncryptInternal(
+        plaintext: ByteArray,
+        receiverPublicKey: EdwardsPoint
+    ): Pair<ByteArray, EdwardsPoint> {
         val ephemeralPrivate = randomScalar()
         val ephemeralPublic = derivePublicKey(ephemeralPrivate)
         val sharedPoint = scalarMultiply(receiverPublicKey, ephemeralPrivate)
@@ -154,7 +198,7 @@ internal object GoClairveilCompat {
             plaintext = plaintext,
             aad = ByteArray(0)
         )
-        return encodePoint(ephemeralPublic) + nonce + ciphertext
+        return (encodePoint(ephemeralPublic) + nonce + ciphertext) to sharedPoint
     }
 
     fun asymDecrypt(
