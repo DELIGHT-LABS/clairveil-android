@@ -239,11 +239,18 @@ public class ClairveilCore {
                 )
             )
         }
-        val outputs = preparedOutputNotes.map { note ->
+        val outputs = preparedOutputNotes.mapIndexed { index, note ->
+            val commitment = noteCommitment(note)
+            val encrypted = encryptTransferNoteWithViewTag(
+                note = note,
+                outputCommitment = commitment,
+                outputIndex = index
+            )
             TransferOutput(
                 note = note,
-                commitment = noteCommitment(note),
-                encryptedNote = encryptTransferNote(note)
+                commitment = commitment,
+                encryptedNote = encrypted.encryptedNote,
+                viewTag = encrypted.viewTag
             )
         }
         val firstOutput = preparedOutputNotes.first()
@@ -350,13 +357,22 @@ public class ClairveilCore {
         )
     }
 
-    private fun encryptTransferNote(note: ClairveilNote): EncryptedNote {
+    private fun encryptTransferNoteWithViewTag(
+        note: ClairveilNote,
+        outputCommitment: Bytes32,
+        outputIndex: Int
+    ): EncryptedTransferNote {
         val viewPoint = EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)
-        val encrypted = GoClairveilCompat.asymEncrypt(
+        val encrypted = GoClairveilCompat.asymEncryptWithViewTag(
             plaintext = ClairveilNoteCodec.encode(note),
-            receiverPublicKey = viewPoint
+            receiverPublicKey = viewPoint,
+            outputCommitment = outputCommitment.toByteArray(),
+            outputIndex = outputIndex
         )
-        return EncryptedNote.fromEciesBytes(encrypted)
+        return EncryptedTransferNote(
+            encryptedNote = EncryptedNote.fromEciesBytes(encrypted.ciphertext),
+            viewTag = encrypted.viewTag
+        )
     }
 
     private fun decryptTransferNote(encryptedNote: EncryptedNote, material: PrivacyMaterial): ClairveilNote? {
@@ -534,6 +550,11 @@ public class ClairveilCore {
                 }
             }
         }
+
+    private data class EncryptedTransferNote(
+        val encryptedNote: EncryptedNote,
+        val viewTag: ByteArray
+    )
 
     public companion object {
         public fun buildRootSigningMessage(address: String, transparentPubKey: ByteArray): ByteArray =

@@ -6,8 +6,15 @@ import java.io.DataOutputStream
 public data class TreeState(
     public val root: Bytes32,
     public val height: Long,
-    public val size: Long
-)
+    public val size: Long,
+    public val depth: Int = 0,
+    public val initialized: Boolean = size > 0,
+    public val maxLeaves: Long = 0,
+    public val remainingLeaves: Long = 0
+) {
+    public val leafCount: Long
+        get() = size
+}
 
 public data class MerklePath(
     public val root: Bytes32,
@@ -35,8 +42,18 @@ public data class TransferInput(
 public data class TransferOutput(
     public val note: ClairveilNote,
     public val commitment: Bytes32,
-    public val encryptedNote: EncryptedNote
-)
+    public val encryptedNote: EncryptedNote,
+    public val viewTag: ByteArray = ByteArray(0)
+) {
+    init {
+        clairveilRequire(
+            viewTag.isEmpty() || viewTag.size == ClairveilProtocol.VIEW_TAG_LENGTH,
+            ClairveilErrorCode.INVALID_PAYLOAD
+        ) {
+            "Transfer output view tag must be ${ClairveilProtocol.VIEW_TAG_LENGTH} bytes"
+        }
+    }
+}
 
 public data class DisclosurePayload(
     public val version: String,
@@ -167,7 +184,11 @@ public data class TransferPayload(
     public val userPrivacyPolicy: Int = 0,
     public val userDisclosureMode: Int = 0,
     public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
-    public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE)))
+    public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE))),
+    public val preparedSelfViewDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+    public val viewTags: List<ByteArray> = outputs.mapNotNull { output ->
+        output.viewTag.takeIf { it.isNotEmpty() }
+    }
 ) {
     init {
         clairveilRequire(version == ClairveilProtocol.TRANSFER_PAYLOAD_VERSION, ClairveilErrorCode.INVALID_PAYLOAD) {
@@ -178,6 +199,12 @@ public data class TransferPayload(
         }
         clairveilRequire(outputs.size in 1..2, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Transfer payload must contain one or two outputs"
+        }
+        clairveilRequire(viewTags.isEmpty() || viewTags.size == outputs.size, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload view tags must be empty or aligned with outputs"
+        }
+        clairveilRequire(viewTags.all { it.size == ClairveilProtocol.VIEW_TAG_LENGTH }, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload view tags must be ${ClairveilProtocol.VIEW_TAG_LENGTH} bytes"
         }
     }
 
@@ -273,6 +300,8 @@ public object PayloadHasher {
         write(payload.preparedAuditDisclosure.digest?.toHex().orEmpty())
         write(Hex.encode(payload.preparedAuditDisclosure.targetPubKey))
         write(Hex.encode(payload.preparedAuditDisclosure.payload))
+        write(payload.preparedSelfViewDisclosure.digest?.toHex().orEmpty())
+        write(Hex.encode(payload.preparedSelfViewDisclosure.payload))
         write(payload.inputs.size.toString())
         payload.inputs.forEach { input ->
             val note = input.note ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Prepared transfer input is missing its note witness")
@@ -294,6 +323,7 @@ public object PayloadHasher {
             write(output.commitment.toHex())
         }
         writeSlice(payload.outputs.map { Hex.encode(it.encryptedNote.toByteArray()) })
+        writeSlice(payload.viewTags.map { Hex.encode(it) })
     }
 
     internal fun withdrawProverHashSource(payload: WithdrawPayload): String = buildString {
