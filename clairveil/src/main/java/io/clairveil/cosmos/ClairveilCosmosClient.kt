@@ -13,6 +13,7 @@ import io.clairveil.core.ClairveilEventDecryptor
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.ClairveilRelayedWithdrawGateway
 import io.clairveil.core.CommitmentInfo
+import io.clairveil.core.ClairveilNote
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.Hex
@@ -37,6 +38,7 @@ import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawSubmitRequest
 import io.clairveil.core.withResolvedAssetId
 import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
 import io.clairveil.prover.WithdrawProverRequest
@@ -136,11 +138,14 @@ public class ClairveilCosmosClient(
         material: PrivacyMaterial,
         memo: String? = null
     ): TxResult {
-        throw ClairveilException(
-            ClairveilErrorCode.UNSUPPORTED_OPERATION,
-            "Cosmos deposit requires DepositCircuit proof bytes. Android local deposit proving is not configured yet; " +
-                "use submitDeposit with proofBytes from a CLI/WASM/deposit prover adapter."
+        val note = core.createNote(
+            assetId = AssetId(config.denom),
+            amount = amount,
+            recipient = material.shieldedAddress,
+            memo = memo
         )
+        val request = buildDepositRequest(note)
+        return submitDeposit(request)
     }
 
     public suspend fun transfer(
@@ -299,12 +304,7 @@ public class ClairveilCosmosClient(
         api.getScanEvents(cursor.toCosmosScanCursor())
 
     override suspend fun submitDeposit(request: DepositSubmitRequest): TxResult {
-        if (!request.hasProof) {
-            throw ClairveilException(
-                ClairveilErrorCode.UNSUPPORTED_OPERATION,
-                "Cosmos MsgDeposit requires proofBytes; proof-less deposits are not accepted by current Clairveil nodes."
-            )
-        }
+        requireDepositProof(request)
         val creator = signer.address(config.accountPrefix)
         val msg = txBuilder.buildDepositMsg(creator, request)
         return signAndBroadcast(listOf(msg))
@@ -423,6 +423,28 @@ public class ClairveilCosmosClient(
             throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Chain audit master pubkey is not configured")
         }
         return Hex.decode(pubKeyHex)
+    }
+    private suspend fun buildDepositRequest(note: ClairveilNote): DepositSubmitRequest {
+        val request = DepositSubmitRequest(
+            assetId = note.assetId,
+            amount = note.amount,
+            commitment = core.noteCommitment(note),
+            encryptedNote = core.encryptNote(note)
+        )
+        if (!config.requireDepositProof) {
+            return request
+        }
+        val proof = prover.proveDeposit(DepositProverRequest.fromNote(note, request.commitment))
+        return request.copy(proofBytes = proof.proofBytes)
+    }
+
+    private fun requireDepositProof(request: DepositSubmitRequest) {
+        if (config.requireDepositProof && !request.hasProof) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Cosmos deposit proof is required by this Clairveil chain config"
+            )
+        }
     }
 
     private fun ScanCursor.advancesFrom(previous: ScanCursor): Boolean =

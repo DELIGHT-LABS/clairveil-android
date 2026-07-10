@@ -38,7 +38,8 @@ public sealed class ClairveilEvmPrivacyCall {
     public data class Deposit(
         public val amount: String,
         public val noteCommitment: Bytes32,
-        public val encryptedNote: EncryptedNote
+        public val encryptedNote: EncryptedNote,
+        public val proofBytes: ByteArray = ByteArray(0)
     ) : ClairveilEvmPrivacyCall()
 
     public data class Transfer(

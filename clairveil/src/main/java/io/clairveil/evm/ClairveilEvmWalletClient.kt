@@ -8,8 +8,10 @@ import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilEventDecryptor
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilNote
 import io.clairveil.core.ClairveilPlanner
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.PreparedWithdrawPayload
@@ -32,6 +34,7 @@ import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.HttpClairveilCosmosApi
 import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
 import io.clairveil.prover.WithdrawProverRequest
@@ -228,13 +231,9 @@ public class ClairveilEvmWalletClient(
         )
         val commitment = core.noteCommitment(note)
         val encryptedNote = core.encryptNote(note)
+        val request = buildDepositRequest(note, commitment, encryptedNote)
         val tx = evmClient.submitDeposit(
-            DepositSubmitRequest(
-                assetId = note.assetId,
-                amount = note.amount,
-                commitment = commitment,
-                encryptedNote = encryptedNote
-            )
+            request
         )
         return ClairveilEvmDepositResult(
             tx = tx,
@@ -243,6 +242,34 @@ public class ClairveilEvmWalletClient(
             encryptedNote = encryptedNote,
             amount = amount
         )
+    }
+
+    private suspend fun buildDepositRequest(
+        note: ClairveilNote,
+        commitment: Bytes32,
+        encryptedNote: EncryptedNote
+    ): DepositSubmitRequest {
+        val request = DepositSubmitRequest(
+            assetId = note.assetId,
+            amount = note.amount,
+            commitment = commitment,
+            encryptedNote = encryptedNote
+        )
+        if (!config.evm.requireDepositProof) {
+            return request
+        }
+        ensureDepositProofAbiEnabled()
+        val proof = prover.proveDeposit(DepositProverRequest.fromNote(note, commitment))
+        return request.copy(proofBytes = proof.proofBytes)
+    }
+
+    private fun ensureDepositProofAbiEnabled() {
+        if (!config.evm.depositProofAbiEnabled) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "EVM deposit proof is enabled in the wallet flow, but the Maroo privacy precompile deposit ABI has not been upgraded yet"
+            )
+        }
     }
 
     public suspend fun transfer(

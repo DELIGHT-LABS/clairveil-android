@@ -103,6 +103,23 @@ class ClairveilEvmPrecompileAbiTest {
     }
 
     @Test
+    fun depositAdapterEncodesProofWhenFutureAbiIsEnabled() {
+        val call = ClairveilEvmPrecompileAbiAdapter(depositProofAbiEnabled = true).encodeDeposit(
+            DepositSubmitRequest(
+                assetId = AssetId("utest"),
+                amount = BaseUnits.of(7),
+                commitment = bytes32(0x11),
+                encryptedNote = encryptedNote(0x21),
+                proofBytes = byteArrayOf(0x01, 0x02, 0x03)
+            )
+        )
+
+        val decoded = ClairveilEvmPrivacyCallDecoder.decode(call.data) as ClairveilEvmPrivacyCall.Deposit
+        assertArrayEquals(ClairveilEvmPrecompileAbi.depositWithProofSelector, call.data.copyOfRange(0, 4))
+        assertArrayEquals(byteArrayOf(0x01, 0x02, 0x03), decoded.proofBytes)
+    }
+
+    @Test
     fun transferAdapterEncodesBytesArrays() {
         val nullifier = bytes32(0x31)
         val commitment = bytes32(0x41)
