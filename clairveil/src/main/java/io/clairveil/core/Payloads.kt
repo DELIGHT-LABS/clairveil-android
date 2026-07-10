@@ -239,7 +239,7 @@ public data class WithdrawPayload(
 
 public object PayloadHasher {
     public fun hashTransfer(payload: TransferPayload): Bytes32 {
-        return Bytes32.from(CryptoPrimitives.sha256(transferHashSource(payload).encodeToByteArray()))
+        return PreparedTransferPayload.fromTransferPayload(payload).payloadHashBytes()
     }
 
     public fun hashWithdraw(payload: WithdrawPayload): Bytes32 {
