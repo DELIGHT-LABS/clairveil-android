@@ -40,6 +40,13 @@ public data class DisclosureV4Payload(
             "Disclosure amount, asset id, and asset denom must be present together"
         }
     }
+
+    public val disclosedFields: List<String>
+        get() = buildList {
+            if (amount != null) add("amount")
+            if (fromShieldedAddress != null) add("from_shielded_address")
+            if (toShieldedAddress != null) add("to_shielded_address")
+        }
 }
 
 public data class DisclosureVerificationReport(
@@ -48,4 +55,9 @@ public data class DisclosureVerificationReport(
     public val assetDenomVerified: Boolean = false,
     public val onChainDisclosureDigestUsed: Boolean = false,
     public val onChainDisclosureDigestMatch: Boolean? = null
+)
+
+public data class DecodedDisclosureV4(
+    public val payload: DisclosureV4Payload,
+    public val verification: DisclosureVerificationReport
 )

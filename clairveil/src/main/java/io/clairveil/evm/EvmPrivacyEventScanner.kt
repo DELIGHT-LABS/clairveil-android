@@ -239,7 +239,12 @@ public class DefaultEvmPrivacyEventScanner(
                 txHash = txHash,
                 commitments = commitments,
                 encryptedNotes = encryptedNotes,
-                nullifiers = nullifiers
+                nullifiers = nullifiers,
+                userPrivacyPolicy = userPrivacyPolicy,
+                userDisclosureMode = userDisclosureMode,
+                preparedUserDisclosure = preparedUserDisclosure,
+                preparedAuditDisclosure = preparedAuditDisclosure,
+                preparedSelfViewDisclosure = preparedSelfViewDisclosure
             )
             is ClairveilEvmPrivacyCall.Withdraw -> NormalizedPrivacyEvent.ShieldedTransfer(
                 heightOrBlock = height,
@@ -318,7 +323,12 @@ public class DefaultEvmPrivacyEventScanner(
                     txHash = txHash,
                     commitments = transfer.commitments,
                     encryptedNotes = transfer.encryptedNotes,
-                    nullifiers = transfer.nullifiers
+                    nullifiers = transfer.nullifiers,
+                    userPrivacyPolicy = transfer.userPrivacyPolicy,
+                    userDisclosureMode = transfer.userDisclosureMode,
+                    preparedUserDisclosure = transfer.preparedUserDisclosure,
+                    preparedAuditDisclosure = transfer.preparedAuditDisclosure,
+                    preparedSelfViewDisclosure = transfer.preparedSelfViewDisclosure
                 )
             }
             is ClairveilEvmPrivacyEvent.Withdraw -> {
