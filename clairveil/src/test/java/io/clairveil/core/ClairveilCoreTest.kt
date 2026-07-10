@@ -1,5 +1,6 @@
 package io.clairveil.core
 
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -277,6 +278,43 @@ class ClairveilCoreTest {
             mode = payload.userDisclosureMode,
             preparedDisclosure = payload.preparedUserDisclosure
         )
+    }
+
+    @Test
+    fun transferPayloadBuildsSenderSelfViewDisclosure() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val payload = transferPayload(
+            material = material,
+            userDisclosureOptions = TransferDisclosureOptions.allPrivate()
+        )
+
+        assertNotNull(payload.preparedSelfViewDisclosure.digest)
+        assertTrue(payload.preparedSelfViewDisclosure.targetPubKey.isEmpty())
+        assertEquals(2, payload.viewTags.size)
+        assertArrayEquals(payload.outputs[0].viewTag, payload.viewTags[0])
+        assertArrayEquals(payload.outputs[1].viewTag, payload.viewTags[1])
+
+        val plaintext = GoClairveilCompat.asymDecrypt(
+            ciphertext = payload.preparedSelfViewDisclosure.payload,
+            privateScalar = BigInteger(1, material.disclosureKey.toByteArray())
+        )
+        val disclosureJson = JSONObject(plaintext.decodeToString())
+
+        assertEquals("v4", disclosureJson.getString("version"))
+        assertEquals("self-view", disclosureJson.getString("plane"))
+        assertEquals(7, disclosureJson.getInt("policy"))
+        assertEquals(0, disclosureJson.getInt("output_index"))
+        assertEquals(payload.outputs[0].commitment.toHex(), disclosureJson.getString("commitment_hex"))
+        assertEquals(payload.preparedSelfViewDisclosure.digest!!.toHex(), disclosureJson.getString("disclosure_digest_hex"))
+        assertEquals("6", disclosureJson.getString("amount"))
+        assertEquals(
+            GoClairveilCompat.canonicalHex(payload.outputs[0].note.assetField),
+            disclosureJson.getString("asset_id_hex")
+        )
+        assertEquals("uclair", disclosureJson.getString("asset_denom"))
+        assertEquals(material.shieldedAddress.encoded, disclosureJson.getString("from_shielded_address"))
+        assertEquals(material.shieldedAddress.encoded, disclosureJson.getString("to_shielded_address"))
+        assertTrue(payload.preparedSelfViewDisclosure.digest != payload.preparedAuditDisclosure.digest)
     }
 
     private fun transferPayload(

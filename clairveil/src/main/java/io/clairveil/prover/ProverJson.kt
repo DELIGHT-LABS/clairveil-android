@@ -7,6 +7,7 @@ import io.clairveil.core.EdwardsPoint
 import io.clairveil.core.GoClairveilCompat
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
+import io.clairveil.core.PreparedTransferPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
 import org.json.JSONArray
@@ -67,58 +68,7 @@ internal object ProverJson {
     }
 
     private fun transferPayloadJson(payload: TransferPayload): JSONObject =
-        JSONObject()
-            .put("version", payload.version)
-            .put("creator", payload.creator)
-            .put("root_hex", payload.root.toHex())
-            .put("asset_id_hex", GoClairveilCompat.canonicalHex(payload.inputs.first().note!!.assetField))
-            .put(
-                "inputs",
-                JSONArray(
-                    payload.inputs.map { input ->
-                        val note = input.note ?: throw ClairveilException(
-                            ClairveilErrorCode.INVALID_PAYLOAD,
-                            "Prepared transfer input is missing its note witness"
-                        )
-                        JSONObject()
-                            .put("amount", input.amount.value.toString())
-                            .put("randomness_hex", GoClairveilCompat.canonicalHex(note.randomness))
-                            .put("spend_pubkey_hex", GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)))
-                            .put("view_pubkey_hex", GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)))
-                            .put("merkle_path", JSONArray(input.merklePath.siblings.map { it.toHex() }))
-                            .put("merkle_path_helper", JSONArray(input.merklePath.helpers()))
-                            .put("note_hash_signature_hex", Hex.encode(input.noteHashSignature))
-                            .put("nullifier_hex", input.nullifier.toHex())
-                    }
-                )
-            )
-            .put(
-                "outputs",
-                JSONArray(
-                    payload.outputs.map { output ->
-                        val note = output.note
-                        JSONObject()
-                            .put("amount", note.amount.value.toString())
-                            .put("randomness_hex", GoClairveilCompat.canonicalHex(note.randomness))
-                            .put("spend_pubkey_hex", GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)))
-                            .put("view_pubkey_hex", GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)))
-                            .put("commitment_hex", output.commitment.toHex())
-                    }
-                )
-            )
-            .put("cipher_text_hexes", JSONArray(payload.outputs.map { Hex.encode(it.encryptedNote.toByteArray()) }))
-            .put("user_privacy_policy", payload.userPrivacyPolicy)
-            .put("user_disclosure_mode", payload.userDisclosureMode)
-            .put("user_disclosure_digest_hex", payload.preparedUserDisclosure.digest?.toHex().orEmpty())
-            .put("user_disclosure_target_pubkey_hex", Hex.encode(payload.preparedUserDisclosure.targetPubKey))
-            .put("user_disclosure_payload_hex", Hex.encode(payload.preparedUserDisclosure.payload))
-            .put("audit_disclosure_digest_hex", payload.preparedAuditDisclosure.digest?.toHex().orEmpty())
-            .put("audit_disclosure_target_pubkey_hex", Hex.encode(payload.preparedAuditDisclosure.targetPubKey))
-            .put("audit_disclosure_payload_hex", Hex.encode(payload.preparedAuditDisclosure.payload))
-            .put("self_view_disclosure_digest_hex", payload.preparedSelfViewDisclosure.digest?.toHex().orEmpty())
-            .put("self_view_disclosure_payload_hex", Hex.encode(payload.preparedSelfViewDisclosure.payload))
-            .put("view_tag_hexes", JSONArray(payload.viewTags.map { Hex.encode(it) }))
-            .put("payload_hash", payload.payloadHash().toHex())
+        PreparedTransferPayload.fromTransferPayload(payload).toJsonObject()
 
     private fun depositAssignmentJson(request: DepositProverRequest): JSONObject =
         JSONObject()

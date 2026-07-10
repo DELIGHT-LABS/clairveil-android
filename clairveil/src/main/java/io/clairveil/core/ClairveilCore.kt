@@ -184,7 +184,8 @@ public class ClairveilCore {
         auditDisclosureTargetPubKey: ByteArray = ByteArray(0),
         userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate(),
         includeUserDisclosure: Boolean = true,
-        includeAuditDisclosure: Boolean = true
+        includeAuditDisclosure: Boolean = true,
+        includeSelfViewDisclosure: Boolean = true
     ): TransferPayload {
         clairveilRequire(assetDenom.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
             "Transfer payload requires an asset denom"
@@ -279,6 +280,13 @@ public class ClairveilCore {
             assetDenom = assetDenom,
             options = userDisclosureOptions
         )
+        val selfViewDisclosure = buildSelfViewDisclosure(
+            fromNote = inputs.first().note,
+            recipientOutput = outputs.first(),
+            assetDenom = assetDenom,
+            targetPubKey = material.disclosurePublicKey?.compressed?.toByteArray()
+                ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its disclosure public key")
+        )
         return TransferPayload(
             creator = creator,
             root = root,
@@ -293,7 +301,9 @@ public class ClairveilCore {
             userDisclosureMode = userDisclosureOptions.mode.wireValue,
             preparedUserDisclosure = userDisclosure,
             preparedAuditDisclosure = auditDisclosure.takeIf { includeAuditDisclosure }
-                ?: PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE)))
+                ?: PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE))),
+            preparedSelfViewDisclosure = selfViewDisclosure.takeIf { includeSelfViewDisclosure }
+                ?: PreparedDisclosure(digest = null)
         )
     }
 
@@ -500,6 +510,49 @@ public class ClairveilCore {
             digest = digest,
             targetPubKey = options.targetPubKey.copyOf(),
             payload = payloadBytes
+        )
+    }
+
+    private fun buildSelfViewDisclosure(
+        fromNote: ClairveilNote,
+        recipientOutput: TransferOutput,
+        assetDenom: String,
+        targetPubKey: ByteArray
+    ): PreparedDisclosure {
+        val recipientNote = recipientOutput.note
+        val digest = Bytes32.from(
+            GoClairveilCompat.canonicalBytes(
+                GoClairveilCompat.mimcHash(
+                    BigInteger.valueOf(254),
+                    BigInteger.ZERO,
+                    BigInteger(1, recipientOutput.commitment.toByteArray()),
+                    recipientNote.amount.value,
+                    recipientNote.assetField,
+                    fromNote.receiverSpendPubKeyX,
+                    fromNote.receiverSpendPubKeyY,
+                    fromNote.receiverViewPubKeyX,
+                    fromNote.receiverViewPubKeyY,
+                    recipientNote.receiverSpendPubKeyX,
+                    recipientNote.receiverSpendPubKeyY,
+                    recipientNote.receiverViewPubKeyX,
+                    recipientNote.receiverViewPubKeyY
+                )
+            )
+        )
+        val payloadJson = buildDisclosurePayloadJson(
+            plane = "self-view",
+            policy = 7,
+            recipientOutput = recipientOutput,
+            disclosureDigest = digest,
+            assetDenom = assetDenom,
+            amount = recipientNote.amount,
+            assetField = recipientNote.assetField,
+            fromShieldedAddress = fromNote.recipient.encoded,
+            toShieldedAddress = recipientNote.recipient.encoded
+        )
+        return PreparedDisclosure(
+            digest = digest,
+            payload = GoClairveilCompat.asymEncrypt(payloadJson, GoClairveilCompat.decodePoint(targetPubKey))
         )
     }
 
