@@ -44,6 +44,11 @@ public sealed class NormalizedPrivacyEvent {
         public val commitments: List<Bytes32>,
         public val encryptedNotes: List<EncryptedNote>,
         public val nullifiers: List<Bytes32>,
+        public val userPrivacyPolicy: Int = 0,
+        public val userDisclosureMode: Int = 0,
+        public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        public val preparedSelfViewDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
         public val userDisclosure: DisclosurePayload? = null,
         public val auditDisclosure: DisclosurePayload? = null
     ) : NormalizedPrivacyEvent()

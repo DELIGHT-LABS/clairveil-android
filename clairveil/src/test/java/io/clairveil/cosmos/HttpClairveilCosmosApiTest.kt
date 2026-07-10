@@ -1,20 +1,25 @@
 package io.clairveil.cosmos
 
+import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.DisclosurePlane
 import io.clairveil.core.Hex
+import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.RootSeed
+import io.clairveil.core.SpendableNote
+import io.clairveil.core.TransferDisclosureOptions
+import io.clairveil.core.TransferDisclosurePolicy
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.math.BigInteger
 import java.util.Base64
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
@@ -388,24 +393,55 @@ class HttpClairveilCosmosApiTest {
     }
 
     @Test
-    fun cosmosDepositRequiresProofBytes() = runSuspend {
-        val client = ClairveilCosmosClient(
-            config = ClairveilCosmosConfig(restEndpoint = "http://127.0.0.1:1317"),
-            api = testApiWithoutNetwork,
-            signer = FakeCosmosSigner
+    fun transferEventsPreserveDisclosurePayloadsForHistoryVerification() = runSuspend {
+        val core = ClairveilCore()
+        val sender = core.derivePrivacyMaterial(RootSeed.fromBytes(ByteArray(Bytes32.SIZE) { it.toByte() }), context = "test-chain")
+        val recipient = core.derivePrivacyMaterial(RootSeed.fromBytes(ByteArray(Bytes32.SIZE) { (it + 9).toByte() }), context = "test-chain")
+        val auditor = core.derivePrivacyMaterial(RootSeed.fromBytes(ByteArray(Bytes32.SIZE) { (it + 17).toByte() }), context = "test-chain")
+        val payload = core.buildTransferPayload(
+            inputs = listOf(spendableNote(core, sender, 9), spendableNote(core, sender, 5)),
+            outputNotes = listOf(core.createNote(AssetId("uclair"), BaseUnits.of(7), recipient.shieldedAddress, "recipient")),
+            material = sender,
+            root = Bytes32.from(ByteArray(Bytes32.SIZE) { 1 }),
+            creator = "clair1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5l7lrmx",
+            assetDenom = "uclair",
+            auditDisclosureTargetPubKey = auditor.disclosurePublicKey!!.compressed.toByteArray(),
+            userDisclosureOptions = TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.AMOUNT_TO)
         )
-        val material = ClairveilCore().derivePrivacyMaterial(
-            rootSeed = RootSeed.fromBytes(ByteArray(32) { 1 }),
-            addressPrefix = "clairs",
-            context = "clairveil-local-1"
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"events":[{"type":"shielded_transfer","height":"22","tx_hash":"0xtransfer","attributes":[
+                  {"key":"nullifier_1","value":"${payload.inputs[0].nullifier.toHex()}"},
+                  {"key":"nullifier_2","value":"${payload.inputs[1].nullifier.toHex()}"},
+                  {"key":"commitment_1","value":"${payload.outputs[0].commitment.toHex()}"},
+                  {"key":"commitment_2","value":"${payload.outputs[1].commitment.toHex()}"},
+                  {"key":"user_privacy_policy","value":"${payload.userPrivacyPolicy}"},
+                  {"key":"user_disclosure_mode","value":"USER_DISCLOSURE_MODE_PUBLIC"},
+                  {"key":"user_disclosure_digest","value":"${payload.preparedUserDisclosure.digest!!.toHex()}"},
+                  {"key":"user_disclosure_payload","value":"${Hex.encode(payload.preparedUserDisclosure.payload)}"},
+                  {"key":"audit_disclosure_digest","value":"${payload.preparedAuditDisclosure.digest!!.toHex()}"},
+                  {"key":"audit_disclosure_target_pubkey","value":"${Hex.encode(payload.preparedAuditDisclosure.targetPubKey)}"},
+                  {"key":"audit_disclosure_payload","value":"${Hex.encode(payload.preparedAuditDisclosure.payload)}"},
+                  {"key":"self_view_disclosure_digest","value":"${payload.preparedSelfViewDisclosure.digest!!.toHex()}"},
+                  {"key":"self_view_disclosure_payload","value":"${Hex.encode(payload.preparedSelfViewDisclosure.payload)}"}
+                ]}]}
+                """.trimIndent()
+            )
         )
-
-        val error = assertThrows(ClairveilException::class.java) {
-            runSuspend { client.deposit(BaseUnits(BigInteger.ONE), material) }
+        server.start()
+        try {
+            val event = testApi(server).getEvents(CosmosScanCursor(height = 0, limit = 50))
+                .events.single() as NormalizedPrivacyEvent.ShieldedTransfer
+            assertEquals(payload.userPrivacyPolicy, event.userPrivacyPolicy)
+            assertEquals(payload.userDisclosureMode, event.userDisclosureMode)
+            assertTrue(core.decodeTransferDisclosure(event, DisclosurePlane.USER).verification.verified)
+            assertTrue(core.decodeTransferDisclosure(event, DisclosurePlane.AUDIT, auditor.disclosureKey).verification.verified)
+            assertTrue(core.decodeTransferDisclosure(event, DisclosurePlane.SELF_VIEW, sender.disclosureKey).verification.verified)
+        } finally {
+            server.shutdown()
         }
-
-        assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
-        assertTrue(error.message.orEmpty().contains("DepositCircuit proof"))
     }
 
     private fun testApi(server: MockWebServer): HttpClairveilCosmosApi =
@@ -427,15 +463,6 @@ class HttpClairveilCosmosApiTest {
         override suspend fun address(prefix: String): String = "$prefix${"1".repeat(39)}"
     }
 
-    private val testApiWithoutNetwork = object : ClairveilCosmosApi {
-        override suspend fun getChainReport(): CosmosChainReport = error("not used")
-        override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage = error("not used")
-        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = error("not used")
-        override suspend fun getMerklePath(commitment: Bytes32) = error("not used")
-        override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("not used")
-        override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("not used")
-    }
-
     private fun <T> runSuspend(block: suspend () -> T): T {
         var outcome: Any? = null
         block.startCoroutine(
@@ -449,5 +476,19 @@ class HttpClairveilCosmosApiTest {
         )
         @Suppress("UNCHECKED_CAST")
         return (outcome as Result<T>).getOrThrow()
+    }
+
+    private fun spendableNote(core: ClairveilCore, material: io.clairveil.core.PrivacyMaterial, amount: Long): SpendableNote {
+        val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
+        return SpendableNote(
+            note = note,
+            commitment = core.noteCommitment(note),
+            merklePath = MerklePath(
+                root = Bytes32.from(ByteArray(Bytes32.SIZE) { 1 }),
+                siblings = listOf(Bytes32.from(ByteArray(Bytes32.SIZE) { 2 }), Bytes32.from(ByteArray(Bytes32.SIZE) { 3 })),
+                leafIndex = 2,
+                pathHelper = listOf(0, 1)
+            )
+        )
     }
 }

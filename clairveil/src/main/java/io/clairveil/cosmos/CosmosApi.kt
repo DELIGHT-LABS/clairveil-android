@@ -13,6 +13,7 @@ import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.NullifierStatus
+import io.clairveil.core.PreparedDisclosure
 import io.clairveil.core.ReserveState
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.ScanEvent
@@ -20,6 +21,7 @@ import io.clairveil.core.ScanEventsPage
 import io.clairveil.core.ScanOutput
 import io.clairveil.core.ScanPage
 import io.clairveil.core.TreeState
+import io.clairveil.core.UserDisclosureMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -501,7 +503,24 @@ public class HttpClairveilCosmosApi(
                     txHash = txHash,
                     commitments = commitments,
                     encryptedNotes = encryptedNotes,
-                    nullifiers = nullifiers
+                    nullifiers = nullifiers,
+                    userPrivacyPolicy = parseUserPrivacyPolicy(attributes["user_privacy_policy"]),
+                    userDisclosureMode = parseUserDisclosureMode(attributes["user_disclosure_mode"]),
+                    preparedUserDisclosure = parsePreparedDisclosure(
+                        digestHex = attributes["user_disclosure_digest"],
+                        targetPubKeyHex = attributes["user_disclosure_target_pubkey"],
+                        payloadHex = attributes["user_disclosure_payload"]
+                    ),
+                    preparedAuditDisclosure = parsePreparedDisclosure(
+                        digestHex = attributes["audit_disclosure_digest"],
+                        targetPubKeyHex = attributes["audit_disclosure_target_pubkey"],
+                        payloadHex = attributes["audit_disclosure_payload"]
+                    ),
+                    preparedSelfViewDisclosure = parsePreparedDisclosure(
+                        digestHex = attributes["self_view_disclosure_digest"],
+                        targetPubKeyHex = null,
+                        payloadHex = attributes["self_view_disclosure_payload"]
+                    )
                 )
             }
             "withdraw", "msg_withdraw" -> {
@@ -601,6 +620,49 @@ public class HttpClairveilCosmosApi(
 
     private fun parseTransferEncryptedNoteOrNull(value: String): EncryptedNote? =
         runCatching { EncryptedNote.fromEciesBytes(Hex.decode(value)) }.getOrNull()
+
+    private fun parsePreparedDisclosure(
+        digestHex: String?,
+        targetPubKeyHex: String?,
+        payloadHex: String?
+    ): PreparedDisclosure {
+        val digest = digestHex?.takeIf { it.isNotBlank() }?.let(::parseFieldElement)
+        val targetPubKey = targetPubKeyHex?.takeIf { it.isNotBlank() }?.let(Hex::decode) ?: ByteArray(0)
+        val payload = payloadHex?.takeIf { it.isNotBlank() }?.let(Hex::decode) ?: ByteArray(0)
+        return PreparedDisclosure(
+            digest = digest,
+            targetPubKey = targetPubKey,
+            payload = payload
+        )
+    }
+
+    private fun parseUserPrivacyPolicy(value: String?): Int {
+        val normalized = value?.trim().orEmpty()
+        if (normalized.isEmpty()) return 0
+        return normalized.toIntOrNull() ?: when (normalized.lowercase()) {
+            "all-private" -> 0
+            "amount" -> 1
+            "to" -> 2
+            "amount-to" -> 3
+            "from" -> 4
+            "amount-from" -> 5
+            "from-to" -> 6
+            "amount-from-to" -> 7
+            else -> 0
+        }
+    }
+
+    private fun parseUserDisclosureMode(value: String?): Int {
+        val normalized = value?.trim().orEmpty()
+        if (normalized.isEmpty()) return UserDisclosureMode.NONE.wireValue
+        return normalized.toIntOrNull() ?: when (normalized.uppercase()) {
+            "USER_DISCLOSURE_MODE_NONE", "NONE" -> UserDisclosureMode.NONE.wireValue
+            "USER_DISCLOSURE_MODE_PUBLIC", "PUBLIC" -> UserDisclosureMode.PUBLIC.wireValue
+            "USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED", "RECIPIENT_ENCRYPTED", "RECIPIENT-ENCRYPTED" ->
+                UserDisclosureMode.RECIPIENT_ENCRYPTED.wireValue
+            else -> UserDisclosureMode.NONE.wireValue
+        }
+    }
 
     private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 

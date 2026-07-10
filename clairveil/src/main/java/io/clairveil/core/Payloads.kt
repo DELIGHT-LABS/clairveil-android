@@ -55,6 +55,10 @@ public data class TransferOutput(
     }
 }
 
+/**
+ * Legacy summary disclosure model kept for backward compatibility.
+ * Prefer DisclosureV4Payload + PreparedDisclosure for decode/verify flows.
+ */
 public data class DisclosurePayload(
     public val version: String,
     public val assetId: AssetId,
