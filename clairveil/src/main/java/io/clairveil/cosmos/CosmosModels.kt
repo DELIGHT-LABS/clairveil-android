@@ -18,7 +18,8 @@ public data class ClairveilCosmosConfig(
     public val denom: String = "uclair",
     public val displayExponent: Int = 6,
     public val feeAmount: String = "5000uclair",
-    public val gasLimit: Long = 300_000
+    public val gasLimit: Long = 300_000,
+    public val requireDepositProof: Boolean = true
 ) {
     init {
         require(restEndpoint.isNotBlank()) { "restEndpoint must not be blank" }

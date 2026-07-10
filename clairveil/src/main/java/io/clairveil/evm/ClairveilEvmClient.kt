@@ -14,6 +14,7 @@ import io.clairveil.core.ClairveilEventDecryptor
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.ClairveilRelayedWithdrawGateway
 import io.clairveil.core.CommitmentInfo
+import io.clairveil.core.ClairveilNote
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.Hex
@@ -44,6 +45,7 @@ import io.clairveil.cosmos.CosmosAmountParser
 import io.clairveil.cosmos.HttpClairveilCosmosApi
 import io.clairveil.cosmos.toCosmosScanCursor
 import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
 import io.clairveil.prover.WithdrawProverRequest
@@ -58,7 +60,10 @@ public class ClairveilEvmClient(
     private val api: ClairveilCosmosApi,
     private val prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
     private val noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
-    private val abi: ClairveilPrivacyAbiAdapter = ClairveilEvmPrecompileAbiAdapter(config.privacyPrecompileAddress),
+    private val abi: ClairveilPrivacyAbiAdapter = ClairveilEvmPrecompileAbiAdapter(
+        precompileAddress = config.privacyPrecompileAddress,
+        depositProofAbiEnabled = config.depositProofAbiEnabled
+    ),
     private val core: ClairveilCore = ClairveilCore(),
     private val eventScanner: EvmPrivacyEventScanner = DefaultEvmPrivacyEventScanner(config, rpc, api)
 ) : ClairveilChainGateway, ClairveilRelayedWithdrawGateway {
@@ -76,7 +81,10 @@ public class ClairveilEvmClient(
             prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
             noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
             api: ClairveilCosmosApi = HttpClairveilCosmosApi(config.toCosmosQueryConfig()),
-            abi: ClairveilPrivacyAbiAdapter = ClairveilEvmPrecompileAbiAdapter(config.privacyPrecompileAddress),
+            abi: ClairveilPrivacyAbiAdapter = ClairveilEvmPrecompileAbiAdapter(
+                precompileAddress = config.privacyPrecompileAddress,
+                depositProofAbiEnabled = config.depositProofAbiEnabled
+            ),
             eventScanner: EvmPrivacyEventScanner? = null
         ): ClairveilEvmClient = ClairveilEvmClient(
             config = config,
@@ -155,12 +163,7 @@ public class ClairveilEvmClient(
             recipient = material.shieldedAddress,
             memo = memo
         )
-        val request = DepositSubmitRequest(
-            assetId = note.assetId,
-            amount = note.amount,
-            commitment = core.noteCommitment(note),
-            encryptedNote = core.encryptNote(note)
-        )
+        val request = buildDepositRequest(note)
         return submitDeposit(request)
     }
 
@@ -306,6 +309,7 @@ public class ClairveilEvmClient(
         api.getScanEvents(cursor.toCosmosScanCursor())
 
     override suspend fun submitDeposit(request: DepositSubmitRequest): TxResult {
+        validateDepositRequest(request)
         ensurePrivacyDeployment("deposit")
         val tx = signAndSend(abi.encodeDeposit(request))
         if (config.requirePrivacyReceiptVerification) {
@@ -417,6 +421,45 @@ public class ClairveilEvmClient(
             transparentRecipient = Bech32.encode(proverPrefix, recipientBytes),
             recipientBytes = recipientBytes
         )
+    }
+
+    private suspend fun buildDepositRequest(note: ClairveilNote): DepositSubmitRequest {
+        val request = DepositSubmitRequest(
+            assetId = note.assetId,
+            amount = note.amount,
+            commitment = core.noteCommitment(note),
+            encryptedNote = core.encryptNote(note)
+        )
+        if (!config.requireDepositProof) {
+            return request
+        }
+        ensureDepositProofAbiEnabled()
+        val proof = prover.proveDeposit(DepositProverRequest.fromNote(note, request.commitment))
+        return request.copy(proofBytes = proof.proofBytes)
+    }
+
+    private fun validateDepositRequest(request: DepositSubmitRequest) {
+        if (config.requireDepositProof && !request.hasProof) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Deposit proof is required by this EVM Clairveil config"
+            )
+        }
+        if (request.hasProof && !config.depositProofAbiEnabled) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "Deposit proof bytes are present but the configured Maroo privacy precompile deposit ABI is still legacy"
+            )
+        }
+    }
+
+    private fun ensureDepositProofAbiEnabled() {
+        if (!config.depositProofAbiEnabled) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "EVM deposit proof is enabled in the client flow, but the Maroo privacy precompile deposit ABI has not been upgraded yet"
+            )
+        }
     }
 
     private suspend fun listSpendableWithMerkle(assetId: AssetId): List<SpendableNote> {

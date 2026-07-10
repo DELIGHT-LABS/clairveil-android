@@ -8,6 +8,8 @@ public data class ClairveilEvmConfig(
     public val chainId: String,
     public val evmChainId: Long? = null,
     public val accountPrefix: String,
+    public val requireDepositProof: Boolean = false,
+    public val depositProofAbiEnabled: Boolean = false,
     public val transferProverAccountPrefix: String? = null,
     public val withdrawProverAccountPrefix: String? = null,
     public val shieldedAddressPrefix: String,
@@ -46,7 +48,8 @@ public data class ClairveilEvmConfig(
         accountPrefix = accountPrefix,
         shieldedAddressPrefix = shieldedAddressPrefix,
         denom = denom,
-        displayExponent = displayExponent
+        displayExponent = displayExponent,
+        requireDepositProof = requireDepositProof
     )
 }
 

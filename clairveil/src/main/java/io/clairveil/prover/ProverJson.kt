@@ -13,6 +13,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object ProverJson {
+    fun encodeDepositRequest(request: DepositProverRequest): String {
+        return JSONObject()
+            .put("version", request.requestVersion)
+            .put("assignment", depositAssignmentJson(request))
+            .toString()
+    }
+
     fun encodeTransferRequest(request: TransferProverRequest): String {
         return JSONObject()
             .put("version", request.requestVersion)
@@ -25,6 +32,16 @@ internal object ProverJson {
             .put("version", request.requestVersion)
             .put("payload", withdrawPayloadJson(request.payload))
             .toString()
+    }
+
+    fun decodeDepositProof(response: String): DepositProof {
+        val json = parse(response)
+        val proof = json.optJSONObject("proof") ?: json
+        return DepositProof(
+            responseVersion = proof.optString("response_version", proof.optString("version", json.optString("version"))),
+            proofBytes = parseBytes(proof.optString("proof").ifBlank { requiredString(proof, "proof_hex") }),
+            publicInputs = parsePublicInputs(proof)
+        )
     }
 
     fun decodeTransferProof(response: String): TransferProof {
@@ -102,6 +119,16 @@ internal object ProverJson {
             .put("self_view_disclosure_payload_hex", Hex.encode(payload.preparedSelfViewDisclosure.payload))
             .put("view_tag_hexes", JSONArray(payload.viewTags.map { Hex.encode(it) }))
             .put("payload_hash", payload.payloadHash().toHex())
+
+    private fun depositAssignmentJson(request: DepositProverRequest): JSONObject =
+        JSONObject()
+            .put("commitment_hex", request.commitment.toHex())
+            .put("amount", request.amount.value.toString())
+            .put("asset_denom", request.assetId.value)
+            .put("asset_id_hex", GoClairveilCompat.canonicalHex(GoClairveilCompat.hashString(request.assetId.value)))
+            .put("randomness_hex", request.randomness.toHex())
+            .put("spend_pubkey_hex", Hex.encode(request.receiverSpendPubKey))
+            .put("view_pubkey_hex", Hex.encode(request.receiverViewPubKey))
 
     private fun withdrawPayloadJson(payload: WithdrawPayload): JSONObject {
         val note = payload.input.note ?: throw ClairveilException(

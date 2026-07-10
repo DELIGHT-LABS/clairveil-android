@@ -6,18 +6,25 @@ import io.clairveil.core.PreparedDisclosure
 
 public object ClairveilEvmPrivacyCallDecoder {
     public fun decode(data: ByteArray): ClairveilEvmPrivacyCall? = when {
-        EvmAbi.matchesSelector(data, ClairveilEvmPrecompileAbi.depositSelector) -> decodeDeposit(data)
+        EvmAbi.matchesSelector(data, ClairveilEvmPrecompileAbi.depositSelector) -> decodeDeposit(data, hasProof = false)
+        EvmAbi.matchesSelector(data, ClairveilEvmPrecompileAbi.depositWithProofSelector) -> decodeDeposit(data, hasProof = true)
         EvmAbi.matchesSelector(data, ClairveilEvmPrecompileAbi.transferSelector) -> decodeTransfer(data)
         EvmAbi.matchesSelector(data, ClairveilEvmPrecompileAbi.withdrawSelector) -> decodeWithdraw(data)
         else -> null
     }
 
-    private fun decodeDeposit(data: ByteArray): ClairveilEvmPrivacyCall.Deposit {
-        val tupleBase = EvmAbi.functionTupleBase(data, ClairveilEvmPrecompileAbi.depositSelector)
+    private fun decodeDeposit(data: ByteArray, hasProof: Boolean): ClairveilEvmPrivacyCall.Deposit {
+        val selector = if (hasProof) {
+            ClairveilEvmPrecompileAbi.depositWithProofSelector
+        } else {
+            ClairveilEvmPrecompileAbi.depositSelector
+        }
+        val tupleBase = EvmAbi.functionTupleBase(data, selector)
         return ClairveilEvmPrivacyCall.Deposit(
             amount = EvmAbi.stringComponent(data, tupleBase, 0),
             noteCommitment = Bytes32.from(EvmAbi.bytesComponent(data, tupleBase, 1)),
-            encryptedNote = EncryptedNote.fromBytes(EvmAbi.bytesComponent(data, tupleBase, 2))
+            encryptedNote = EncryptedNote.fromBytes(EvmAbi.bytesComponent(data, tupleBase, 2)),
+            proofBytes = if (hasProof) EvmAbi.bytesComponent(data, tupleBase, 3) else ByteArray(0)
         )
     }
 

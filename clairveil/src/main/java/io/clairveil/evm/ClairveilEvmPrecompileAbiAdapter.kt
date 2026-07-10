@@ -12,20 +12,34 @@ import io.clairveil.core.protocolNewNoteCommitment
 import java.math.BigInteger
 
 public class ClairveilEvmPrecompileAbiAdapter(
-    private val precompileAddress: String = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS
+    private val precompileAddress: String = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
+    private val depositProofAbiEnabled: Boolean = false
 ) : ClairveilPrivacyAbiAdapter {
     override fun encodeDeposit(request: DepositSubmitRequest): EvmCall {
-        val tuple = EvmAbi.Value.Tuple(
-            listOf(
-                EvmAbi.Value.StringValue(formatCoin(request.amount.value, request.assetId.value)),
-                EvmAbi.Value.BytesValue(request.commitment.toByteArray()),
-                EvmAbi.Value.BytesValue(request.encryptedNote.toByteArray())
+        if (request.hasProof && !depositProofAbiEnabled) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "Deposit proof bytes are present but the configured EVM deposit ABI does not accept proof bytes yet"
             )
+        }
+        val components = mutableListOf(
+            EvmAbi.Value.StringValue(formatCoin(request.amount.value, request.assetId.value)),
+            EvmAbi.Value.BytesValue(request.commitment.toByteArray()),
+            EvmAbi.Value.BytesValue(request.encryptedNote.toByteArray())
         )
+        if (depositProofAbiEnabled) {
+            components += EvmAbi.Value.BytesValue(request.proofBytes)
+        }
+        val tuple = EvmAbi.Value.Tuple(components)
+        val signature = if (depositProofAbiEnabled) {
+            ClairveilEvmPrecompileAbi.DEPOSIT_SIGNATURE_WITH_PROOF
+        } else {
+            ClairveilEvmPrecompileAbi.DEPOSIT_SIGNATURE
+        }
         return EvmCall(
             to = precompileAddress,
             valueWei = "0",
-            data = EvmAbi.functionCall(ClairveilEvmPrecompileAbi.DEPOSIT_SIGNATURE, tuple)
+            data = EvmAbi.functionCall(signature, tuple)
         )
     }
 

@@ -26,6 +26,8 @@ import io.clairveil.cosmos.CosmosEventPage
 import io.clairveil.cosmos.CosmosScanCursor
 import io.clairveil.cosmos.CosmosTxResult
 import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.DepositProof
+import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProof
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.WithdrawProof
@@ -177,6 +179,60 @@ class ClairveilEvmWalletClientTest {
         assertTrue(signer.lastCall?.to.equals(ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS, ignoreCase = true))
         assertEquals(null, signer.lastCall!!.gasLimit)
         assertArrayEquals(ClairveilEvmPrecompileAbi.depositSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+    }
+
+    @Test
+    fun depositBuildsProofWhenFutureDepositAbiIsEnabled() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val rpc = RecordingRpc(balanceWei = BigInteger.valueOf(100))
+        val signer = RecordingSigner()
+        val prover = RecordingProver()
+        val client = client(
+            rpc = rpc,
+            signer = signer,
+            prover = prover,
+            requireDepositProof = true,
+            depositProofAbiEnabled = true
+        )
+
+        client.deposit(
+            account = account,
+            amount = BaseUnits.of(9),
+            memo = "sdk deposit"
+        )
+
+        val call = ClairveilEvmPrivacyCallDecoder.decode(signer.lastCall!!.data) as ClairveilEvmPrivacyCall.Deposit
+        assertTrue(prover.lastDepositRequest != null)
+        assertArrayEquals(ClairveilEvmPrecompileAbi.depositWithProofSelector, signer.lastCall!!.data.copyOfRange(0, 4))
+        assertArrayEquals(byteArrayOf(1, 2, 3), call.proofBytes)
+    }
+
+    @Test
+    fun depositRejectsProofRequirementWhileLegacyDepositAbiIsConfigured() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val signer = RecordingSigner()
+        val client = client(
+            rpc = RecordingRpc(balanceWei = BigInteger.valueOf(100)),
+            signer = signer,
+            requireDepositProof = true,
+            depositProofAbiEnabled = false
+        )
+
+        try {
+            client.deposit(
+                account = account,
+                amount = BaseUnits.of(9),
+                memo = "sdk deposit"
+            )
+            fail("deposit should reject proof-required flow until the EVM deposit ABI is upgraded")
+        } catch (error: ClairveilException) {
+            assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
+            assertTrue(error.message.orEmpty().contains("deposit ABI"))
+        }
+
+        assertEquals(null, signer.lastCall)
     }
 
     @Test
@@ -641,6 +697,8 @@ class ClairveilEvmWalletClientTest {
         api: ClairveilCosmosApi = DeployedCosmosApi,
         prover: ClairveilProverClient = RecordingProver(),
         accountPrefix: String = "test",
+        requireDepositProof: Boolean = false,
+        depositProofAbiEnabled: Boolean = false,
         transferProverAccountPrefix: String? = null,
         withdrawProverAccountPrefix: String? = null
     ): ClairveilEvmWalletClient =
@@ -651,6 +709,8 @@ class ClairveilEvmWalletClientTest {
                     restEndpoint = restEndpoint,
                     chainId = "test-chain",
                     accountPrefix = accountPrefix,
+                    requireDepositProof = requireDepositProof,
+                    depositProofAbiEnabled = depositProofAbiEnabled,
                     transferProverAccountPrefix = transferProverAccountPrefix,
                     withdrawProverAccountPrefix = withdrawProverAccountPrefix,
                     shieldedAddressPrefix = "clairs",
@@ -829,8 +889,17 @@ class ClairveilEvmWalletClientTest {
     }
 
     private class RecordingProver : ClairveilProverClient {
+        var lastDepositRequest: DepositProverRequest? = null
         var lastTransferRequest: TransferProverRequest? = null
         var lastWithdrawRequest: WithdrawProverRequest? = null
+
+        override suspend fun proveDeposit(request: DepositProverRequest): DepositProof {
+            lastDepositRequest = request
+            return DepositProof(
+                responseVersion = ClairveilProtocol.PROVER_RESPONSE_VERSION,
+                proofBytes = byteArrayOf(1, 2, 3)
+            )
+        }
 
         override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
             lastTransferRequest = request

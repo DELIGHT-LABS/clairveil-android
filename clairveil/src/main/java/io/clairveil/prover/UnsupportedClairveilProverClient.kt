@@ -4,6 +4,13 @@ import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 
 public class UnsupportedClairveilProverClient : ClairveilProverClient {
+    override suspend fun proveDeposit(request: DepositProverRequest): DepositProof {
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "No ClairveilProverClient configured"
+        )
+    }
+
     override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
         throw ClairveilException(
             ClairveilErrorCode.UNSUPPORTED_OPERATION,

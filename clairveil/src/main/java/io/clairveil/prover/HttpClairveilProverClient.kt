@@ -12,6 +12,17 @@ public class HttpClairveilProverClient(
 ) : ClairveilProverClient {
     private val endpoint = baseUrl.trimEnd('/')
 
+    override suspend fun proveDeposit(request: DepositProverRequest): DepositProof {
+        val body = ProverJson.encodeDepositRequest(request)
+        val response = transport.postJson(
+            url = "$endpoint/v1/prover/deposit",
+            body = body,
+            headers = authHeaders(),
+            timeoutMillis = timeoutMillis
+        )
+        return ProverJson.decodeDepositProof(response)
+    }
+
     override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
         val body = ProverJson.encodeTransferRequest(request)
         val response = transport.postJson(
