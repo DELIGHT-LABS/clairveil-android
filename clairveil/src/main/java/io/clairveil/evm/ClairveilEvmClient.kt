@@ -1,24 +1,32 @@
 package io.clairveil.evm
 
 import io.clairveil.core.AssetId
+import io.clairveil.core.AuditConfig
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bech32
 import io.clairveil.core.Bytes32
+import io.clairveil.core.CircuitConfig
 import io.clairveil.core.ClairveilChainConfig
 import io.clairveil.core.ClairveilChainGateway
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilEventDecryptor
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilRelayedWithdrawGateway
+import io.clairveil.core.CommitmentInfo
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NoteScanResult
+import io.clairveil.core.NullifierStatus
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
+import io.clairveil.core.ReserveState
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
+import io.clairveil.core.ScanEventsPage
 import io.clairveil.core.ScanPage
 import io.clairveil.core.ShieldedAddress
 import io.clairveil.core.SpendableNote
@@ -34,6 +42,7 @@ import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.CosmosAmountParser
 import io.clairveil.cosmos.HttpClairveilCosmosApi
+import io.clairveil.cosmos.toCosmosScanCursor
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
@@ -41,7 +50,6 @@ import io.clairveil.prover.WithdrawProverRequest
 import io.clairveil.storage.ClairveilNoteStore
 import io.clairveil.storage.InMemoryClairveilNoteStore
 import io.clairveil.storage.StoredNote
-import org.json.JSONObject
 
 public class ClairveilEvmClient(
     public val config: ClairveilEvmConfig,
@@ -53,10 +61,14 @@ public class ClairveilEvmClient(
     private val abi: ClairveilPrivacyAbiAdapter = ClairveilEvmPrecompileAbiAdapter(config.privacyPrecompileAddress),
     private val core: ClairveilCore = ClairveilCore(),
     private val eventScanner: EvmPrivacyEventScanner = DefaultEvmPrivacyEventScanner(config, rpc, api)
-) : ClairveilChainGateway {
+) : ClairveilChainGateway, ClairveilRelayedWithdrawGateway {
     private val eventDecryptor = ClairveilEventDecryptor(core)
 
     public companion object {
+        private const val DEFAULT_SCAN_PAGE_LIMIT = 200
+        private const val DEFAULT_SCAN_MAX_PAGES = 1_000
+        private val DEFAULT_SCAN_EVENT_TYPES = listOf("deposit", "shielded_transfer", "withdraw")
+
         public fun create(
             config: ClairveilEvmConfig,
             rpc: EvmRpcClient,
@@ -82,22 +94,45 @@ public class ClairveilEvmClient(
         core.derivePrivacyMaterial(rootSeed, addressPrefix = config.shieldedAddressPrefix, context = config.chainId)
 
     public suspend fun scanNotes(material: PrivacyMaterial): NoteScanResult {
-        val cursor = noteStore.getCursor(config.chainId) ?: ScanCursor(config.chainId)
-        val page = scanEvents(cursor)
-        val scan = eventDecryptor.decrypt(page.events, material)
-        val stored = scan.recoveredNotes.map { recovered ->
-            val note = recovered.note.withResolvedAssetId(AssetId(config.denom))
-            StoredNote(
-                chainId = config.chainId,
-                commitment = recovered.commitment,
-                note = note,
-                source = recovered.source
-            )
+        var cursor = noteStore.getCursor(config.chainId) ?: ScanCursor(
+            chainId = config.chainId,
+            heightOrBlock = config.deploymentBlock,
+            limit = DEFAULT_SCAN_PAGE_LIMIT,
+            eventTypes = DEFAULT_SCAN_EVENT_TYPES
+        )
+        val recovered = mutableListOf<io.clairveil.core.RecoveredNote>()
+        val spent = LinkedHashSet<Bytes32>()
+        var latest = 0L
+
+        repeat(DEFAULT_SCAN_MAX_PAGES) {
+            val page = scanEvents(cursor)
+            val scan = eventDecryptor.decrypt(page.events, material)
+            recovered += scan.recoveredNotes
+            spent += scan.spentNullifiers
+            latest = maxOf(latest, scan.latestHeightOrBlock)
+
+            val stored = scan.recoveredNotes.map { note ->
+                note.toStoredNote(material)
+            }
+            noteStore.upsert(stored)
+            markSpentWithBatchRefresh(stored, spent.toList())
+
+            val next = page.nextCursor ?: return NoteScanResult(recovered, spent.toList(), latest)
+            noteStore.setCursor(config.chainId, next)
+            if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
+            if (!next.advancesFrom(cursor)) {
+                throw ClairveilException(
+                    ClairveilErrorCode.INVALID_CURSOR,
+                    "Privacy scan cursor did not advance at height/block ${cursor.heightOrBlock}, sequence ${cursor.sequence}"
+                )
+            }
+            cursor = next
         }
-        noteStore.upsert(stored)
-        noteStore.markSpent(scan.spentNullifiers)
-        page.nextCursor?.let { noteStore.setCursor(config.chainId, it) }
-        return scan
+
+        throw ClairveilException(
+            ClairveilErrorCode.QUERY_UNAVAILABLE,
+            "Privacy note scan exceeded $DEFAULT_SCAN_MAX_PAGES pages; resume with the stored scan cursor."
+        )
     }
 
     public suspend fun deposit(
@@ -208,11 +243,11 @@ public class ClairveilEvmClient(
         )
     }
 
-    public suspend fun prepareWithdrawForRelay(
+    override suspend fun prepareWithdrawForRelay(
         amount: BaseUnits,
         transparentRecipient: String,
         material: PrivacyMaterial,
-        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+        expiresAtUnix: Long
     ): PreparedWithdrawPayload {
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
         val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
@@ -246,8 +281,29 @@ public class ClairveilEvmClient(
     override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean =
         api.isNullifierUsed(nullifier)
 
+    override suspend fun getCommitmentInfo(commitment: Bytes32): CommitmentInfo =
+        api.getCommitmentInfo(commitment)
+
+    override suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus> =
+        api.checkNullifiers(nullifiers)
+
+    override suspend fun getAuditConfig(): AuditConfig =
+        api.getAuditConfig()
+
+    override suspend fun getDisclosureConfig(): DisclosureConfig =
+        api.getDisclosureConfig()
+
+    override suspend fun getCircuitConfig(): CircuitConfig =
+        api.getCircuitConfig()
+
+    override suspend fun getReserve(denom: String): ReserveState =
+        api.getReserve(denom)
+
     override suspend fun scanEvents(cursor: ScanCursor): ScanPage =
         eventScanner.scanEvents(cursor)
+
+    override suspend fun scanProjectionEvents(cursor: ScanCursor): ScanEventsPage =
+        api.getScanEvents(cursor.toCosmosScanCursor())
 
     override suspend fun submitDeposit(request: DepositSubmitRequest): TxResult {
         ensurePrivacyDeployment("deposit")
@@ -309,7 +365,7 @@ public class ClairveilEvmClient(
         return tx
     }
 
-    public suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
+    override suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
         submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
 
     private suspend fun ensurePrivacyDeployment(operation: String) {
@@ -375,13 +431,40 @@ public class ClairveilEvmClient(
         }
     }
 
+    private fun io.clairveil.core.RecoveredNote.toStoredNote(material: PrivacyMaterial): StoredNote {
+        val resolvedNote = note.withResolvedAssetId(AssetId(config.denom))
+        return StoredNote(
+            chainId = config.chainId,
+            commitment = commitment,
+            note = resolvedNote,
+            nullifier = core.nullifier(resolvedNote, material),
+            source = source
+        )
+    }
+
+    private suspend fun markSpentWithBatchRefresh(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
+        val spent = LinkedHashSet<Bytes32>()
+        spent += spentFromEvents
+        val nullifiers = stored.mapNotNull { it.nullifier }.distinct()
+        if (nullifiers.isNotEmpty()) {
+            runCatching { api.checkNullifiers(nullifiers) }
+                .getOrDefault(emptyList())
+                .filter { it.used }
+                .mapTo(spent) { it.nullifier }
+        }
+        noteStore.markSpent(spent.toList())
+    }
+
     private suspend fun getAuditDisclosureTargetPubKey(): ByteArray {
-        val auditConfig = api.getChainReport().auditConfigJson
-            ?: throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Audit config was not available")
-        val pubKeyHex = JSONObject(auditConfig).optString("audit_master_pubkey_hex", "")
+        val pubKeyHex = api.getAuditConfig().auditMasterPubKeyHex
         if (pubKeyHex.isBlank()) {
             throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Chain audit master pubkey is not configured")
         }
         return Hex.decode(pubKeyHex)
     }
+
+    private fun ScanCursor.advancesFrom(previous: ScanCursor): Boolean =
+        heightOrBlock > previous.heightOrBlock ||
+            sequence > previous.sequence ||
+            pageToken != previous.pageToken
 }

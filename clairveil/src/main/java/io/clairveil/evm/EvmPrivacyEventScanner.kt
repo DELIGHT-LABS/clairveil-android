@@ -8,7 +8,9 @@ import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.ScanPage
 import io.clairveil.cosmos.ClairveilCosmosApi
-import io.clairveil.cosmos.CosmosScanCursor
+import io.clairveil.cosmos.shouldFallbackFromScanEvents
+import io.clairveil.cosmos.toCosmosScanCursor
+import io.clairveil.cosmos.toScanPage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -33,7 +35,20 @@ public class DefaultEvmPrivacyEventScanner(
         val latest = rpc.getBlockNumber()
         val fromBlock = maxOf(cursor.heightOrBlock, config.deploymentBlock)
         if (fromBlock > latest) {
-            return ScanPage(events = emptyList(), nextCursor = null)
+            return ScanPage(events = emptyList(), nextCursor = null, hasMore = false)
+        }
+
+        val scanEventsPage = runCatching { scanRestProjectionEvents(cursor, fromBlock) }
+            .recoverCatching { error ->
+                if (error.shouldFallbackFromScanEvents()) {
+                    null
+                } else {
+                    throw error
+                }
+            }
+            .getOrThrow()
+        if (scanEventsPage != null) {
+            return scanEventsPage
         }
 
         val restPage = runCatching { scanRestPrivacyEvents(cursor, fromBlock) }.getOrNull()
@@ -47,13 +62,14 @@ public class DefaultEvmPrivacyEventScanner(
         return scanRestPrecompileTransactions(cursor, fromBlock, latest)
     }
 
+    private suspend fun scanRestProjectionEvents(cursor: ScanCursor, fromBlock: Long): ScanPage {
+        val projectionCursor = cursor.forDeploymentStart(fromBlock)
+        return api.getScanEvents(projectionCursor.toCosmosScanCursor()).toScanPage()
+    }
+
     private suspend fun scanRestPrivacyEvents(cursor: ScanCursor, fromBlock: Long): ScanPage {
         val page = api.getEvents(
-            CosmosScanCursor(
-                height = (fromBlock - 1L).coerceAtLeast(0L),
-                pageKey = cursor.pageToken,
-                limit = cursor.limit
-            )
+            cursor.copy(heightOrBlock = (fromBlock - 1L).coerceAtLeast(0L)).toCosmosScanCursor()
         )
         return ScanPage(
             events = page.events,
@@ -62,10 +78,22 @@ public class DefaultEvmPrivacyEventScanner(
                     chainId = config.chainId,
                     heightOrBlock = it.height,
                     pageToken = it.pageKey,
-                    limit = it.limit
+                    limit = it.limit,
+                    sequence = it.sequence,
+                    eventTypes = it.eventTypes
                 )
-            }
+            },
+            hasMore = page.nextCursor != null
         )
+    }
+
+    private fun ScanCursor.forDeploymentStart(fromBlock: Long): ScanCursor {
+        val startsBeforeDeployment = heightOrBlock <= config.deploymentBlock && sequence == 0L
+        return if (startsBeforeDeployment) {
+            copy(heightOrBlock = (fromBlock - 1L).coerceAtLeast(0L))
+        } else {
+            this
+        }
     }
 
     private suspend fun scanEvmLogs(cursor: ScanCursor, latest: Long, fromBlock: Long): ScanPage {
@@ -84,7 +112,8 @@ public class DefaultEvmPrivacyEventScanner(
                 chainId = config.chainId,
                 heightOrBlock = toBlock + 1,
                 limit = cursor.limit
-            )
+            ),
+            hasMore = toBlock < latest
         )
     }
 
@@ -137,7 +166,8 @@ public class DefaultEvmPrivacyEventScanner(
                     pageToken = REST_TX_SEARCH_COMPLETE_PAGE_TOKEN,
                     limit = cursor.limit
                 )
-            }
+            },
+            hasMore = false
         )
     }
 
