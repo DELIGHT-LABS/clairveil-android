@@ -74,7 +74,7 @@ Reference `clairveiljs` tuple signature:
 
 ```text
 deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
 withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
 ```
 
@@ -86,15 +86,20 @@ withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
 2  nullifiers
 3  commitments
 4  encryptedNotes
-5  userPrivacyPolicy
-6  userDisclosureDigest
-7  userDisclosureMode
-8  userDisclosureTargetPubKey
-9  userDisclosurePayload
-10 auditDisclosureDigest
-11 auditDisclosureTargetPubKey
-12 auditDisclosurePayload
+5  viewTags
+6  userPrivacyPolicy
+7  userDisclosureDigest
+8  userDisclosureMode
+9  userDisclosureTargetPubKey
+10 userDisclosurePayload
+11 auditDisclosureDigest
+12 auditDisclosureTargetPubKey
+13 auditDisclosurePayload
 ```
+
+EVM tuple은 Cosmos `self_view_disclosure_*` field를 의도적으로 싣지 않습니다. Android는 self-view
+disclosure bytes가 들어있는 EVM transfer payload를 조용히 버리지 않고 실패시킵니다. EVM transfer
+payload는 self-view disclosure를 끄고 만들고, Cosmos transfer payload에서는 사용할 수 있습니다.
 
 Android EVM package는 이 ABI를 named adapter 뒤에서 지원합니다.
 
