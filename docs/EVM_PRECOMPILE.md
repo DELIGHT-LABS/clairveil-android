@@ -74,7 +74,7 @@ Reference `clairveiljs` tuple signatures:
 
 ```text
 deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
 withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
 ```
 
@@ -86,15 +86,20 @@ Current transfer tuple components:
 2  nullifiers
 3  commitments
 4  encryptedNotes
-5  userPrivacyPolicy
-6  userDisclosureDigest
-7  userDisclosureMode
-8  userDisclosureTargetPubKey
-9  userDisclosurePayload
-10 auditDisclosureDigest
-11 auditDisclosureTargetPubKey
-12 auditDisclosurePayload
+5  viewTags
+6  userPrivacyPolicy
+7  userDisclosureDigest
+8  userDisclosureMode
+9  userDisclosureTargetPubKey
+10 userDisclosurePayload
+11 auditDisclosureDigest
+12 auditDisclosureTargetPubKey
+13 auditDisclosurePayload
 ```
+
+The EVM tuple intentionally does not carry Cosmos `self_view_disclosure_*` fields. Android rejects an
+EVM transfer payload that contains self-view disclosure bytes instead of silently dropping them. Build
+EVM transfer payloads with self-view disclosure disabled; Cosmos transfer payloads may include it.
 
 The Android EVM package supports that ABI behind a named adapter:
 
