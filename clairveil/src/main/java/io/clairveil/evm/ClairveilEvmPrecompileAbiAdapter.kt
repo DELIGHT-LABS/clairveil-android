@@ -31,6 +31,7 @@ public class ClairveilEvmPrecompileAbiAdapter(
 
     override fun encodeTransfer(payload: TransferPayload, proofBytes: ByteArray): EvmCall {
         requireJoinSplitShape(payload)
+        rejectSelfViewDisclosure(payload)
         val tuple = EvmAbi.Value.Tuple(
             listOf(
                 EvmAbi.Value.BytesValue(proofBytes),
@@ -38,6 +39,7 @@ public class ClairveilEvmPrecompileAbiAdapter(
                 EvmAbi.Value.BytesArray(payload.inputs.map { it.nullifier.toByteArray() }),
                 EvmAbi.Value.BytesArray(payload.outputs.map { it.commitment.toByteArray() }),
                 EvmAbi.Value.BytesArray(payload.outputs.map { it.encryptedNote.toByteArray() }),
+                EvmAbi.Value.BytesArray(payload.viewTags),
                 EvmAbi.Value.UintValue(payload.userPrivacyPolicy.toLong(), bits = 32),
                 EvmAbi.Value.BytesValue(payload.preparedUserDisclosure.digest.bytesOrEmpty()),
                 EvmAbi.Value.UintValue(payload.userDisclosureMode.toLong(), bits = 8),
@@ -103,6 +105,16 @@ public class ClairveilEvmPrecompileAbiAdapter(
         return amount.toString() + denom
     }
 
+    private fun rejectSelfViewDisclosure(payload: TransferPayload) {
+        val selfView = payload.preparedSelfViewDisclosure
+        if (selfView.digest != null || selfView.payload.isNotEmpty() || selfView.targetPubKey.isNotEmpty()) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "Clairveil EVM privacy transfer ABI does not support self-view disclosure fields; build the payload with self-view disclosure disabled for EVM transport."
+            )
+        }
+    }
+
     private fun requireJoinSplitShape(payload: TransferPayload) {
         if (payload.inputs.size != CLAIRVEIL_EVM_JOIN_SPLIT_ELEMENTS) {
             throw ClairveilException(
@@ -114,6 +126,12 @@ public class ClairveilEvmPrecompileAbiAdapter(
             throw ClairveilException(
                 ClairveilErrorCode.INVALID_PAYLOAD,
                 "Clairveil EVM privacy transfer ABI requires exactly $CLAIRVEIL_EVM_JOIN_SPLIT_ELEMENTS commitments/ciphertexts, got ${payload.outputs.size}"
+            )
+        }
+        if (payload.viewTags.size != CLAIRVEIL_EVM_JOIN_SPLIT_ELEMENTS) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Clairveil EVM privacy transfer ABI requires exactly $CLAIRVEIL_EVM_JOIN_SPLIT_ELEMENTS view tags, got ${payload.viewTags.size}"
             )
         }
     }

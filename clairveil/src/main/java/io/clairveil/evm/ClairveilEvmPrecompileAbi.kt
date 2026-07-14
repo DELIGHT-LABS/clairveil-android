@@ -7,7 +7,7 @@ public object ClairveilEvmPrecompileAbi {
 
     public const val DEPOSIT_SIGNATURE: String = "deposit((string,bytes,bytes))"
     public const val TRANSFER_SIGNATURE: String =
-        "transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))"
+        "transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))"
     public const val WITHDRAW_SIGNATURE: String =
         "withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))"
 
