@@ -8,7 +8,8 @@ public data class ClairveilChainConfig(
 
 public data class ScanPage(
     public val events: List<NormalizedPrivacyEvent>,
-    public val nextCursor: ScanCursor?
+    public val nextCursor: ScanCursor?,
+    public val hasMore: Boolean = nextCursor != null
 )
 
 public data class TxResult(

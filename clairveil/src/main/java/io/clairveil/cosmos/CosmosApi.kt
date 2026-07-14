@@ -15,7 +15,9 @@ import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.NullifierStatus
 import io.clairveil.core.ReserveState
 import io.clairveil.core.ScanCursor
+import io.clairveil.core.ScanEvent
 import io.clairveil.core.ScanEventsPage
+import io.clairveil.core.ScanOutput
 import io.clairveil.core.ScanPage
 import io.clairveil.core.TreeState
 import org.json.JSONArray
@@ -142,19 +144,77 @@ public class HttpClairveilCosmosApi(
         return parseEvents(response, cursor)
     }
 
+    override suspend fun getScanEvents(cursor: CosmosScanCursor): ScanEventsPage {
+        val eventTypes = cursor.eventTypes.ifEmpty {
+            listOf("deposit", "shielded_transfer", "withdraw")
+        }
+        val queryParts = buildList {
+            if (cursor.height > 0) add("after_height=${cursor.height}")
+            if (cursor.sequence > 0) add("after_sequence=${cursor.sequence}")
+            cursor.limit?.takeIf { it > 0 }?.let {
+                add("limit=$it")
+            }
+            eventTypes.forEach { eventType ->
+                add("event_types=${urlEncode(eventType)}")
+            }
+        }
+        val query = queryParts.joinToString(prefix = if (queryParts.isNotEmpty()) "?" else "", separator = "&")
+        val response = transport.get("$base/clairveil/privacy/v1/scan_events$query", timeoutMillis)
+        return parseScanEvents(response, cursor)
+    }
+
+    override suspend fun getCommitmentInfo(commitment: Bytes32): CommitmentInfo {
+        val response = transport.get("$base/clairveil/privacy/v1/commitment/${commitment.toHex()}", timeoutMillis)
+        return parseCommitmentInfo(response)
+    }
+
     override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean {
         val response = transport.get("$base/clairveil/privacy/v1/nullifier/${nullifier.toHex()}", timeoutMillis)
         val json = JSONObject(response)
         return json.optBoolean("used", json.optBoolean("found", json.optBoolean("is_used", false)))
     }
 
+    override suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus> {
+        val unique = nullifiers.distinct()
+        if (unique.isEmpty()) return emptyList()
+        return unique.chunked(NULLIFIER_BATCH_LIMIT).flatMap { chunk ->
+            val body = JSONObject()
+                .put("nullifiers", JSONArray(chunk.map { it.toHex() }))
+                .toString()
+            val response = transport.postJson("$base/clairveil/privacy/v1/nullifiers", body, timeoutMillis)
+            parseNullifierStatuses(response, chunk)
+        }
+    }
+
     override suspend fun getMerklePath(commitment: Bytes32): MerklePath {
         val response = transport.get("$base/clairveil/privacy/v1/merkle_path/${commitment.toHex()}", timeoutMillis)
         val leafIndex = runCatching {
-            val info = transport.get("$base/clairveil/privacy/v1/commitment/${commitment.toHex()}", timeoutMillis)
-            JSONObject(info).optString("leaf_index", "").toLongOrNull()
+            getCommitmentInfo(commitment).leafIndex
         }.getOrNull()
         return parseMerklePath(response, leafIndex)
+    }
+
+    override suspend fun getAuditConfig(): AuditConfig {
+        val response = transport.get("$base/clairveil/privacy/v1/audit_config", timeoutMillis)
+        return parseAuditConfig(response)
+    }
+
+    override suspend fun getDisclosureConfig(): DisclosureConfig {
+        val response = transport.get("$base/clairveil/privacy/v1/disclosure_config", timeoutMillis)
+        return parseDisclosureConfig(response)
+    }
+
+    override suspend fun getCircuitConfig(): CircuitConfig {
+        val response = transport.get("$base/clairveil/privacy/v1/circuit_config", timeoutMillis)
+        return parseCircuitConfig(response)
+    }
+
+    override suspend fun getReserve(denom: String): ReserveState {
+        if (denom.isBlank()) {
+            throw ClairveilException(ClairveilErrorCode.INVALID_AMOUNT, "Reserve denom must not be blank")
+        }
+        val response = transport.get("$base/clairveil/privacy/v1/reserve/${urlEncode(denom)}", timeoutMillis)
+        return parseReserveState(response, denom)
     }
 
     override suspend fun getAccountInfo(address: String): CosmosAccountInfo {
@@ -195,6 +255,119 @@ public class HttpClairveilCosmosApi(
         )
     }
 
+    private fun parseCommitmentInfo(response: String): CommitmentInfo {
+        val json = JSONObject(response)
+        val info = json.optJSONObject("commitment") ?: json.optJSONObject("commitment_info") ?: json.optJSONObject("info") ?: json
+        return CommitmentInfo(
+            found = info.optBooleanCompat("found", "exists") ?: info.has("leaf_index") || info.has("leafIndex"),
+            leafIndex = info.optLongCompat("leaf_index", "leafIndex")
+        )
+    }
+
+    private fun parseNullifierStatuses(response: String, requested: List<Bytes32>): List<NullifierStatus> {
+        val json = JSONObject(response)
+        val array = json.optJSONArray("statuses")
+            ?: json.optJSONArray("nullifiers")
+            ?: json.optJSONArray("items")
+            ?: JSONArray()
+        val byNullifier = LinkedHashMap<Bytes32, Boolean>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index)
+            if (item != null) {
+                val nullifierHex = item.optStringAny("nullifier", "nullifier_hex", "nullifierHex")
+                if (nullifierHex.isBlank()) continue
+                byNullifier[parseFieldElement(nullifierHex)] =
+                    item.optBooleanCompat("used", "found", "is_used", "isUsed") ?: false
+            } else {
+                val nullifier = parseFieldElement(array.getString(index))
+                byNullifier[nullifier] = true
+            }
+        }
+        if (byNullifier.isEmpty()) {
+            requested.forEach { nullifier ->
+                val used = json.optBooleanCompat(nullifier.toHex(), "0x${nullifier.toHex()}")
+                if (used != null) byNullifier[nullifier] = used
+            }
+        }
+        return requested.map { nullifier ->
+            NullifierStatus(nullifier = nullifier, used = byNullifier[nullifier] ?: false)
+        }
+    }
+
+    private fun parseAuditConfig(response: String): AuditConfig {
+        val json = JSONObject(response)
+        val configJson = json.optJSONObject("audit_config") ?: json.optJSONObject("config") ?: json
+        return AuditConfig(
+            auditMasterPubKeyHex = configJson.optStringAny(
+                "audit_master_pubkey",
+                "audit_master_pubkey_hex",
+                "auditMasterPubKey",
+                "auditMasterPubKeyHex"
+            )
+        )
+    }
+
+    private fun parseDisclosureConfig(response: String): DisclosureConfig {
+        val json = JSONObject(response)
+        val configJson = json.optJSONObject("disclosure_config") ?: json.optJSONObject("config") ?: json
+        return DisclosureConfig(
+            payloadVersion = configJson.optStringAny("payload_version", "payloadVersion", "version")
+                .ifBlank { "v4" },
+            auditDisclosureRequired = configJson.optBooleanCompat(
+                "audit_disclosure_required",
+                "auditDisclosureRequired"
+            ) ?: true,
+            supportedUserPolicies = parseStringList(
+                configJson.optJSONArray("supported_user_policies")
+                    ?: configJson.optJSONArray("supportedUserPolicies")
+                    ?: configJson.optJSONArray("user_policies")
+            ),
+            supportedUserModes = parseStringList(
+                configJson.optJSONArray("supported_user_modes")
+                    ?: configJson.optJSONArray("supportedUserModes")
+                    ?: configJson.optJSONArray("user_modes")
+            )
+        )
+    }
+
+    private fun parseCircuitConfig(response: String): CircuitConfig {
+        val json = JSONObject(response)
+        val configJson = json.optJSONObject("circuit_config") ?: json.optJSONObject("config") ?: json
+        val artifactArray = configJson.optJSONArray("artifacts") ?: JSONArray()
+        return CircuitConfig(
+            schemaVersion = configJson.optStringAny("schema_version", "schemaVersion").ifBlank { "v1" },
+            activeSetId = configJson.optStringAny("active_set_id", "activeSetId"),
+            curve = configJson.optStringAny("curve"),
+            manifestFile = configJson.optStringAny("manifest_file", "manifestFile"),
+            manifestAvailable = configJson.optBooleanCompat("manifest_available", "manifestAvailable") ?: false,
+            checksumSource = configJson.optStringAny("checksum_source", "checksumSource"),
+            generatedAt = configJson.optStringAny("generated_at", "generatedAt"),
+            artifacts = List(artifactArray.length()) { index ->
+                val item = artifactArray.getJSONObject(index)
+                io.clairveil.core.CircuitArtifact(
+                    circuitId = item.optStringAny("circuit_id", "circuitId"),
+                    artifactType = item.optStringAny("artifact_type", "artifactType", "type"),
+                    filename = item.optStringAny("filename", "file_name", "fileName"),
+                    checksumEnv = item.optStringAny("checksum_env", "checksumEnv"),
+                    sha256 = item.optStringAny("sha256", "sha256_hex", "sha256Hex")
+                )
+            }
+        )
+    }
+
+    private fun parseReserveState(response: String, requestedDenom: String): ReserveState {
+        val json = JSONObject(response)
+        val state = json.optJSONObject("reserve") ?: json.optJSONObject("reserve_state") ?: json.optJSONObject("state") ?: json
+        return ReserveState(
+            denom = state.optStringAny("denom").ifBlank { requestedDenom },
+            moduleBalance = state.optStringAny("module_balance", "moduleBalance"),
+            totalDeposited = state.optStringAny("total_deposited", "totalDeposited"),
+            totalWithdrawn = state.optStringAny("total_withdrawn", "totalWithdrawn"),
+            expectedModuleBalance = state.optStringAny("expected_module_balance", "expectedModuleBalance"),
+            invariantHolds = state.optBooleanCompat("invariant_holds", "invariantHolds") ?: false
+        )
+    }
+
     private fun parseEvents(response: String, cursor: CosmosScanCursor): CosmosEventPage {
         val json = JSONObject(response)
         val array = json.optJSONArray("events")
@@ -216,9 +389,75 @@ public class HttpClairveilCosmosApi(
             }
         return CosmosEventPage(
             events = events,
-            nextCursor = nextKey?.let { CosmosScanCursor(height = cursor.height, pageKey = it, limit = cursor.limit) }
+            nextCursor = nextKey?.let {
+                cursor.copy(pageKey = it)
+            }
         )
     }
+
+    private fun parseScanEvents(response: String, cursor: CosmosScanCursor): ScanEventsPage {
+        val json = JSONObject(response)
+        val array = json.optJSONArray("events")
+            ?: json.optJSONArray("scan_events")
+            ?: json.optJSONArray("items")
+            ?: JSONArray()
+        val events = List(array.length()) { index -> parseScanEvent(array.getJSONObject(index)) }
+        val nextHeight = json.optLongCompat("next_height", "nextHeight")
+            ?: events.lastOrNull()?.height
+            ?: cursor.height
+        val nextSequence = json.optLongCompat("next_sequence", "nextSequence")
+            ?: events.lastOrNull()?.sequence
+            ?: cursor.sequence
+        val limit = json.optLongCompat("limit")?.toInt()
+            ?: cursor.limit
+            ?: 0
+        return ScanEventsPage(
+            events = events,
+            nextCursor = ScanCursor(
+                chainId = config.chainId,
+                heightOrBlock = nextHeight,
+                sequence = nextSequence,
+                limit = cursor.limit,
+                eventTypes = cursor.eventTypes
+            ),
+            limit = limit,
+            hasMore = json.optBooleanCompat("has_more", "hasMore") ?: false,
+            scanFormatVersion = json.optLongCompat("scan_format_version", "scanFormatVersion")?.toInt() ?: 0,
+            viewTagVersion = json.optLongCompat("view_tag_version", "viewTagVersion")?.toInt() ?: 0
+        )
+    }
+
+    private fun parseScanEvent(json: JSONObject): ScanEvent {
+        val outputs = json.optJSONArray("outputs") ?: JSONArray()
+        val nullifiers = json.optJSONArray("nullifier_hexes")
+            ?: json.optJSONArray("nullifierHexes")
+            ?: json.optJSONArray("nullifiers")
+        return ScanEvent(
+            sequence = json.optLongCompat("sequence") ?: 0L,
+            height = json.optLongCompat("height") ?: 0L,
+            txHashHex = json.optStringAny("tx_hash_hex", "txHashHex", "tx_hash", "txhash"),
+            eventType = json.optStringAny("event_type", "eventType", "type"),
+            outputs = List(outputs.length()) { index -> parseScanOutput(outputs.getJSONObject(index)) },
+            nullifiers = parseBytes32Array(nullifiers)
+        )
+    }
+
+    private fun parseScanOutput(json: JSONObject): ScanOutput =
+        ScanOutput(
+            outputIndex = json.optLongCompat("output_index", "outputIndex")?.toInt() ?: 0,
+            commitment = json.optStringAny("commitment_hex", "commitmentHex", "commitment")
+                .takeIf { it.isNotBlank() }
+                ?.let(::parseFieldElement),
+            encryptedNoteHex = json.optStringAny("encrypted_note_hex", "encryptedNoteHex", "encrypted_note")
+                .takeIf { it.isNotBlank() },
+            cipherTextHex = json.optStringAny("cipher_text_hex", "cipherTextHex", "cipher_text")
+                .takeIf { it.isNotBlank() },
+            viewTag = json.optStringAny("view_tag_hex", "viewTagHex", "view_tag")
+                .takeIf { it.isNotBlank() }
+                ?.let { Hex.decode(it) },
+            leafIndexFound = json.optBooleanCompat("leaf_index_found", "leafIndexFound") ?: false,
+            leafIndex = json.optLongCompat("leaf_index", "leafIndex")
+        )
 
     private fun parseEvent(json: JSONObject): NormalizedPrivacyEvent? {
         val attributes = json.attributesMap()
@@ -352,6 +591,11 @@ public class HttpClairveilCosmosApi(
         return List(array.length()) { index -> array.getInt(index) }
     }
 
+    private fun parseStringList(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return List(array.length()) { index -> array.getString(index) }
+    }
+
     private fun parseEncryptedNoteOrNull(value: String): EncryptedNote? =
         runCatching { EncryptedNote.fromBytes(Hex.decode(value)) }.getOrNull()
 
@@ -360,8 +604,38 @@ public class HttpClairveilCosmosApi(
 
     private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
+    private fun JSONObject.optStringAny(vararg keys: String): String {
+        for (key in keys) {
+            val value = optString(key, "")
+            if (value.isNotBlank()) return value
+        }
+        return ""
+    }
+
+    private fun JSONObject.optLongCompat(vararg keys: String): Long? {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val raw = optString(key, "").takeIf { it.isNotBlank() }
+            if (raw != null) return raw.toLongOrNull()
+            return optLong(key)
+        }
+        return null
+    }
+
+    private fun JSONObject.optBooleanCompat(vararg keys: String): Boolean? {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            return optBoolean(key)
+        }
+        return null
+    }
+
     private fun String.parseUnsignedLongOrZero(): Long =
         takeIf { it.isNotBlank() }?.let(java.lang.Long::parseUnsignedLong) ?: 0L
+
+    private companion object {
+        const val NULLIFIER_BATCH_LIMIT = 1_000
+    }
 }
 
 internal fun CosmosEventPage.toScanPage(chainId: String): ScanPage {
@@ -375,7 +649,79 @@ internal fun CosmosEventPage.toScanPage(chainId: String): ScanPage {
             eventTypes = it.eventTypes
         )
     }
-    return ScanPage(events = events, nextCursor = next)
+    return ScanPage(events = events, nextCursor = next, hasMore = next != null)
+}
+
+internal fun ScanEventsPage.toScanPage(): ScanPage =
+    ScanPage(
+        events = events.mapNotNull { it.toNormalizedPrivacyEvent() },
+        nextCursor = nextCursor,
+        hasMore = hasMore
+    )
+
+internal fun ScanCursor.toCosmosScanCursor(): CosmosScanCursor =
+    CosmosScanCursor(
+        height = heightOrBlock,
+        pageKey = pageToken,
+        limit = limit,
+        sequence = sequence,
+        eventTypes = eventTypes
+    )
+
+internal fun Throwable.shouldFallbackFromScanEvents(): Boolean {
+    if (this !is ClairveilException) return false
+    if (code == ClairveilErrorCode.UNSUPPORTED_OPERATION || code == ClairveilErrorCode.QUERY_UNAVAILABLE) {
+        return true
+    }
+    if (code != ClairveilErrorCode.NETWORK_ERROR) return false
+    val text = message.orEmpty().lowercase()
+    return "http 404" in text ||
+        "http 405" in text ||
+        "http 501" in text ||
+        "not found" in text ||
+        "method not allowed" in text
+}
+
+private fun ScanEvent.toNormalizedPrivacyEvent(): NormalizedPrivacyEvent? {
+    val sortedOutputs = outputs.sortedBy { it.outputIndex }
+    return when (eventType.lowercase()) {
+        "deposit", "msg_deposit" -> {
+            val output = sortedOutputs.firstOrNull() ?: return null
+            val commitment = output.commitment ?: return null
+            val encrypted = output.encryptedNoteHex
+                ?.let { runCatching { EncryptedNote.fromBytes(Hex.decode(it)) }.getOrNull() }
+                ?: return null
+            NormalizedPrivacyEvent.Deposit(
+                heightOrBlock = height,
+                txHash = txHashHex,
+                commitment = commitment,
+                encryptedNote = encrypted
+            )
+        }
+        "shielded_transfer", "transfer", "msg_transfer" -> {
+            val commitments = sortedOutputs.mapNotNull { it.commitment }
+            val encryptedNotes = sortedOutputs.mapNotNull { output ->
+                val cipherText = output.cipherTextHex ?: output.encryptedNoteHex
+                cipherText?.let { runCatching { EncryptedNote.fromEciesBytes(Hex.decode(it)) }.getOrNull() }
+            }
+            NormalizedPrivacyEvent.ShieldedTransfer(
+                heightOrBlock = height,
+                txHash = txHashHex,
+                commitments = commitments,
+                encryptedNotes = encryptedNotes,
+                nullifiers = nullifiers
+            )
+        }
+        "withdraw", "msg_withdraw" ->
+            NormalizedPrivacyEvent.ShieldedTransfer(
+                heightOrBlock = height,
+                txHash = txHashHex,
+                commitments = emptyList(),
+                encryptedNotes = emptyList(),
+                nullifiers = nullifiers
+            )
+        else -> null
+    }
 }
 
 private fun Long?.orZero(): Long = this ?: 0L
