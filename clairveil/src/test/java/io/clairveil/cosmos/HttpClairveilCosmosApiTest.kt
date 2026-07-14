@@ -1,12 +1,21 @@
 package io.clairveil.cosmos
 
+import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilCore
+import io.clairveil.core.ClairveilErrorCode
+import io.clairveil.core.ClairveilException
+import io.clairveil.core.Hex
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.RootSeed
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigInteger
+import java.util.Base64
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
@@ -112,6 +121,319 @@ class HttpClairveilCosmosApiTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun scanEventsRequestUsesHeightSequenceAndParsesProjection() = runSuspend {
+        val commitment = "11".repeat(32)
+        val encryptedNote = Hex.encode(ByteArray(40) { 7 })
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "events": [
+                        {
+                          "sequence": "4",
+                          "height": "11",
+                          "tx_hash_hex": "0xscan",
+                          "event_type": "deposit",
+                          "outputs": [
+                            {
+                              "output_index": 0,
+                              "commitment_hex": "$commitment",
+                              "encrypted_note_hex": "$encryptedNote",
+                              "view_tag_hex": "13eb",
+                              "leaf_index_found": true,
+                              "leaf_index": "9"
+                            }
+                          ],
+                          "nullifier_hexes": []
+                        }
+                      ],
+                      "next_height": "11",
+                      "next_sequence": "4",
+                      "limit": "50",
+                      "has_more": false,
+                      "scan_format_version": 1,
+                      "view_tag_version": 1
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val api = testApi(server)
+
+            val page = api.getScanEvents(
+                CosmosScanCursor(
+                    height = 10,
+                    sequence = 3,
+                    limit = 50,
+                    eventTypes = listOf("deposit")
+                )
+            )
+            val request = server.takeRequest()
+
+            assertEquals("/clairveil/privacy/v1/scan_events", request.requestUrl?.encodedPath)
+            assertEquals("10", request.requestUrl?.queryParameter("after_height"))
+            assertEquals("3", request.requestUrl?.queryParameter("after_sequence"))
+            assertEquals(listOf("deposit"), request.requestUrl?.queryParameterValues("event_types"))
+            assertEquals(11L, page.nextCursor.heightOrBlock)
+            assertEquals(4L, page.nextCursor.sequence)
+            assertEquals(50, page.limit)
+            assertEquals(2, page.events.single().outputs.single().viewTag?.size)
+            assertEquals(9L, page.events.single().outputs.single().leafIndex)
+
+            val normalized = page.toScanPage().events.single() as NormalizedPrivacyEvent.Deposit
+            assertEquals(11L, normalized.heightOrBlock)
+            assertEquals("0xscan", normalized.txHash)
+            assertEquals(Bytes32.fromHex(commitment), normalized.commitment)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun scanEventsRejectsUnsupportedProjectionVersion() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "events": [],
+                      "next_height": "0",
+                      "next_sequence": "0",
+                      "limit": "50",
+                      "has_more": false,
+                      "scan_format_version": 2,
+                      "view_tag_version": 1
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val error = assertThrows(ClairveilException::class.java) {
+                runSuspend { testApi(server).getScanEvents(CosmosScanCursor(limit = 50)) }
+            }
+
+            assertEquals(ClairveilErrorCode.UNSUPPORTED_SCAN_FORMAT, error.code)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun privacyQueriesUseTypedRestEndpoints() = runSuspend {
+        val firstNullifier = "11".repeat(32)
+        val secondNullifier = "22".repeat(32)
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"found":true,"leaf_index":"9"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "statuses": [
+                        { "nullifier": "$firstNullifier", "used": true },
+                        { "nullifier": "$secondNullifier", "used": false }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"audit_master_pubkey_hex":"${"33".repeat(32)}"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "payload_version": "v4",
+                      "audit_disclosure_required": true,
+                      "supported_user_policies": ["all-private", "amount"],
+                      "supported_user_modes": ["public", "recipient-encrypted"]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "schema_version": "v1",
+                      "active_set_id": "local",
+                      "curve": "bn254",
+                      "manifest_file": "manifest.json",
+                      "manifest_available": true,
+                      "checksum_source": "manifest",
+                      "generated_at": "2026-01-01T00:00:00Z",
+                      "artifacts": [
+                        {
+                          "circuit_id": "transfer",
+                          "artifact_type": "vk",
+                          "filename": "transfer_vk.bin",
+                          "checksum_env": "TRANSFER_VK_SHA256",
+                          "sha256": "abcd"
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "denom": "utest",
+                      "module_balance": "7utest",
+                      "total_deposited": "10utest",
+                      "total_withdrawn": "3utest",
+                      "expected_module_balance": "7utest",
+                      "invariant_holds": true
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val api = testApi(server)
+
+            assertEquals(9L, api.getCommitmentInfo(Bytes32.fromHex("aa".repeat(32))).leafIndex)
+            val statuses = api.checkNullifiers(listOf(Bytes32.fromHex(firstNullifier), Bytes32.fromHex(secondNullifier)))
+            val audit = api.getAuditConfig()
+            val disclosure = api.getDisclosureConfig()
+            val circuit = api.getCircuitConfig()
+            val reserve = api.getReserve("utest")
+
+            assertEquals("/clairveil/privacy/v1/commitment/${"aa".repeat(32)}", server.takeRequest().path)
+            val nullifierRequest = server.takeRequest()
+            assertEquals("/clairveil/privacy/v1/nullifiers", nullifierRequest.path)
+            assertTrue(nullifierRequest.body.readUtf8().contains(firstNullifier))
+            assertTrue(statuses.first().used)
+            assertEquals("33".repeat(32), audit.auditMasterPubKeyHex)
+            assertEquals("v4", disclosure.payloadVersion)
+            assertEquals("local", circuit.activeSetId)
+            assertEquals("transfer", circuit.artifacts.single().circuitId)
+            assertEquals("7utest", reserve.moduleBalance)
+            assertTrue(reserve.invariantHolds)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cosmosClientFallsBackToLegacyEventsWhenScanEventsIsUnavailable() = runSuspend {
+        val nullifier = "18bb070740c78deb7f2ad3b966618a19765d2b514db851ec16dd6c8dd1bcf0f0"
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"message":"not found"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "events": [
+                        {
+                          "type": "withdraw",
+                          "height": "12",
+                          "tx_hash": "0xwithdraw",
+                          "attributes": [
+                            { "key": "nullifier", "value": "$nullifier" }
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val client = ClairveilCosmosClient(
+                config = testConfig(server),
+                api = testApi(server),
+                signer = FakeCosmosSigner
+            )
+
+            val page = client.scanEvents(io.clairveil.core.ScanCursor(chainId = "test-chain", limit = 50))
+            val scanRequest = server.takeRequest()
+            val legacyRequest = server.takeRequest()
+
+            assertEquals("/clairveil/privacy/v1/scan_events", scanRequest.requestUrl?.encodedPath)
+            assertEquals("/clairveil/privacy/v1/events", legacyRequest.requestUrl?.encodedPath)
+            val event = page.events.single() as NormalizedPrivacyEvent.ShieldedTransfer
+            assertEquals(Bytes32.fromHex(nullifier), event.nullifiers.single())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cosmosAccountAddressMatchesClairveilCliKeyringAddress() {
+        val alicePubKey = Base64.getDecoder().decode("Aq5bWo/BotpqXOxBD62lzmsgiPSxlkIUpR+AcoPPWeLB")
+
+        val address = ClairveilCosmosAccounts.accountAddressFromPublicKey(alicePubKey, "clair")
+
+        assertEquals("clair18pxslkzsf8gdns3t42w6mpjyj97vz79rq94mkq", address)
+    }
+
+    @Test
+    fun cosmosDepositRequiresProofBytes() = runSuspend {
+        val client = ClairveilCosmosClient(
+            config = ClairveilCosmosConfig(restEndpoint = "http://127.0.0.1:1317"),
+            api = testApiWithoutNetwork,
+            signer = FakeCosmosSigner
+        )
+        val material = ClairveilCore().derivePrivacyMaterial(
+            rootSeed = RootSeed.fromBytes(ByteArray(32) { 1 }),
+            addressPrefix = "clairs",
+            context = "clairveil-local-1"
+        )
+
+        val error = assertThrows(ClairveilException::class.java) {
+            runSuspend { client.deposit(BaseUnits(BigInteger.ONE), material) }
+        }
+
+        assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
+        assertTrue(error.message.orEmpty().contains("DepositCircuit proof"))
+    }
+
+    private fun testApi(server: MockWebServer): HttpClairveilCosmosApi =
+        HttpClairveilCosmosApi(testConfig(server))
+
+    private fun testConfig(server: MockWebServer): ClairveilCosmosConfig =
+        ClairveilCosmosConfig(
+            restEndpoint = server.url("/").toString(),
+            chainId = "test-chain",
+            accountPrefix = "maroo",
+            shieldedAddressPrefix = "clairs",
+            denom = "aokrw",
+            displayExponent = 18
+        )
+
+    private object FakeCosmosSigner : CosmosClairveilSigner {
+        override suspend fun signDirect(signDocBytes: ByteArray): ByteArray = ByteArray(64)
+        override suspend fun publicKey(): ByteArray = ByteArray(33)
+        override suspend fun address(prefix: String): String = "$prefix${"1".repeat(39)}"
+    }
+
+    private val testApiWithoutNetwork = object : ClairveilCosmosApi {
+        override suspend fun getChainReport(): CosmosChainReport = error("not used")
+        override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage = error("not used")
+        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = error("not used")
+        override suspend fun getMerklePath(commitment: Bytes32) = error("not used")
+        override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("not used")
+        override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("not used")
     }
 
     private fun <T> runSuspend(block: suspend () -> T): T {
