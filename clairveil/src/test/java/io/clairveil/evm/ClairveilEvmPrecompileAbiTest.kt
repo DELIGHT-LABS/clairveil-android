@@ -131,12 +131,14 @@ class ClairveilEvmPrecompileAbiTest {
                 TransferOutput(
                     note = note(7),
                     commitment = commitment,
-                    encryptedNote = encryptedNote(0x51)
+                    encryptedNote = encryptedNote(0x51),
+                    viewTag = byteArrayOf(0x13, 0x14)
                 ),
                 TransferOutput(
                     note = note(3),
                     commitment = secondCommitment,
-                    encryptedNote = encryptedNote(0x52)
+                    encryptedNote = encryptedNote(0x52),
+                    viewTag = byteArrayOf(0x15, 0x16)
                 )
             )
         )
@@ -148,7 +150,7 @@ class ClairveilEvmPrecompileAbiTest {
 
         val tupleBase = 4 + EvmAbi.WORD_SIZE
         assertEquals(32, readWordInt(call.data, 4))
-        assertEquals(416, readWordInt(call.data, tupleBase))
+        assertEquals(448, readWordInt(call.data, tupleBase))
 
         val nullifiersArrayBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 2)
         assertEquals(2, readWordInt(call.data, nullifiersArrayBase))
@@ -159,6 +161,18 @@ class ClairveilEvmPrecompileAbiTest {
         assertArrayEquals(
             nullifier.toByteArray(),
             call.data.copyOfRange(firstNullifierBase + EvmAbi.WORD_SIZE, firstNullifierBase + EvmAbi.WORD_SIZE + Bytes32.SIZE)
+        )
+
+        val viewTagsArrayBase = tupleBase + readWordInt(call.data, tupleBase + EvmAbi.WORD_SIZE * 5)
+        assertEquals(2, readWordInt(call.data, viewTagsArrayBase))
+        val firstViewTagBase = viewTagsArrayBase + EvmAbi.WORD_SIZE + readWordInt(
+            call.data,
+            viewTagsArrayBase + EvmAbi.WORD_SIZE
+        )
+        assertEquals(2, readWordInt(call.data, firstViewTagBase))
+        assertArrayEquals(
+            byteArrayOf(0x13, 0x14),
+            call.data.copyOfRange(firstViewTagBase + EvmAbi.WORD_SIZE, firstViewTagBase + EvmAbi.WORD_SIZE + 2)
         )
     }
 
@@ -185,6 +199,19 @@ class ClairveilEvmPrecompileAbiTest {
         assertEquals(userDigest, decoded.preparedUserDisclosure.digest)
         assertArrayEquals(targetPubKey, decoded.preparedUserDisclosure.targetPubKey)
         assertArrayEquals(payloadBytes, decoded.preparedUserDisclosure.payload)
+        assertArrayEquals(byteArrayOf(0x13, 0x14), decoded.viewTags.first())
+    }
+
+    @Test(expected = io.clairveil.core.ClairveilException::class)
+    fun transferAdapterRejectsSelfViewDisclosureForEvmTransport() {
+        val payload = transferPayload(
+            preparedSelfViewDisclosure = PreparedDisclosure(
+                digest = bytes32(0x77),
+                payload = byteArrayOf(0x01, 0x02)
+            )
+        )
+
+        ClairveilEvmPrecompileAbiAdapter().encodeTransfer(payload, byteArrayOf(0x01))
     }
 
     @Test(expected = io.clairveil.core.ClairveilException::class)
@@ -426,7 +453,8 @@ class ClairveilEvmPrecompileAbiTest {
     private fun transferPayload(
         userPrivacyPolicy: Int = 0,
         userDisclosureMode: Int = 0,
-        preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null)
+        preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+        preparedSelfViewDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null)
     ): TransferPayload {
         val nullifier = bytes32(0x31)
         val commitment = bytes32(0x41)
@@ -455,17 +483,20 @@ class ClairveilEvmPrecompileAbiTest {
                 TransferOutput(
                     note = note(7),
                     commitment = commitment,
-                    encryptedNote = encryptedNote(0x51)
+                    encryptedNote = encryptedNote(0x51),
+                    viewTag = byteArrayOf(0x13, 0x14)
                 ),
                 TransferOutput(
                     note = note(3),
                     commitment = secondCommitment,
-                    encryptedNote = encryptedNote(0x52)
+                    encryptedNote = encryptedNote(0x52),
+                    viewTag = byteArrayOf(0x15, 0x16)
                 )
             ),
             userPrivacyPolicy = userPrivacyPolicy,
             userDisclosureMode = userDisclosureMode,
-            preparedUserDisclosure = preparedUserDisclosure
+            preparedUserDisclosure = preparedUserDisclosure,
+            preparedSelfViewDisclosure = preparedSelfViewDisclosure
         )
     }
 
