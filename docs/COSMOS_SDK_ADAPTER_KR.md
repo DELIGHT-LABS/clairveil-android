@@ -16,8 +16,12 @@ Query:
   disclosure_config
   circuit_config
   events
+  scan_events
+  commitment
   nullifier
+  nullifiers
   merkle_path
+  reserve
   transparent bank balance
   account_number / sequence
 
@@ -50,8 +54,12 @@ Adapter는 아래 endpoint를 기대합니다.
 /clairveil/privacy/v1/disclosure_config
 /clairveil/privacy/v1/circuit_config
 /clairveil/privacy/v1/events
+/clairveil/privacy/v1/scan_events
+/clairveil/privacy/v1/commitment/{commitment}
 /clairveil/privacy/v1/nullifier/{nullifier}
+/clairveil/privacy/v1/nullifiers
 /clairveil/privacy/v1/merkle_path/{commitment}
+/clairveil/privacy/v1/reserve/{denom}
 /cosmos/bank/v1beta1/balances/{address}
 /cosmos/base/tendermint/v1beta1/node_info
 /cosmos/auth/v1beta1/account_info/{address}
@@ -67,8 +75,15 @@ preferred contract로 보지는 않습니다.
 interface ClairveilCosmosApi {
     suspend fun getChainReport(): CosmosChainReport
     suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage
+    suspend fun getScanEvents(cursor: CosmosScanCursor): ScanEventsPage
+    suspend fun getCommitmentInfo(commitment: Bytes32): CommitmentInfo
     suspend fun isNullifierUsed(nullifier: Bytes32): Boolean
+    suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus>
     suspend fun getMerklePath(commitment: Bytes32): MerklePath
+    suspend fun getAuditConfig(): AuditConfig
+    suspend fun getDisclosureConfig(): DisclosureConfig
+    suspend fun getCircuitConfig(): CircuitConfig
+    suspend fun getReserve(denom: String): ReserveState
     suspend fun getAccountInfo(address: String): CosmosAccountInfo
     suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult
 }
@@ -107,12 +122,19 @@ MsgDeposit:
   amount string, e.g. 100uclair
   note_commitment
   encrypted_note
+  proof
+
+Cosmos deposit은 `DepositCircuit` proof bytes가 필요합니다. Android SDK는 proof가 준비된
+`DepositSubmitRequest`를 `submitDeposit`으로 받으며, local/WASM/CLI deposit proving은 deposit prover
+contract가 확정되기 전까지 앱 또는 adapter 책임으로 남겨둡니다.
 
 MsgTransfer:
   2 input notes
   2 output notes
   user disclosure fields
   mandatory audit disclosure fields
+  optional sender self-view disclosure fields
+  2 view tags aligned with outputs
 
 MsgWithdraw:
   exact-match note only
