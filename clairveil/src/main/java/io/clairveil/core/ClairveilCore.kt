@@ -892,66 +892,82 @@ public class ClairveilCore {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesFrom) {
-                        spendPubKeyX(fromAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "From disclosure requires the full sender shielded address"
-                        ))
+                        spendPubKeyX(
+                            fromAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "From disclosure requires the full sender shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesFrom) {
-                        spendPubKeyY(fromAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "From disclosure requires the full sender shielded address"
-                        ))
+                        spendPubKeyY(
+                            fromAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "From disclosure requires the full sender shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesFrom) {
-                        viewPubKeyX(fromAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "From disclosure requires the full sender shielded address"
-                        ))
+                        viewPubKeyX(
+                            fromAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "From disclosure requires the full sender shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesFrom) {
-                        viewPubKeyY(fromAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "From disclosure requires the full sender shielded address"
-                        ))
+                        viewPubKeyY(
+                            fromAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "From disclosure requires the full sender shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesTo) {
-                        spendPubKeyX(toAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "To disclosure requires the full recipient shielded address"
-                        ))
+                        spendPubKeyX(
+                            toAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "To disclosure requires the full recipient shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesTo) {
-                        spendPubKeyY(toAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "To disclosure requires the full recipient shielded address"
-                        ))
+                        spendPubKeyY(
+                            toAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "To disclosure requires the full recipient shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesTo) {
-                        viewPubKeyX(toAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "To disclosure requires the full recipient shielded address"
-                        ))
+                        viewPubKeyX(
+                            toAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "To disclosure requires the full recipient shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     },
                     if (policy.disclosesTo) {
-                        viewPubKeyY(toAddress ?: clairveilError(
-                            ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "To disclosure requires the full recipient shielded address"
-                        ))
+                        viewPubKeyY(
+                            toAddress ?: clairveilError(
+                                ClairveilErrorCode.INVALID_DISCLOSURE,
+                                "To disclosure requires the full recipient shielded address"
+                            )
+                        )
                     } else {
                         BigInteger.ZERO
                     }

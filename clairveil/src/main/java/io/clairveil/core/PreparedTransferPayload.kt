@@ -169,25 +169,35 @@ public data class PreparedTransferPayload(
             .put("creator", creator)
             .put("root_hex", rootHex)
             .put("asset_id_hex", assetIdHex)
-            .put("inputs", JSONArray(inputs.map { input ->
-                JSONObject()
-                    .put("amount", input.amount)
-                    .put("randomness_hex", input.randomnessHex)
-                    .put("spend_pubkey_hex", input.spendPubKeyHex)
-                    .put("view_pubkey_hex", input.viewPubKeyHex)
-                    .put("merkle_path", JSONArray(input.merklePath))
-                    .put("merkle_path_helper", JSONArray(input.merklePathHelper))
-                    .put("note_hash_signature_hex", input.noteHashSignatureHex)
-                    .put("nullifier_hex", input.nullifierHex)
-            }))
-            .put("outputs", JSONArray(outputs.map { output ->
-                JSONObject()
-                    .put("amount", output.amount)
-                    .put("randomness_hex", output.randomnessHex)
-                    .put("spend_pubkey_hex", output.spendPubKeyHex)
-                    .put("view_pubkey_hex", output.viewPubKeyHex)
-                    .put("commitment_hex", output.commitmentHex)
-            }))
+            .put(
+                "inputs",
+                JSONArray(
+                    inputs.map { input ->
+                        JSONObject()
+                            .put("amount", input.amount)
+                            .put("randomness_hex", input.randomnessHex)
+                            .put("spend_pubkey_hex", input.spendPubKeyHex)
+                            .put("view_pubkey_hex", input.viewPubKeyHex)
+                            .put("merkle_path", JSONArray(input.merklePath))
+                            .put("merkle_path_helper", JSONArray(input.merklePathHelper))
+                            .put("note_hash_signature_hex", input.noteHashSignatureHex)
+                            .put("nullifier_hex", input.nullifierHex)
+                    }
+                )
+            )
+            .put(
+                "outputs",
+                JSONArray(
+                    outputs.map { output ->
+                        JSONObject()
+                            .put("amount", output.amount)
+                            .put("randomness_hex", output.randomnessHex)
+                            .put("spend_pubkey_hex", output.spendPubKeyHex)
+                            .put("view_pubkey_hex", output.viewPubKeyHex)
+                            .put("commitment_hex", output.commitmentHex)
+                    }
+                )
+            )
             .put("cipher_text_hexes", JSONArray(cipherTextHexes))
             .put("user_privacy_policy", userPrivacyPolicy)
             .put("user_disclosure_mode", userDisclosureMode)

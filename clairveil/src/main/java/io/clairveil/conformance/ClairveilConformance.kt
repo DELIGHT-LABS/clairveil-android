@@ -11,6 +11,7 @@ public enum class ClairveilConformanceFixture(public val fileName: String) {
     PRIVACY_WALLET_READONLY_REFERENCE_BUNDLE("privacy_wallet_readonly_reference_bundle.json"),
     PRIVACY_PROVER_EXAMPLE_BUNDLE("privacy_prover_example_bundle.json"),
     PRIVACY_PROVER_HTTP_API_CONTRACT("privacy_prover_http_api_contract.json"),
+    PRIVACY_RELAY_WITHDRAW_CONTRACT("privacy_relay_withdraw_contract.json"),
     PRIVACY_SEND_CAPABLE_REFERENCE_FLOW("privacy_send_capable_reference_flow.json")
 }
 

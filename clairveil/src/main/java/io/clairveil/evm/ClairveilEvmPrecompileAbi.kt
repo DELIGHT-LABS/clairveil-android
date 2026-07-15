@@ -6,6 +6,7 @@ public object ClairveilEvmPrecompileAbi {
     public const val PRIVACY_PRECOMPILE_ADDRESS: String = "0x100000000000000000000000000000000000000b"
 
     public const val DEPOSIT_SIGNATURE: String = "deposit((string,bytes,bytes))"
+
     // Future Maroo precompile shape once deposit proof support lands on the deposit tuple.
     public const val DEPOSIT_SIGNATURE_WITH_PROOF: String = "deposit((string,bytes,bytes,bytes))"
     public const val TRANSFER_SIGNATURE: String =
