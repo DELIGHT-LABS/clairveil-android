@@ -49,6 +49,24 @@ public class HttpClairveilProverClient(
         }
     }
 
+    override suspend fun proveBatchTransfer(request: BatchTransferProverRequest): io.clairveil.core.PreparedBatchTransferProof {
+        val body = ProverJson.encodeBatchTransferRequest(request)
+        val response = transport.postJson(
+            url = "$endpoint/v1/proofs/batch-transfer",
+            body = body,
+            headers = authHeaders(),
+            timeoutMillis = timeoutMillis
+        )
+        return ProverJson.decodeBatchTransferProof(response).also { proof ->
+            if (proof.requestPayloadHash != request.payload.payloadHash) {
+                throw ClairveilException(
+                    ClairveilErrorCode.PROVER_PAYLOAD_HASH_MISMATCH,
+                    "Batch transfer prover response payload hash does not match request"
+                )
+            }
+        }
+    }
+
     private fun authHeaders(): Map<String, String> {
         val token = authTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: return emptyMap()
         return mapOf("Authorization" to "Bearer $token")
