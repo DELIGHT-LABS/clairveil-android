@@ -72,7 +72,7 @@ class ClairveilConformanceTest {
         val encryptedNote = EncryptedNote.fromBytes(Hex.decode(encryptedNoteHex))
         val note = requireNotNull(core.decryptNote(encryptedNote, senderMaterial))
 
-        assertEquals(vectors.getJSONObject("note").getString("note_json_hex"), Hex.encode(ClairveilNoteCodec.encode(note)))
+        assertEquals(vectors.getJSONObject("note").getString("note_plaintext_hex"), Hex.encode(ClairveilNoteCodec.encode(note)))
         assertEquals(vectors.getJSONObject("note").getString("amount"), note.amount.value.toString())
         assertEquals(vectors.getJSONObject("note").getString("denom"), note.assetId.value)
         assertEquals(vectors.getJSONObject("note").getString("memo"), note.memo)
@@ -80,7 +80,7 @@ class ClairveilConformanceTest {
         assertEquals(vectors.getJSONObject("note").getString("nullifier_hex"), core.nullifier(note, senderMaterial).toHex())
 
         val disclosure = vectors.getJSONObject("disclosure")
-        val publicPayload = core.decodeDisclosurePayloadHex(disclosure.getString("payload_json_hex"))
+        val publicPayload = core.decodeDisclosurePayloadHex(disclosure.getString("payload_plaintext_hex"))
         val verification = core.verifyDisclosurePayload(
             payload = publicPayload,
             onChainDisclosureDigest = Bytes32.fromHex(disclosure.getString("digest_hex"))
@@ -172,7 +172,7 @@ class ClairveilConformanceTest {
         val contract = fixtureJson("conformance/privacy_browser_signer_provider_contract.json")
         val senderMaterial = materialFromRootFixture(vectors.getJSONObject("sender_root_seed"))
 
-        assertEquals("v1", contract.getString("schema_version"))
+        assertEquals("v2", contract.getString("schema_version"))
         assertEquals(
             vectors.getJSONObject("sender_root_seed").getString("address"),
             contract.getJSONObject("root_signer").getJSONObject("get_account_response").getString("transparent_address")
@@ -191,7 +191,7 @@ class ClairveilConformanceTest {
         )
 
         val disclosureConfig = contract.getJSONObject("wallet_info_provider").getJSONObject("disclosure_config_response")
-        assertEquals(ClairveilProtocol.DISCLOSURE_PAYLOAD_VERSION, disclosureConfig.getString("payload_version"))
+        assertEquals(ClairveilProtocol.FIXED_PAYLOAD_VERSION, disclosureConfig.getString("payload_version"))
         assertTrue(disclosureConfig.getBoolean("audit_disclosure_required"))
         assertEquals(expectedPolicyLabels(), jsonStringList(disclosureConfig.getJSONArray("supported_user_policies")))
         assertEquals(expectedModeLabels(), jsonStringList(disclosureConfig.getJSONArray("supported_user_modes")))
@@ -205,7 +205,17 @@ class ClairveilConformanceTest {
         val scanProvider = contract.getJSONObject("scan_provider")
         assertEquals(
             listOf("deposit", "shielded_transfer"),
-            jsonStringList(scanProvider.getJSONObject("search_privacy_events_request").getJSONArray("event_types"))
+            jsonStringList(scanProvider.getJSONObject("scan_events_request").getJSONArray("event_types"))
+        )
+        assertEquals(
+            vectors.getJSONObject("note").getString("encrypted_note_hex"),
+            scanProvider
+                .getJSONObject("scan_events_response")
+                .getJSONArray("events")
+                .getJSONObject(0)
+                .getJSONArray("outputs")
+                .getJSONObject(0)
+                .getString("encrypted_note_hex")
         )
         assertEquals(
             vectors.getJSONObject("note").getString("encrypted_note_hex"),
@@ -214,7 +224,7 @@ class ClairveilConformanceTest {
                 .getJSONArray("events")
                 .getJSONObject(0)
                 .getJSONArray("attributes")
-                .getJSONObject(0)
+                .getJSONObject(1)
                 .getString("value")
         )
         assertEquals(
@@ -278,11 +288,16 @@ class ClairveilConformanceTest {
                 captures += TransportCapture(url = url, body = body, headers = headers, timeoutMillis = timeoutMillis)
                 val payloadHash = JSONObject(body).getJSONObject("payload").getString("payload_hash")
                 val proofHex = if (url.endsWith("/transfer")) "01" else "02"
+                val route = if (url.endsWith("/transfer")) {
+                    fixture.getJSONObject("transfer_route")
+                } else {
+                    fixture.getJSONObject("withdraw_route")
+                }
                 return """
                     {
-                      "version": "v1",
+                      "version": "${route.getString("response_version")}",
                       "proof": {
-                        "response_version": "v1",
+                        "response_version": "${route.getString("response_version")}",
                         "payload_hash": "$payloadHash",
                         "proof_hex": "$proofHex"
                       }
@@ -326,7 +341,8 @@ class ClairveilConformanceTest {
                 "not_found",
                 "unauthorized",
                 "unavailable",
-                "proof_failed"
+                "proof_failed",
+                "busy"
             ),
             jsonStringList(fixture.getJSONObject("error_response").getJSONArray("codes"))
         )
