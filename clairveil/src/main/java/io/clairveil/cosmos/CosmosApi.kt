@@ -1,11 +1,11 @@
 package io.clairveil.cosmos
 
-import android.util.Base64
 import io.clairveil.core.AuditConfig
 import io.clairveil.core.Bytes32
 import io.clairveil.core.CircuitConfig
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.CommitmentInfo
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.EncryptedNote
@@ -14,6 +14,10 @@ import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.NullifierStatus
 import io.clairveil.core.PreparedDisclosure
+import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanOutputV2
+import io.clairveil.core.PrivacyScanPageV2
+import io.clairveil.core.PrivacyScanSummaryV2
 import io.clairveil.core.ReserveState
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.ScanEvent
@@ -22,6 +26,7 @@ import io.clairveil.core.ScanOutput
 import io.clairveil.core.ScanPage
 import io.clairveil.core.TreeState
 import io.clairveil.core.UserDisclosureMode
+import org.bouncycastle.util.encoders.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -48,6 +53,8 @@ public interface ClairveilCosmosApi {
         unsupportedQuery("circuit_config")
     public suspend fun getReserve(denom: String): ReserveState =
         unsupportedQuery("reserve")
+    public suspend fun getPrivacyScan(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
+        unsupportedQuery("privacy_scan")
     public suspend fun getAccountInfo(address: String): CosmosAccountInfo
     public suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult
 
@@ -219,6 +226,23 @@ public class HttpClairveilCosmosApi(
         return parseReserveState(response, denom)
     }
 
+    override suspend fun getPrivacyScan(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 {
+        val after = JSONObject()
+            .put("height", cursor.height)
+            .put("global_sequence", cursor.globalSequence)
+            .put("output_index", cursor.outputIndex)
+        val body = JSONObject()
+            .put("after", after)
+        cursor.outputLimit?.takeIf { it > 0 }?.let { body.put("output_limit", it) }
+        cursor.eventLimit?.takeIf { it > 0 }?.let { body.put("event_limit", it) }
+        cursor.maxEncodedBytes?.takeIf { it > 0 }?.let { body.put("max_encoded_bytes", it) }
+        if (cursor.eventTypes.isNotEmpty()) {
+            body.put("event_types", JSONArray(cursor.eventTypes))
+        }
+        val response = transport.postJson("$base/clairveil/privacy/v1/privacy_scan", body.toString(), timeoutMillis)
+        return parsePrivacyScan(response, cursor)
+    }
+
     override suspend fun getAccountInfo(address: String): CosmosAccountInfo {
         val preferred = runCatching {
             transport.get("$base/cosmos/auth/v1beta1/account_info/$address", timeoutMillis)
@@ -229,7 +253,7 @@ public class HttpClairveilCosmosApi(
 
     override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult {
         val body = JSONObject()
-            .put("tx_bytes", Base64.encodeToString(txRaw, Base64.NO_WRAP))
+            .put("tx_bytes", Base64.toBase64String(txRaw))
             .put("mode", "BROADCAST_MODE_SYNC")
             .toString()
         val response = transport.postJson("$base/cosmos/tx/v1beta1/txs", body, timeoutMillis)
@@ -461,6 +485,106 @@ public class HttpClairveilCosmosApi(
             leafIndex = json.optLongCompat("leaf_index", "leafIndex")
         )
 
+    private fun parsePrivacyScan(response: String, cursor: PrivacyScanCursorV1): PrivacyScanPageV2 {
+        val json = JSONObject(response)
+        val summariesArray = json.optJSONArray("summaries") ?: JSONArray()
+        val outputsArray = json.optJSONArray("outputs") ?: JSONArray()
+        val nextCursorJson = json.optJSONObject("next_cursor")
+            ?: json.optJSONObject("nextCursor")
+            ?: JSONObject()
+        return PrivacyScanPageV2(
+            summaries = List(summariesArray.length()) { index ->
+                parsePrivacyScanSummary(summariesArray.getJSONObject(index))
+            },
+            outputs = List(outputsArray.length()) { index ->
+                parsePrivacyScanOutput(outputsArray.getJSONObject(index))
+            },
+            nextCursor = parsePrivacyScanCursor(nextCursorJson, cursor),
+            hasMore = json.optBooleanCompat("has_more", "hasMore") ?: false,
+            outputLimit = json.optLongCompat("output_limit", "outputLimit")?.toInt() ?: 0,
+            eventLimit = json.optLongCompat("event_limit", "eventLimit")?.toInt() ?: 0,
+            maxEncodedBytes = json.optLongCompat("max_encoded_bytes", "maxEncodedBytes") ?: 0L,
+            scannedEventCount = json.optLongCompat("scanned_event_count", "scannedEventCount")?.toInt() ?: 0,
+            encodedBytes = json.optLongCompat("encoded_bytes", "encodedBytes") ?: 0L,
+            scanSchemaVersion = json.optStringAny("scan_schema_version", "scanSchemaVersion")
+                .ifBlank { ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION }
+        )
+    }
+
+    private fun parsePrivacyScanCursor(json: JSONObject, previous: PrivacyScanCursorV1): PrivacyScanCursorV1 =
+        previous.copy(
+            height = json.optLongCompat("height") ?: previous.height,
+            globalSequence = json.optLongCompat("global_sequence", "globalSequence") ?: previous.globalSequence,
+            outputIndex = json.optLongCompat("output_index", "outputIndex")?.toInt() ?: previous.outputIndex
+        )
+
+    private fun parsePrivacyScanSummary(json: JSONObject): PrivacyScanSummaryV2 =
+        PrivacyScanSummaryV2(
+            globalSequence = json.optLongCompat("global_sequence", "globalSequence") ?: 0L,
+            height = json.optLongCompat("height") ?: 0L,
+            txHash = json.optBytesAny("tx_hash", "txHash", "tx_hash_hex", "txHashHex"),
+            eventType = json.optStringAny("event_type", "eventType"),
+            nullifiers = parseBytes32JsonArray(
+                json.optJSONArray("nullifiers")
+                    ?: json.optJSONArray("nullifier_hexes")
+                    ?: json.optJSONArray("nullifierHexes")
+            ),
+            outputCount = json.optLongCompat("output_count", "outputCount")?.toInt() ?: 0,
+            circuitSetId = json.optStringAny("circuit_set_id", "circuitSetId"),
+            payloadVersion = json.optStringAny("payload_version", "payloadVersion"),
+            scanSchemaVersion = json.optStringAny("scan_schema_version", "scanSchemaVersion")
+                .ifBlank { ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION },
+            auditKeyId = json.optStringAny("audit_key_id", "auditKeyId"),
+            auditKeyEpoch = json.optLongCompat("audit_key_epoch", "auditKeyEpoch") ?: 0L,
+            auditTargetPubKey = json.optBytesAny("audit_target_pubkey", "auditTargetPubkey", "audit_target_pubkey_hex"),
+            effectId = json.optBytesAny("effect_id", "effectId", "effect_id_hex")
+        )
+
+    private fun parsePrivacyScanOutput(json: JSONObject): PrivacyScanOutputV2 =
+        PrivacyScanOutputV2(
+            globalSequence = json.optLongCompat("global_sequence", "globalSequence") ?: 0L,
+            height = json.optLongCompat("height") ?: 0L,
+            outputIndex = json.optLongCompat("output_index", "outputIndex")?.toInt() ?: 0,
+            effectId = json.optBytesAny("effect_id", "effectId", "effect_id_hex"),
+            commitment = json.optBytes32Any("commitment", "commitment_hex", "commitmentHex")
+                .takeIf { it.isNotEmpty() }
+                ?.let { Bytes32.from(it) },
+            ciphertext = json.optBytesAny("ciphertext", "cipher_text", "cipherText", "cipher_text_hex", "cipherTextHex"),
+            encryptedNote = json.optBytesAny("encrypted_note", "encryptedNote", "encrypted_note_hex", "encryptedNoteHex"),
+            viewTag = json.optBytesAny("view_tag", "viewTag", "view_tag_hex", "viewTagHex"),
+            leafIndex = json.optLongCompat("leaf_index", "leafIndex"),
+            leafIndexFound = json.optBooleanCompat("leaf_index_found", "leafIndexFound") ?: false,
+            userPrivacyPolicy = json.optLongCompat("user_privacy_policy", "userPrivacyPolicy")?.toInt() ?: 0,
+            userDisclosureMode = json.optStringAny("user_disclosure_mode", "userDisclosureMode"),
+            userDisclosureDigest = json.optBytesAny(
+                "user_disclosure_digest",
+                "userDisclosureDigest",
+                "user_disclosure_digest_hex"
+            ),
+            userDisclosureTargetPubKey = json.optBytesAny(
+                "user_disclosure_target_pubkey",
+                "userDisclosureTargetPubkey",
+                "user_disclosure_target_pubkey_hex"
+            ),
+            userDisclosurePayload = json.optBytesAny("user_disclosure_payload", "userDisclosurePayload"),
+            fullDisclosureDigest = json.optBytesAny(
+                "full_disclosure_digest",
+                "fullDisclosureDigest",
+                "full_disclosure_digest_hex"
+            ),
+            auditDisclosurePayload = json.optBytesAny("audit_disclosure_payload", "auditDisclosurePayload"),
+            selfViewDisclosurePayload = json.optBytesAny("self_view_disclosure_payload", "selfViewDisclosurePayload"),
+            circuitSetId = json.optStringAny("circuit_set_id", "circuitSetId"),
+            payloadVersion = json.optStringAny("payload_version", "payloadVersion"),
+            scanSchemaVersion = json.optStringAny("scan_schema_version", "scanSchemaVersion")
+                .ifBlank { ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION },
+            auditKeyId = json.optStringAny("audit_key_id", "auditKeyId"),
+            auditKeyEpoch = json.optLongCompat("audit_key_epoch", "auditKeyEpoch") ?: 0L,
+            auditTargetPubKey = json.optBytesAny("audit_target_pubkey", "auditTargetPubkey", "audit_target_pubkey_hex"),
+            txHash = json.optBytesAny("tx_hash", "txHash", "tx_hash_hex", "txHashHex"),
+            eventType = json.optStringAny("event_type", "eventType")
+        )
+
     private fun parseEvent(json: JSONObject): NormalizedPrivacyEvent? {
         val attributes = json.attributesMap()
         val type = json.optString("type", json.optString("event_type")).lowercase()
@@ -581,13 +705,18 @@ public class HttpClairveilCosmosApi(
             publicKeyBytes = account.optJSONObject("pub_key")
                 ?.optString("key", "")
                 ?.takeIf { it.isNotBlank() }
-                ?.let { Base64.decode(it, Base64.NO_WRAP) }
+                ?.let { Base64.decode(it) }
         )
     }
 
     private fun parseBytes32Array(array: JSONArray?): List<Bytes32> {
         if (array == null) return emptyList()
         return List(array.length()) { index -> parseFieldElement(array.getString(index)) }
+    }
+
+    private fun parseBytes32JsonArray(array: JSONArray?): List<Bytes32> {
+        if (array == null) return emptyList()
+        return List(array.length()) { index -> Bytes32.from(decodeJsonBytes32(array.getString(index))) }
     }
 
     private fun parseMerkleSiblingArray(array: JSONArray?): List<Bytes32> {
@@ -692,6 +821,50 @@ public class HttpClairveilCosmosApi(
         return null
     }
 
+    private fun JSONObject.optBytesAny(vararg keys: String): ByteArray {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val value = optString(key, "")
+            if (value.isBlank()) continue
+            return decodeJsonBytes(value, preferHex = key.contains("hex", ignoreCase = true))
+        }
+        return ByteArray(0)
+    }
+
+    private fun JSONObject.optBytes32Any(vararg keys: String): ByteArray {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val value = optString(key, "")
+            if (value.isBlank()) continue
+            return decodeJsonBytes32(value, preferHex = key.contains("hex", ignoreCase = true))
+        }
+        return ByteArray(0)
+    }
+
+    private fun decodeJsonBytes(value: String, preferHex: Boolean = false): ByteArray {
+        val clean = value.trim()
+        if (clean.isBlank()) return ByteArray(0)
+        val hex = clean.removePrefix("0x").removePrefix("0X")
+        val looksHex = hex.length % 2 == 0 && hex.all { it.digitToIntOrNull(16) != null }
+        if (clean.startsWith("0x", ignoreCase = true) || (preferHex && looksHex)) {
+            return Hex.decode(clean)
+        }
+        return runCatching { Base64.decode(clean) }
+            .getOrElse {
+                if (looksHex) Hex.decode(clean) else throw it
+            }
+    }
+
+    private fun decodeJsonBytes32(value: String, preferHex: Boolean = false): ByteArray {
+        val clean = value.trim()
+        val hex = clean.removePrefix("0x").removePrefix("0X")
+        val looksCanonicalHex = hex.length == Bytes32.SIZE * 2 && hex.all { it.digitToIntOrNull(16) != null }
+        if (clean.startsWith("0x", ignoreCase = true) || preferHex || looksCanonicalHex) {
+            return Hex.decode(clean)
+        }
+        return Base64.decode(clean)
+    }
+
     private fun String.parseUnsignedLongOrZero(): Long =
         takeIf { it.isNotBlank() }?.let(java.lang.Long::parseUnsignedLong) ?: 0L
 
@@ -731,6 +904,20 @@ internal fun ScanCursor.toCosmosScanCursor(): CosmosScanCursor =
     )
 
 internal fun Throwable.shouldFallbackFromScanEvents(): Boolean {
+    if (this !is ClairveilException) return false
+    if (code == ClairveilErrorCode.UNSUPPORTED_OPERATION || code == ClairveilErrorCode.QUERY_UNAVAILABLE) {
+        return true
+    }
+    if (code != ClairveilErrorCode.NETWORK_ERROR) return false
+    val text = message.orEmpty().lowercase()
+    return "http 404" in text ||
+        "http 405" in text ||
+        "http 501" in text ||
+        "not found" in text ||
+        "method not allowed" in text
+}
+
+internal fun Throwable.shouldFallbackFromPrivacyScan(): Boolean {
     if (this !is ClairveilException) return false
     if (code == ClairveilErrorCode.UNSUPPORTED_OPERATION || code == ClairveilErrorCode.QUERY_UNAVAILABLE) {
         return true

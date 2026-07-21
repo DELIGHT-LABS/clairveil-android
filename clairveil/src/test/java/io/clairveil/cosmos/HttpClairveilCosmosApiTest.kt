@@ -6,10 +6,12 @@ import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.DisclosurePlane
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.RootSeed
 import io.clairveil.core.SpendableNote
 import io.clairveil.core.TransferDisclosureOptions
@@ -225,6 +227,126 @@ class HttpClairveilCosmosApiTest {
         try {
             val error = assertThrows(ClairveilException::class.java) {
                 runSuspend { testApi(server).getScanEvents(CosmosScanCursor(limit = 50)) }
+            }
+
+            assertEquals(ClairveilErrorCode.UNSUPPORTED_SCAN_FORMAT, error.code)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun privacyScanPostsCursorAndParsesTypedOutput() = runSuspend {
+        val commitment = ByteArray(Bytes32.SIZE) { 0x11 }
+        val txHash = ByteArray(Bytes32.SIZE) { 0x22 }
+        val encryptedNote = ByteArray(48) { 0x33 }
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "summaries": [
+                        {
+                          "global_sequence": "8",
+                          "height": "12",
+                          "tx_hash": "${b64(txHash)}",
+                          "event_type": "deposit",
+                          "output_count": 1,
+                          "circuit_set_id": "privacy-note-v1",
+                          "payload_version": "privacy-fixed-v1",
+                          "scan_schema_version": "${ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION}"
+                        }
+                      ],
+                      "outputs": [
+                        {
+                          "global_sequence": "8",
+                          "height": "12",
+                          "output_index": 0,
+                          "commitment": "${b64(commitment)}",
+                          "encrypted_note": "${b64(encryptedNote)}",
+                          "leaf_index_found": true,
+                          "leaf_index": "3",
+                          "tx_hash": "${b64(txHash)}",
+                          "event_type": "deposit",
+                          "scan_schema_version": "${ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION}"
+                        }
+                      ],
+                      "next_cursor": {
+                        "height": "12",
+                        "global_sequence": "8",
+                        "output_index": 0
+                      },
+                      "has_more": false,
+                      "output_limit": 32,
+                      "event_limit": 16,
+                      "max_encoded_bytes": "4096",
+                      "scanned_event_count": 1,
+                      "encoded_bytes": "512",
+                      "scan_schema_version": "${ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION}"
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val api = testApi(server)
+
+            val page = api.getPrivacyScan(
+                PrivacyScanCursorV1(
+                    chainId = "test-chain",
+                    height = 10,
+                    globalSequence = 7,
+                    outputIndex = 1,
+                    outputLimit = 32,
+                    eventLimit = 16,
+                    maxEncodedBytes = 4096,
+                    eventTypes = listOf("deposit", "batch_transfer")
+                )
+            )
+            val request = server.takeRequest()
+            val body = request.body.readUtf8()
+
+            assertEquals("/clairveil/privacy/v1/privacy_scan", request.requestUrl?.encodedPath)
+            assertTrue(body.contains(""""height":10"""))
+            assertTrue(body.contains(""""global_sequence":7"""))
+            assertTrue(body.contains(""""output_index":1"""))
+            assertTrue(body.contains(""""event_types":["deposit","batch_transfer"]"""))
+            assertEquals(12L, page.nextCursor.height)
+            assertEquals(8L, page.nextCursor.globalSequence)
+            assertEquals(0, page.nextCursor.outputIndex)
+            assertEquals(1, page.summaries.single().outputCount)
+            assertEquals(Bytes32.from(commitment), page.outputs.single().commitment)
+            assertEquals(3L, page.outputs.single().leafIndex)
+            assertEquals(ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION, page.scanSchemaVersion)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun privacyScanRejectsUnsupportedSchemaVersion() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "summaries": [],
+                      "outputs": [],
+                      "next_cursor": { "height": "0", "global_sequence": "0", "output_index": 0 },
+                      "has_more": false,
+                      "scan_schema_version": "privacy-scan-v3"
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val error = assertThrows(ClairveilException::class.java) {
+                runSuspend { testApi(server).getPrivacyScan(PrivacyScanCursorV1(chainId = "test-chain")) }
             }
 
             assertEquals(ClairveilErrorCode.UNSUPPORTED_SCAN_FORMAT, error.code)
@@ -456,6 +578,9 @@ class HttpClairveilCosmosApiTest {
             denom = "aokrw",
             displayExponent = 18
         )
+
+    private fun b64(bytes: ByteArray): String =
+        Base64.getEncoder().encodeToString(bytes)
 
     private object FakeCosmosSigner : CosmosClairveilSigner {
         override suspend fun signDirect(signDocBytes: ByteArray): ByteArray = ByteArray(64)
