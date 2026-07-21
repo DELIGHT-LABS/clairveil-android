@@ -5,6 +5,8 @@ import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.PreparedBatchTransferPayload
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.TreeState
@@ -109,6 +111,14 @@ public sealed class CosmosClairveilMsg {
         public val payloadJsonHint: String? = null
     ) : CosmosClairveilMsg() {
         override val typeUrl: String = ClairveilProtocol.MSG_TRANSFER_TYPE_URL
+    }
+
+    public data class BatchTransfer(
+        public val creator: String,
+        public val payload: PreparedBatchTransferPayload,
+        public val proof: PreparedBatchTransferProof
+    ) : CosmosClairveilMsg() {
+        override val typeUrl: String = ClairveilProtocol.MSG_BATCH_TRANSFER_TYPE_URL
     }
 
     public data class Withdraw(

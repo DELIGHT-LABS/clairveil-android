@@ -85,7 +85,25 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
                             message.payload.preparedSelfViewDisclosure.digest?.let { Proto.bytes(15, it.toByteArray()) },
                             Proto.bytesOrNull(16, message.payload.preparedSelfViewDisclosure.payload)
                         ) +
-                        message.payload.viewTags.map { Proto.bytes(17, it) }
+                        message.payload.viewTags.map { Proto.bytes(17, it) } +
+                        listOfNotNull(Proto.int64(18, message.payload.expiresAtUnix))
+                )
+
+            is CosmosClairveilMsg.BatchTransfer ->
+                Proto.message(
+                    listOfNotNull(
+                        Proto.string(1, message.creator),
+                        Proto.bytes(2, message.proof.proofBytes),
+                        Proto.bytes(3, message.payload.root.toByteArray())
+                    ) +
+                        message.payload.inputs.map { Proto.bytes(4, it.nullifier.toByteArray()) } +
+                        message.payload.messageOutputs.map { Proto.bytes(5, encodeBatchTransferOutput(it)) } +
+                        listOfNotNull(
+                            Proto.string(6, message.payload.auditKeyId),
+                            Proto.uint64(7, message.payload.auditKeyEpoch),
+                            Proto.bytes(8, message.payload.auditDisclosureTargetPubKey),
+                            Proto.int64(9, message.payload.expiresAtUnix)
+                        )
                 )
 
             is CosmosClairveilMsg.Withdraw ->
@@ -112,6 +130,23 @@ public class ProtobufCosmosTxEncoder : CosmosTxEncoder {
                     Proto.int64(10, message.payload.expiresAtUnix)
                 )
         }
+
+    private fun encodeBatchTransferOutput(output: io.clairveil.core.BatchTransferMessageOutput): ByteArray =
+        Proto.message(
+            listOfNotNull(
+                Proto.bytes(1, output.commitment.toByteArray()),
+                Proto.bytes(2, output.cipherText),
+                Proto.bytes(3, output.viewTag),
+                Proto.uint32(4, output.userPrivacyPolicy),
+                Proto.uint32(5, output.userDisclosureMode),
+                Proto.bytesOrNull(6, output.userDisclosureDigest),
+                Proto.bytesOrNull(7, output.userDisclosureTargetPubKey),
+                Proto.bytesOrNull(8, output.userDisclosurePayload),
+                Proto.bytes(9, output.fullDisclosureDigest),
+                Proto.bytes(10, output.auditDisclosurePayload),
+                Proto.bytesOrNull(11, output.selfViewDisclosurePayload)
+            )
+        )
 
     private fun encodeAuthInfo(
         publicKey: ByteArray,
