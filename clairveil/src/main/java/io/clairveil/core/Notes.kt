@@ -117,6 +117,9 @@ public object ClairveilNoteCodec {
     }
 
     public fun decode(bytes: ByteArray): ClairveilNote {
+        if (FixedPayloadV1.isNotePlaintextV1(bytes)) {
+            return FixedPayloadV1.decodeNotePlaintextV1(bytes)
+        }
         if (bytes.firstOrNull()?.toInt()?.toChar() == '{') {
             val note = GoClairveilCompat.noteFromJson(bytes)
             val spendPoint = EdwardsPoint(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)

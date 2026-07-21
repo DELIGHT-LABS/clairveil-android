@@ -60,6 +60,8 @@ public interface ClairveilChainGateway {
         unsupportedGatewayQuery("circuit_config")
     public suspend fun getReserve(denom: String): ReserveState =
         unsupportedGatewayQuery("reserve")
+    public suspend fun scanPrivacy(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
+        unsupportedGatewayQuery("privacy_scan")
     public suspend fun scanEvents(cursor: ScanCursor): ScanPage
     public suspend fun scanProjectionEvents(cursor: ScanCursor): ScanEventsPage =
         unsupportedGatewayQuery("scan_events")
