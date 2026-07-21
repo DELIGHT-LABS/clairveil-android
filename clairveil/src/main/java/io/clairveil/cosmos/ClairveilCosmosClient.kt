@@ -11,9 +11,9 @@ import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilEventDecryptor
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilNote
 import io.clairveil.core.ClairveilRelayedWithdrawGateway
 import io.clairveil.core.CommitmentInfo
-import io.clairveil.core.ClairveilNote
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.Hex
@@ -23,6 +23,8 @@ import io.clairveil.core.NullifierStatus
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
+import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanPageV2
 import io.clairveil.core.ReserveState
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
@@ -36,6 +38,7 @@ import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawSubmitRequest
+import io.clairveil.core.toScanPage
 import io.clairveil.core.withResolvedAssetId
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.DepositProverRequest
@@ -61,7 +64,9 @@ public class ClairveilCosmosClient(
     public companion object {
         private const val DEFAULT_SCAN_PAGE_LIMIT = 200
         private const val DEFAULT_SCAN_MAX_PAGES = 1_000
+        private const val DEFAULT_PRIVACY_SCAN_MAX_BYTES = 4L * 1024L * 1024L
         private val DEFAULT_SCAN_EVENT_TYPES = listOf("deposit", "shielded_transfer", "withdraw")
+        private val DEFAULT_PRIVACY_SCAN_EVENT_TYPES = listOf("deposit", "shielded_transfer", "batch_transfer", "withdraw")
 
         public fun create(
             config: ClairveilCosmosConfig,
@@ -84,6 +89,63 @@ public class ClairveilCosmosClient(
         core.derivePrivacyMaterial(rootSeed, addressPrefix = config.shieldedAddressPrefix, context = config.chainId)
 
     public suspend fun scanNotes(material: PrivacyMaterial): NoteScanResult {
+        return runCatching {
+            scanNotesWithPrivacyScan(material)
+        }.recoverCatching { error ->
+            if (error.shouldFallbackFromPrivacyScan()) {
+                scanNotesWithLegacyEvents(material)
+            } else {
+                throw error
+            }
+        }.getOrThrow()
+    }
+
+    private suspend fun scanNotesWithPrivacyScan(material: PrivacyMaterial): NoteScanResult {
+        var cursor = noteStore.getPrivacyScanCursor(config.chainId) ?: PrivacyScanCursorV1(
+            chainId = config.chainId,
+            outputLimit = DEFAULT_SCAN_PAGE_LIMIT,
+            eventLimit = DEFAULT_SCAN_PAGE_LIMIT,
+            maxEncodedBytes = DEFAULT_PRIVACY_SCAN_MAX_BYTES,
+            eventTypes = DEFAULT_PRIVACY_SCAN_EVENT_TYPES
+        )
+        val recovered = mutableListOf<io.clairveil.core.RecoveredNote>()
+        val spent = LinkedHashSet<Bytes32>()
+        var latest = 0L
+
+        repeat(DEFAULT_SCAN_MAX_PAGES) {
+            val page = scanPrivacy(cursor)
+            val scanPage = page.toScanPage()
+            val scan = eventDecryptor.decrypt(scanPage.events, material)
+            recovered += scan.recoveredNotes
+            spent += scan.spentNullifiers
+            latest = maxOf(latest, scan.latestHeightOrBlock)
+
+            val stored = scan.recoveredNotes.map { note ->
+                note.toStoredNote(material)
+            }
+            noteStore.upsert(stored)
+            markSpentWithBatchRefresh(stored, spent.toList())
+
+            val next = page.nextCursor
+            noteStore.setPrivacyScanCursor(config.chainId, next)
+            if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
+            if (!next.advancesFrom(cursor)) {
+                throw ClairveilException(
+                    ClairveilErrorCode.INVALID_CURSOR,
+                    "Privacy scan v2 cursor did not advance at height ${cursor.height}, " +
+                        "global sequence ${cursor.globalSequence}, output index ${cursor.outputIndex}"
+                )
+            }
+            cursor = next
+        }
+
+        throw ClairveilException(
+            ClairveilErrorCode.QUERY_UNAVAILABLE,
+            "Privacy note scan v2 exceeded $DEFAULT_SCAN_MAX_PAGES pages; resume with the stored scan cursor."
+        )
+    }
+
+    private suspend fun scanNotesWithLegacyEvents(material: PrivacyMaterial): NoteScanResult {
         var cursor = noteStore.getCursor(config.chainId) ?: ScanCursor(
             chainId = config.chainId,
             limit = DEFAULT_SCAN_PAGE_LIMIT,
@@ -281,6 +343,9 @@ public class ClairveilCosmosClient(
 
     override suspend fun getReserve(denom: String): ReserveState =
         api.getReserve(denom)
+
+    override suspend fun scanPrivacy(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
+        api.getPrivacyScan(cursor)
 
     override suspend fun scanEvents(cursor: ScanCursor): ScanPage {
         val projection = runCatching { scanProjectionEvents(cursor) }
