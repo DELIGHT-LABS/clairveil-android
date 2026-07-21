@@ -83,19 +83,14 @@ class DisclosureV4Test {
     @Test
     fun rejectsTamperedDisclosureDigestWithSdkError() {
         val transfer = buildTransfer(userDisclosureOptions = TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.AMOUNT_TO))
-        val digest = transfer.payload.preparedUserDisclosure.digest!!.toHex()
-        val tamperedPayload = transfer.payload.preparedUserDisclosure.payload
-            .decodeToString()
-            .replace(digest, "0".repeat(digest.length))
-            .encodeToByteArray()
+        val tamperedDigest = Bytes32.from(ByteArray(Bytes32.SIZE))
 
         try {
             core.decodePublicUserDisclosure(
-                preparedDisclosure = transfer.payload.preparedUserDisclosure.copy(payload = tamperedPayload)
+                preparedDisclosure = transfer.payload.preparedUserDisclosure.copy(digest = tamperedDigest)
             )
         } catch (error: ClairveilException) {
             assertEquals(ClairveilErrorCode.DISCLOSURE_DIGEST_MISMATCH, error.code)
-            assertTrue(error.message!!.contains("Disclosure digest mismatch"))
             return
         }
         throw AssertionError("Expected disclosure digest mismatch")
@@ -146,6 +141,10 @@ class DisclosureV4Test {
 
     private fun disclosureFromSummary(summary: JSONObject): DisclosureV4Payload {
         val assetDenom = summary.optString("asset_denom").takeIf { it.isNotBlank() }
+        val assetId = summary.optString("asset_id_hex")
+            .takeIf { it.isNotBlank() }
+            ?.let(Bytes32::fromHex)
+            ?: assetDenom?.let { Bytes32.from(GoClairveilCompat.canonicalBytes(GoClairveilCompat.hashString(it))) }
         return DisclosureV4Payload(
             plane = DisclosurePlane.fromWireValue(summary.getString("plane")),
             policy = policyFromLabel(summary.getString("policy")).wireValue,
@@ -153,7 +152,7 @@ class DisclosureV4Test {
             commitment = Bytes32.fromHex(summary.getString("commitment_hex")),
             disclosureDigest = Bytes32.fromHex(summary.getString("digest_hex")),
             amount = summary.optString("amount").takeIf { it.isNotBlank() }?.let(BaseUnits::parse),
-            assetId = assetDenom?.let { Bytes32.from(GoClairveilCompat.canonicalBytes(GoClairveilCompat.hashString(it))) },
+            assetId = assetId,
             assetDenom = assetDenom,
             fromShieldedAddress = summary.optString("from_shielded_address").takeIf { it.isNotBlank() },
             toShieldedAddress = summary.optString("to_shielded_address").takeIf { it.isNotBlank() }

@@ -10,14 +10,14 @@ class PreparedWithdrawPayloadTest {
         val payload = PreparedWithdrawPayload(
             proofHex = RELAY_PROOF_HEX,
             rootHex = "000000000000000000000000000000000000000000000000000000000000038d",
-            nullifierHex = "0d2d3f51155ccf6e297e19c7d0ec2cb730a8b4613ba80182776ff94c6dd94213",
+            nullifierHex = "0fd094d2238026b61f4c4c62bea85131ce3ab9ce56ec8a410a4e114837ef632d",
             amount = "10uclair",
             recipient = "clair1qgpqyqszqgpqyqszqgpqyqszqgpqyqsz378u48",
             chainId = "clairveil-local-1",
             expiresAtUnix = 4_102_448_400L
         )
 
-        assertEquals("5ee0606c1b9fe7f4d17cdcfbcb29f88966fcbee71bd66e0909e540725bb7f9f9", payload.payloadHash)
+        assertEquals("972f31750697a211cdcd8966166b3ecfa2952e6de209167e33fd179a724bd45a", payload.payloadHash)
         assertEquals("uclair", payload.denom())
         assertEquals(BaseUnits.of(10), payload.amountBaseUnits())
         assertEquals(Bytes32.SIZE, payload.root().toByteArray().size)

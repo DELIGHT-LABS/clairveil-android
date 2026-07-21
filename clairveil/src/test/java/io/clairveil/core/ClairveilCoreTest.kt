@@ -1,6 +1,5 @@
 package io.clairveil.core
 
-import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -106,16 +105,16 @@ class ClairveilCoreTest {
             receiverSpendPubKeyY = material.spendPublicKey.y,
             receiverViewPubKeyX = material.viewPublicKey!!.x,
             receiverViewPubKeyY = material.viewPublicKey.y,
-            assetField = GoClairveilCompat.hashString("uclair"),
+            assetField = GoClairveilCompat.assetIdField("uclair"),
             randomness = randomness
         )
 
         assertEquals(
-            "7b22727378223a333736383838383135353532333934343632343837313733363434383038393533383137373137383235343737343530353836303130343731343239323935323738303339313336373637372c22727379223a31313733393238303433393938303832393831303232303132343635343137313632343131343233383633383939323739343439313536303837373634303137323735373332343537323936392c22727678223a32313038323032363736303735353236363631353639373435343232313532393834333030363432303636373536393038343736313132393331333730303439343937393532343937303838302c22727679223a333338313933313532353031353339303739343539303335343039313030313936313638333231383337363232353332363534383033383736373037313233303334353231363532303735382c22616d223a372c226173223a373835323537303032343333373139303936323738363138333938303937313737303430343731323932333334313938353739383538383236313236373331343837313634393434343235372c22726e223a313737313030312c226d6d223a22676f6c64656e2d766563746f72227d",
+            "8f38f7a201fa5952e2cc1a79430a4d090001000008551d7746f8249cad179e3978c6989c2b938a1e62dc62de903a2cabbd18c3fd19f43280204f94f3118bdc56e15149895cf5a6f24ef383050c44fd35edcaa9292e9c01194cac32127f05907eba6242cfda07838e01ccdd59703b472bc66bc980077a1afc234decafa935f924cd4f25509bcd8b81f61cb43b3066ca2f0437f2360000000000000007238d5f23e4d918d40b0982ce3aef16a75c4d1760193d1c3b30b9f5df681903ca00000000000000000000000000000000000000000000000000000000001b05f9000d676f6c64656e2d766563746f7200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
             Hex.encode(ClairveilNoteCodec.encode(note))
         )
-        assertEquals("040ca9769b47ec70882162daa846e82dcae14d5d3a5ad2a0ae9e6453c431b204", core.noteCommitment(note).toHex())
-        assertEquals("17de68060ab4e6225193aa9f6d7c563f1846518000b3f335a9f77fb658198628", core.nullifier(note, material).toHex())
+        assertEquals("2a1e6d82d85daa4492b715757f758a1902fe07cddfcf52ac47aee47b489a58b4", core.noteCommitment(note).toHex())
+        assertEquals("10c686f41406a64f3132cbb11c2ce925443e220e0c48766538988500da1312eb", core.nullifier(note, material).toHex())
     }
 
     @Test
@@ -202,12 +201,12 @@ class ClairveilCoreTest {
         assertNotNull(payload.preparedUserDisclosure.digest)
         assertTrue(payload.preparedUserDisclosure.targetPubKey.isEmpty())
 
-        val disclosureJson = payload.preparedUserDisclosure.payload.decodeToString()
-        assertTrue(disclosureJson.contains(""""plane":"user""""))
-        assertTrue(disclosureJson.contains(""""policy":3"""))
-        assertTrue(disclosureJson.contains(""""amount":"6""""))
-        assertTrue(disclosureJson.contains(""""to_shielded_address":"${material.shieldedAddress.encoded}""""))
-        assertTrue(!disclosureJson.contains("from_shielded_address"))
+        val disclosure = core.decodePublicUserDisclosure(payload.preparedUserDisclosure)
+        assertEquals(DisclosurePlane.USER, disclosure.payload.plane)
+        assertEquals(TransferDisclosurePolicy.AMOUNT_TO.wireValue, disclosure.payload.policy)
+        assertEquals("6", disclosure.payload.amount!!.value.toString())
+        assertEquals(material.shieldedAddress.encoded, disclosure.payload.toShieldedAddress)
+        assertNull(disclosure.payload.fromShieldedAddress)
     }
 
     @Test
@@ -218,17 +217,12 @@ class ClairveilCoreTest {
             userDisclosureOptions = TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.AMOUNT_TO)
         )
 
-        val decoded = core.decodeUserDisclosure(
-            policy = payload.userPrivacyPolicy,
-            mode = payload.userDisclosureMode,
-            preparedDisclosure = payload.preparedUserDisclosure
-        )
+        val decoded = core.decodePublicUserDisclosure(payload.preparedUserDisclosure)
 
-        assertEquals(TransferDisclosurePolicy.AMOUNT_TO, decoded.policy)
-        assertEquals(UserDisclosureMode.PUBLIC, decoded.mode)
-        assertEquals(payload.preparedUserDisclosure.digest, decoded.digest)
-        assertTrue(decoded.plaintextText!!.contains(""""amount":"6""""))
-        assertTrue(decoded.plaintextText!!.contains(""""to_shielded_address":"${material.shieldedAddress.encoded}""""))
+        assertEquals(TransferDisclosurePolicy.AMOUNT_TO.wireValue, decoded.payload.policy)
+        assertEquals(payload.preparedUserDisclosure.digest, decoded.payload.disclosureDigest)
+        assertEquals("6", decoded.payload.amount!!.value.toString())
+        assertEquals(material.shieldedAddress.encoded, decoded.payload.toShieldedAddress)
     }
 
     @Test
@@ -248,18 +242,15 @@ class ClairveilCoreTest {
         assertArrayEquals(targetPubKey, payload.preparedUserDisclosure.targetPubKey)
         assertTrue(!payload.preparedUserDisclosure.payload.decodeToString().startsWith("{"))
 
-        val decoded = core.decodeUserDisclosure(
-            policy = payload.userPrivacyPolicy,
-            mode = payload.userDisclosureMode,
+        val decoded = core.decodeRecipientEncryptedUserDisclosure(
             preparedDisclosure = payload.preparedUserDisclosure,
             disclosureKey = material.disclosureKey
         )
-        val disclosureJson = decoded.plaintextText!!
-        assertTrue(disclosureJson.contains(""""plane":"user""""))
-        assertTrue(disclosureJson.contains(""""policy":5"""))
-        assertTrue(disclosureJson.contains(""""amount":"6""""))
-        assertTrue(disclosureJson.contains(""""from_shielded_address":"${material.shieldedAddress.encoded}""""))
-        assertTrue(!disclosureJson.contains("to_shielded_address"))
+        assertEquals(DisclosurePlane.USER, decoded.payload.plane)
+        assertEquals(TransferDisclosurePolicy.AMOUNT_FROM.wireValue, decoded.payload.policy)
+        assertEquals("6", decoded.payload.amount!!.value.toString())
+        assertEquals(material.shieldedAddress.encoded, decoded.payload.fromShieldedAddress)
+        assertNull(decoded.payload.toShieldedAddress)
     }
 
     @Test(expected = ClairveilException::class)
@@ -294,27 +285,22 @@ class ClairveilCoreTest {
         assertArrayEquals(payload.outputs[0].viewTag, payload.viewTags[0])
         assertArrayEquals(payload.outputs[1].viewTag, payload.viewTags[1])
 
-        val plaintext = GoClairveilCompat.asymDecrypt(
-            ciphertext = payload.preparedSelfViewDisclosure.payload,
-            privateScalar = BigInteger(1, material.disclosureKey.toByteArray())
+        val disclosure = core.decodeSelfViewDisclosure(
+            preparedDisclosure = payload.preparedSelfViewDisclosure,
+            disclosureKey = material.disclosureKey
         )
-        val disclosureJson = JSONObject(plaintext.decodeToString())
 
-        assertEquals("v4", disclosureJson.getString("version"))
-        assertEquals("self-view", disclosureJson.getString("plane"))
-        assertEquals(7, disclosureJson.getInt("policy"))
-        assertEquals(0, disclosureJson.getInt("output_index"))
-        assertEquals(payload.outputs[0].commitment.toHex(), disclosureJson.getString("commitment_hex"))
-        assertEquals(payload.preparedSelfViewDisclosure.digest!!.toHex(), disclosureJson.getString("disclosure_digest_hex"))
-        assertEquals("6", disclosureJson.getString("amount"))
-        assertEquals(
-            GoClairveilCompat.canonicalHex(payload.outputs[0].note.assetField),
-            disclosureJson.getString("asset_id_hex")
-        )
-        assertEquals("uclair", disclosureJson.getString("asset_denom"))
-        assertEquals(material.shieldedAddress.encoded, disclosureJson.getString("from_shielded_address"))
-        assertEquals(material.shieldedAddress.encoded, disclosureJson.getString("to_shielded_address"))
-        assertTrue(payload.preparedSelfViewDisclosure.digest != payload.preparedAuditDisclosure.digest)
+        assertEquals(DisclosurePlane.SELF_VIEW, disclosure.payload.plane)
+        assertEquals(TransferDisclosurePolicy.AMOUNT_FROM_TO.wireValue, disclosure.payload.policy)
+        assertEquals(0, disclosure.payload.outputIndex)
+        assertEquals(payload.outputs[0].commitment, disclosure.payload.commitment)
+        assertEquals(payload.preparedSelfViewDisclosure.digest, disclosure.payload.disclosureDigest)
+        assertEquals("6", disclosure.payload.amount!!.value.toString())
+        assertEquals(Bytes32.from(GoClairveilCompat.canonicalBytes(payload.outputs[0].note.assetField)), disclosure.payload.assetId)
+        assertEquals("uclair", disclosure.payload.assetDenom)
+        assertEquals(material.shieldedAddress.encoded, disclosure.payload.fromShieldedAddress)
+        assertEquals(material.shieldedAddress.encoded, disclosure.payload.toShieldedAddress)
+        assertEquals(payload.preparedAuditDisclosure.digest, payload.preparedSelfViewDisclosure.digest)
     }
 
     private fun transferPayload(

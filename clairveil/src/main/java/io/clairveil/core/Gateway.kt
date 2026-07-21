@@ -34,6 +34,11 @@ public data class TransferSubmitRequest(
     public val proofBytes: ByteArray
 )
 
+public data class BatchTransferSubmitRequest(
+    public val payload: PreparedBatchTransferPayload,
+    public val proof: PreparedBatchTransferProof
+)
+
 public data class WithdrawSubmitRequest(
     public val payload: WithdrawPayload,
     public val proofBytes: ByteArray
@@ -60,6 +65,16 @@ public interface ClairveilChainGateway {
         unsupportedGatewayQuery("circuit_config")
     public suspend fun getReserve(denom: String): ReserveState =
         unsupportedGatewayQuery("reserve")
+    public suspend fun getAssetByDenom(canonicalDenom: String): AssetRegistryLookup =
+        unsupportedGatewayQuery("asset_by_denom")
+    public suspend fun getAssetById(assetId: Bytes32): AssetRegistryLookup =
+        unsupportedGatewayQuery("asset_by_id")
+    public suspend fun getCommitmentPathsAtRoot(
+        commitments: List<Bytes32>,
+        root: Bytes32,
+        snapshotHeight: Long
+    ): CommitmentPathsAtRoot =
+        unsupportedGatewayQuery("commitment_paths_at_root")
     public suspend fun scanPrivacy(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
         unsupportedGatewayQuery("privacy_scan")
     public suspend fun scanEvents(cursor: ScanCursor): ScanPage
@@ -67,6 +82,8 @@ public interface ClairveilChainGateway {
         unsupportedGatewayQuery("scan_events")
     public suspend fun submitDeposit(request: DepositSubmitRequest): TxResult
     public suspend fun submitTransfer(request: TransferSubmitRequest): TxResult
+    public suspend fun submitBatchTransfer(request: BatchTransferSubmitRequest): TxResult =
+        unsupportedGatewayQuery("batch_transfer")
     public suspend fun submitWithdraw(request: WithdrawSubmitRequest): TxResult
     public suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult =
         throw ClairveilException(

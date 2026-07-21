@@ -27,7 +27,7 @@ public data class ClairveilNote(
         recipient.viewPublicKey?.x ?: BigInteger.ZERO,
     public val receiverViewPubKeyY: BigInteger =
         recipient.viewPublicKey?.y ?: BigInteger.ZERO,
-    public val assetField: BigInteger = GoClairveilCompat.hashString(assetId.value),
+    public val assetField: BigInteger = GoClairveilCompat.assetIdField(assetId.value),
     public val randomness: BigInteger = BigInteger(1, rho.toByteArray()).mod(GoClairveilCompat.fieldModulus)
 ) {
     init {
@@ -38,7 +38,7 @@ public data class ClairveilNote(
 }
 
 public fun ClairveilNote.matchesAssetId(assetId: AssetId): Boolean =
-    this.assetId == assetId || assetField == GoClairveilCompat.hashString(assetId.value)
+    this.assetId == assetId || assetField == GoClairveilCompat.assetIdField(assetId.value)
 
 public fun ClairveilNote.withResolvedAssetId(assetId: AssetId): ClairveilNote =
     if (matchesAssetId(assetId) && this.assetId != assetId) {
@@ -80,18 +80,7 @@ public object ClairveilNoteCodec {
     private const val ENCRYPTED_MAGIC = 0x43564531
 
     public fun encode(note: ClairveilNote): ByteArray {
-        return GoClairveilCompat.noteToJson(
-            GoPlainNote(
-                receiverSpendPubKeyX = note.receiverSpendPubKeyX,
-                receiverSpendPubKeyY = note.receiverSpendPubKeyY,
-                receiverViewPubKeyX = note.receiverViewPubKeyX,
-                receiverViewPubKeyY = note.receiverViewPubKeyY,
-                amount = note.amount.value,
-                assetId = note.assetField,
-                randomness = note.randomness,
-                memo = note.memo.orEmpty()
-            )
-        )
+        return FixedPayloadV1.encodeNotePlaintextV1(note)
     }
 
     private fun encodeLegacy(note: ClairveilNote): ByteArray {
@@ -181,8 +170,17 @@ public object ClairveilNoteCodec {
     }
 
     public fun encodeEncrypted(note: EncryptedNote): ByteArray {
-        return note.ephemeralPublicKey?.toByteArray()?.let { it + note.nonce + note.ciphertext }
+        val raw = note.ephemeralPublicKey?.toByteArray()?.let { it + note.nonce + note.ciphertext }
             ?: (note.nonce + note.ciphertext)
+        val kind = if (note.ephemeralPublicKey == null) {
+            EncryptedEnvelopeKindV1.DEPOSIT_NOTE
+        } else {
+            EncryptedEnvelopeKindV1.TRANSFER_NOTE
+        }
+        if (raw.size != kind.ciphertextSize) {
+            return encodeEncryptedLegacy(note)
+        }
+        return FixedPayloadV1.wrapEncryptedEnvelope(kind, raw)
     }
 
     private fun encodeEncryptedLegacy(note: EncryptedNote): ByteArray {
@@ -201,14 +199,12 @@ public object ClairveilNoteCodec {
     }
 
     public fun decodeEncrypted(bytes: ByteArray): EncryptedNote {
+        val unwrapped = FixedPayloadV1.tryUnwrapEncryptedEnvelope(bytes, EncryptedEnvelopeKindV1.DEPOSIT_NOTE)
+        if (unwrapped != null) {
+            return decodeRawDepositEncrypted(unwrapped)
+        }
         if (bytes.size > EncryptedNote.NONCE_SIZE + 16 && !bytes.copyOfRange(0, 4).contentEquals(intMagic(ENCRYPTED_MAGIC))) {
-            return EncryptedNote(
-                version = ClairveilProtocol.NOTE_VERSION,
-                recipientKey = Bytes32.from(ByteArray(Bytes32.SIZE)),
-                keySalt = Bytes32.from(ByteArray(Bytes32.SIZE)),
-                nonce = bytes.copyOfRange(0, EncryptedNote.NONCE_SIZE),
-                ciphertext = bytes.copyOfRange(EncryptedNote.NONCE_SIZE, bytes.size)
-            )
+            return decodeRawDepositEncrypted(bytes)
         }
         return try {
             DataInputStream(ByteArrayInputStream(bytes)).use { data ->
@@ -244,6 +240,27 @@ public object ClairveilNoteCodec {
     }
 
     public fun decodeEciesEncrypted(bytes: ByteArray): EncryptedNote {
+        val raw = FixedPayloadV1.tryUnwrapEncryptedEnvelope(bytes, EncryptedEnvelopeKindV1.TRANSFER_NOTE) ?: bytes
+        clairveilRequire(raw.size > Bytes32.SIZE + EncryptedNote.NONCE_SIZE + 16, ClairveilErrorCode.INVALID_NOTE) {
+            "Invalid ECIES encrypted note length"
+        }
+        return decodeRawEciesEncrypted(raw)
+    }
+
+    internal fun encodeRawEncrypted(note: EncryptedNote): ByteArray =
+        note.ephemeralPublicKey?.toByteArray()?.let { it + note.nonce + note.ciphertext }
+            ?: (note.nonce + note.ciphertext)
+
+    private fun decodeRawDepositEncrypted(bytes: ByteArray): EncryptedNote =
+        EncryptedNote(
+            version = ClairveilProtocol.NOTE_VERSION,
+            recipientKey = Bytes32.from(ByteArray(Bytes32.SIZE)),
+            keySalt = Bytes32.from(ByteArray(Bytes32.SIZE)),
+            nonce = bytes.copyOfRange(0, EncryptedNote.NONCE_SIZE),
+            ciphertext = bytes.copyOfRange(EncryptedNote.NONCE_SIZE, bytes.size)
+        )
+
+    private fun decodeRawEciesEncrypted(bytes: ByteArray): EncryptedNote {
         clairveilRequire(bytes.size > Bytes32.SIZE + EncryptedNote.NONCE_SIZE + 16, ClairveilErrorCode.INVALID_NOTE) {
             "Invalid ECIES encrypted note length"
         }

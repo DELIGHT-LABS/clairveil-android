@@ -26,7 +26,8 @@ public data class DisclosureV4Payload(
     public val assetId: Bytes32? = null,
     public val assetDenom: String? = null,
     public val fromShieldedAddress: String? = null,
-    public val toShieldedAddress: String? = null
+    public val toShieldedAddress: String? = null,
+    public val disclosureBlinding: Bytes32? = null
 ) {
     init {
         clairveilRequire(version == ClairveilProtocol.DISCLOSURE_PAYLOAD_VERSION, ClairveilErrorCode.INVALID_DISCLOSURE) {
@@ -35,9 +36,11 @@ public data class DisclosureV4Payload(
         clairveilRequire(outputIndex >= 0, ClairveilErrorCode.INVALID_DISCLOSURE) {
             "Disclosure output index must be non-negative"
         }
-        val amountFields = listOf(amount != null, assetId != null, !assetDenom.isNullOrBlank())
-        clairveilRequire(amountFields.all { it } || amountFields.none { it }, ClairveilErrorCode.INVALID_DISCLOSURE) {
-            "Disclosure amount, asset id, and asset denom must be present together"
+        clairveilRequire(amount == null || assetId != null, ClairveilErrorCode.INVALID_DISCLOSURE) {
+            "Disclosure asset id must be present when amount is disclosed"
+        }
+        clairveilRequire(assetDenom.isNullOrBlank() || assetId != null, ClairveilErrorCode.INVALID_DISCLOSURE) {
+            "Disclosure asset id must be present when asset denom is disclosed"
         }
     }
 

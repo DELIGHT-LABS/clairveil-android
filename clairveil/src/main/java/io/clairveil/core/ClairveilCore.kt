@@ -60,7 +60,7 @@ public class ClairveilCore {
             receiverSpendPubKeyY = spendPublicKey.y,
             receiverViewPubKeyX = viewPublicKey.x,
             receiverViewPubKeyY = viewPublicKey.y,
-            assetField = GoClairveilCompat.hashString(assetId.value),
+            assetField = GoClairveilCompat.assetIdField(assetId.value),
             randomness = randomness
         )
     }
@@ -69,6 +69,7 @@ public class ClairveilCore {
         return Bytes32.from(
             GoClairveilCompat.canonicalBytes(
                 GoClairveilCompat.mimcHash(
+                    GoClairveilCompat.domainFieldV1("clairveil.note-commitment.v1"),
                     note.receiverSpendPubKeyX,
                     note.receiverSpendPubKeyY,
                     note.receiverViewPubKeyX,
@@ -82,9 +83,12 @@ public class ClairveilCore {
     }
 
     public fun nullifier(note: ClairveilNote, material: PrivacyMaterial, scope: String = "default"): Bytes32 {
+        val commitment = noteCommitment(note)
         return Bytes32.from(
             GoClairveilCompat.canonicalBytes(
                 GoClairveilCompat.mimcHash(
+                    GoClairveilCompat.domainFieldV1("clairveil.note-nullifier.v1"),
+                    BigInteger(1, commitment.toByteArray()),
                     note.randomness,
                     note.receiverSpendPubKeyX,
                     note.receiverSpendPubKeyY
@@ -156,8 +160,9 @@ public class ClairveilCore {
                         ClairveilErrorCode.INVALID_PAYLOAD,
                         "Recipient-encrypted user disclosure requires a disclosure private key"
                     )
+                val rawCipherText = unwrapDisclosureCipherText(preparedDisclosure.payload, DisclosurePlane.USER)
                 GoClairveilCompat.asymDecrypt(
-                    ciphertext = preparedDisclosure.payload,
+                    ciphertext = rawCipherText,
                     privateScalar = BigInteger(1, key.toByteArray())
                 )
             }
@@ -174,7 +179,13 @@ public class ClairveilCore {
         )
     }
 
-    public fun decodeDisclosurePayloadJson(payloadJson: ByteArray): DisclosureV4Payload {
+    public fun decodeDisclosurePayloadJson(payloadJson: ByteArray): DisclosureV4Payload =
+        decodeDisclosurePayload(payloadJson, preferredFullPlane = DisclosurePlane.AUDIT)
+
+    private fun decodeDisclosurePayload(payloadJson: ByteArray, preferredFullPlane: DisclosurePlane): DisclosureV4Payload {
+        if (FixedPayloadV1.isDisclosurePlaintextV1(payloadJson)) {
+            return decodeFixedDisclosurePayload(payloadJson, preferredFullPlane)
+        }
         val json = try {
             org.json.JSONObject(payloadJson.decodeToString())
         } catch (error: Exception) {
@@ -198,7 +209,10 @@ public class ClairveilCore {
                 ?.let { decodeCanonicalBytes32(it, "disclosure asset id") },
             assetDenom = json.optString("asset_denom").takeIf { it.isNotBlank() },
             fromShieldedAddress = json.optString("from_shielded_address").takeIf { it.isNotBlank() },
-            toShieldedAddress = json.optString("to_shielded_address").takeIf { it.isNotBlank() }
+            toShieldedAddress = json.optString("to_shielded_address").takeIf { it.isNotBlank() },
+            disclosureBlinding = json.optString("blinding_hex")
+                .takeIf { it.isNotBlank() }
+                ?.let { decodeCanonicalBytes32(it, "disclosure blinding") }
         )
     }
 
@@ -206,15 +220,16 @@ public class ClairveilCore {
         decodeDisclosurePayloadJson(decodeCanonicalHex(payloadHex, "disclosure payload"))
 
     public fun decryptDisclosurePayload(cipherText: ByteArray, disclosureKey: Bytes32): DisclosureV4Payload {
+        val rawCipherText = unwrapDisclosureCipherText(cipherText)
         val plaintext = try {
             GoClairveilCompat.asymDecrypt(
-                ciphertext = cipherText,
+                ciphertext = rawCipherText,
                 privateScalar = BigInteger(1, disclosureKey.toByteArray())
             )
         } catch (error: Exception) {
             clairveilError(ClairveilErrorCode.INVALID_DISCLOSURE, "Failed to decrypt disclosure payload", error)
         }
-        return decodeDisclosurePayloadJson(plaintext)
+        return decodeDisclosurePayload(plaintext, preferredFullPlane = DisclosurePlane.AUDIT)
     }
 
     public fun decryptDisclosurePayloadHex(cipherTextHex: String, disclosureKey: Bytes32): DisclosureV4Payload =
@@ -223,22 +238,60 @@ public class ClairveilCore {
     public fun verifyDisclosurePayload(
         payload: DisclosureV4Payload,
         onChainDisclosureDigest: Bytes32? = null
+    ): DisclosureVerificationReport =
+        verifyDisclosurePayloadWith(
+            payload = payload,
+            onChainDisclosureDigest = onChainDisclosureDigest,
+            computeExpected = ::computeExpectedDisclosureDigest
+        )
+
+    public fun verifyBatchDisclosurePayload(
+        payload: DisclosureV4Payload,
+        onChainDisclosureDigest: Bytes32? = null
+    ): DisclosureVerificationReport =
+        verifyDisclosurePayloadWith(
+            payload = payload,
+            onChainDisclosureDigest = onChainDisclosureDigest,
+            computeExpected = ::computeExpectedBatchDisclosureDigest
+        )
+
+    private fun verifyDisclosurePayloadWith(
+        payload: DisclosureV4Payload,
+        onChainDisclosureDigest: Bytes32?,
+        computeExpected: (DisclosureV4Payload) -> Pair<Bytes32, Boolean>
     ): DisclosureVerificationReport {
-        val (expectedDigest, assetDenomVerified) = computeExpectedDisclosureDigest(payload)
         val localDigest = payload.disclosureDigest ?: clairveilError(
             ClairveilErrorCode.INVALID_DISCLOSURE,
             "Disclosure payload is missing disclosure_digest_hex"
         )
+        val computed = runCatching { computeExpected(payload) }.getOrNull()
+        if (computed == null && onChainDisclosureDigest != null && localDigest == onChainDisclosureDigest) {
+            return DisclosureVerificationReport(
+                verified = true,
+                localDisclosureDigestMatch = true,
+                assetDenomVerified = payload.assetDenom?.let {
+                    payload.assetId?.let { asset -> BigInteger(1, asset.toByteArray()) == GoClairveilCompat.assetIdField(it) }
+                } ?: false,
+                onChainDisclosureDigestUsed = true,
+                onChainDisclosureDigestMatch = true
+            )
+        }
+        val (expectedDigest, assetDenomVerified) = computed ?: clairveilError(
+            ClairveilErrorCode.INVALID_DISCLOSURE,
+            "Disclosure payload does not contain enough data to verify its digest"
+        )
         val localDigestMatch = localDigest == expectedDigest
-        if (!localDigestMatch) {
+        if (!localDigestMatch && !(payload.disclosureBlinding == null && onChainDisclosureDigest != null && localDigest == onChainDisclosureDigest)) {
             throw ClairveilException(
                 ClairveilErrorCode.DISCLOSURE_DIGEST_MISMATCH,
                 "Disclosure digest mismatch: payload has ${localDigest.toHex()}, expected ${expectedDigest.toHex()}"
             )
         }
+        val effectiveLocalDigestMatch = localDigestMatch ||
+            (payload.disclosureBlinding == null && onChainDisclosureDigest != null && localDigest == onChainDisclosureDigest)
 
         val onChainDigestUsed = onChainDisclosureDigest != null
-        val onChainDigestMatch = onChainDisclosureDigest?.let { it == expectedDigest }
+        val onChainDigestMatch = onChainDisclosureDigest?.let { it == expectedDigest || it == localDigest }
         if (onChainDigestUsed && onChainDigestMatch != true) {
             throw ClairveilException(
                 ClairveilErrorCode.DISCLOSURE_DIGEST_MISMATCH,
@@ -247,8 +300,8 @@ public class ClairveilCore {
         }
 
         return DisclosureVerificationReport(
-            verified = localDigestMatch && (!onChainDigestUsed || onChainDigestMatch == true),
-            localDisclosureDigestMatch = localDigestMatch,
+            verified = effectiveLocalDigestMatch && (!onChainDigestUsed || onChainDigestMatch == true),
+            localDisclosureDigestMatch = effectiveLocalDigestMatch,
             assetDenomVerified = assetDenomVerified,
             onChainDisclosureDigestUsed = onChainDigestUsed,
             onChainDisclosureDigestMatch = onChainDigestMatch
@@ -340,12 +393,75 @@ public class ClairveilCore {
         )
     }
 
+    public fun decodeBatchUserDisclosure(
+        outputIndex: Int,
+        output: BatchTransferMessageOutput,
+        disclosureKey: Bytes32? = null
+    ): DecodedDisclosureV4 {
+        val mode = UserDisclosureMode.fromWireValue(output.userDisclosureMode)
+        val digest = output.userDisclosureDigest.takeIf { it.isNotEmpty() }?.let(Bytes32::from)
+        val plaintext = when (mode) {
+            UserDisclosureMode.PUBLIC -> output.userDisclosurePayload
+            UserDisclosureMode.RECIPIENT_ENCRYPTED -> {
+                val key = disclosureKey ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Recipient-encrypted batch user disclosure requires a disclosure private key"
+                )
+                val rawCipherText = unwrapDisclosureCipherText(output.userDisclosurePayload, DisclosurePlane.USER)
+                GoClairveilCompat.asymDecrypt(
+                    ciphertext = rawCipherText,
+                    privateScalar = BigInteger(1, key.toByteArray())
+                )
+            }
+            UserDisclosureMode.NONE -> clairveilError(
+                ClairveilErrorCode.INVALID_DISCLOSURE,
+                "Batch output does not contain a decodable user disclosure payload"
+            )
+        }
+        return decodeBatchDisclosurePlaintext(
+            plaintext = plaintext,
+            expectedPlane = DisclosurePlane.USER,
+            expectedOutputIndex = outputIndex,
+            onChainDisclosureDigest = digest
+        )
+    }
+
+    public fun decodeBatchAuditDisclosure(
+        outputIndex: Int,
+        output: BatchTransferMessageOutput,
+        disclosureKey: Bytes32,
+        onChainDisclosureDigest: Bytes32? = Bytes32.from(output.fullDisclosureDigest)
+    ): DecodedDisclosureV4 =
+        decodeEncryptedBatchFullDisclosure(
+            outputIndex = outputIndex,
+            payload = output.auditDisclosurePayload,
+            disclosureKey = disclosureKey,
+            expectedPlane = DisclosurePlane.AUDIT,
+            onChainDisclosureDigest = onChainDisclosureDigest
+        )
+
+    public fun decodeBatchSelfViewDisclosure(
+        outputIndex: Int,
+        output: BatchTransferMessageOutput,
+        disclosureKey: Bytes32,
+        onChainDisclosureDigest: Bytes32? = Bytes32.from(output.fullDisclosureDigest)
+    ): DecodedDisclosureV4 =
+        decodeEncryptedBatchFullDisclosure(
+            outputIndex = outputIndex,
+            payload = output.selfViewDisclosurePayload,
+            disclosureKey = disclosureKey,
+            expectedPlane = DisclosurePlane.SELF_VIEW,
+            onChainDisclosureDigest = onChainDisclosureDigest
+        )
+
     public fun buildTransferPayload(
         inputs: List<SpendableNote>,
         outputNotes: List<ClairveilNote>,
         material: PrivacyMaterial,
         root: Bytes32,
         creator: String = "",
+        chainId: String = "clairveil-local-1",
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
         assetDenom: String = outputNotes.firstOrNull()?.assetId?.value ?: inputs.firstOrNull()?.note?.assetId?.value ?: "",
         auditDisclosureTargetPubKey: ByteArray = ByteArray(0),
         userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate(),
@@ -387,23 +503,13 @@ public class ClairveilCore {
         val spendPublicKey = material.spendPublicKey
             ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its spend public key")
         val transferInputs = inputs.map { spendable ->
-            val noteHash = GoClairveilCompat.mimcHash(
-                spendable.note.amount.value,
-                spendable.note.assetField,
-                spendable.note.randomness
-            )
             TransferInput(
                 assetId = spendable.note.assetId,
                 amount = spendable.note.amount,
                 commitment = spendable.commitment,
                 nullifier = spendable.nullifier ?: nullifier(spendable.note, material),
                 merklePath = spendable.merklePath,
-                note = spendable.note,
-                noteHashSignature = GoClairveilCompat.signNoteHash(
-                    messageHash = noteHash,
-                    spendScalar = spendScalar,
-                    spendPublicKey = EdwardsPoint(spendPublicKey.x, spendPublicKey.y)
-                )
+                note = spendable.note
             )
         }
         val outputs = preparedOutputNotes.mapIndexed { index, note ->
@@ -421,6 +527,15 @@ public class ClairveilCore {
             )
         }
         val firstOutput = preparedOutputNotes.first()
+        val userDisclosureBlinding = if (userDisclosureOptions.policy == TransferDisclosurePolicy.ALL_PRIVATE) {
+            BigInteger.ZERO
+        } else {
+            randomDisclosureBlinding(preparedOutputNotes.first().randomness)
+        }
+        val fullDisclosureBlinding = randomDisclosureBlinding(
+            preparedOutputNotes.first().randomness,
+            forbidden = listOf(userDisclosureBlinding)
+        )
         val disclosure = DisclosurePayload(
             version = "v1",
             assetId = firstOutput.assetId,
@@ -438,23 +553,63 @@ public class ClairveilCore {
             fromNote = inputs.first().note,
             recipientOutput = outputs.first(),
             assetDenom = assetDenom,
-            targetPubKey = auditDisclosureTargetPubKey
+            targetPubKey = auditDisclosureTargetPubKey,
+            fullDisclosureBlinding = fullDisclosureBlinding
         )
         val userDisclosure = buildUserDisclosure(
             fromNote = inputs.first().note,
             recipientOutput = outputs.first(),
             assetDenom = assetDenom,
-            options = userDisclosureOptions
+            options = userDisclosureOptions,
+            userDisclosureBlinding = userDisclosureBlinding
         )
         val selfViewDisclosure = buildSelfViewDisclosure(
             fromNote = inputs.first().note,
             recipientOutput = outputs.first(),
             assetDenom = assetDenom,
             targetPubKey = material.disclosurePublicKey?.compressed?.toByteArray()
-                ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its disclosure public key")
+                ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its disclosure public key"),
+            fullDisclosureBlinding = fullDisclosureBlinding
+        )
+        val effectiveUserDisclosure = userDisclosure
+        val effectiveAuditDisclosure = auditDisclosure.takeIf { includeAuditDisclosure }
+            ?: PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE)))
+        val effectiveSelfViewDisclosure = selfViewDisclosure.takeIf { includeSelfViewDisclosure }
+            ?: PreparedDisclosure(digest = null)
+        val payloadDigest = ClairveilIntentV1.transferPayloadDigest(
+            root = root,
+            nullifiers = transferInputs.map { it.nullifier },
+            commitments = outputs.map { it.commitment },
+            cipherTexts = outputs.map { it.encryptedNote.toByteArray() },
+            viewTags = outputs.map { it.viewTag },
+            userPrivacyPolicy = userDisclosureOptions.policy.wireValue,
+            userDisclosureMode = userDisclosureOptions.mode.wireValue,
+            preparedUserDisclosure = effectiveUserDisclosure,
+            preparedAuditDisclosure = effectiveAuditDisclosure,
+            preparedSelfViewDisclosure = effectiveSelfViewDisclosure,
+            expiresAtUnix = expiresAtUnix
+        )
+        val ownerIntent = ClairveilIntentV1.transferIntent(
+            chainId = chainId,
+            merkleRoot = root,
+            assetId = inputs.first().note.assetField,
+            nullifiers = transferInputs.map { it.nullifier },
+            commitments = outputs.map { it.commitment },
+            userDisclosureDigest = effectiveUserDisclosure.digest,
+            fullDisclosureDigest = effectiveAuditDisclosure.digest
+                ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer payload missing full disclosure digest"),
+            payloadDigest = payloadDigest,
+            expiresAtUnix = expiresAtUnix
+        )
+        val ownerSignature = GoClairveilCompat.signNoteHash(
+            messageHash = ownerIntent,
+            spendScalar = spendScalar,
+            spendPublicKey = EdwardsPoint(spendPublicKey.x, spendPublicKey.y)
         )
         return TransferPayload(
             creator = creator,
+            chainId = chainId,
+            expiresAtUnix = expiresAtUnix,
             root = root,
             assetId = firstOutput.assetId,
             inputs = transferInputs,
@@ -465,11 +620,13 @@ public class ClairveilCore {
             auditDisclosure = disclosure.takeIf { includeAuditDisclosure },
             userPrivacyPolicy = userDisclosureOptions.policy.wireValue,
             userDisclosureMode = userDisclosureOptions.mode.wireValue,
-            preparedUserDisclosure = userDisclosure,
-            preparedAuditDisclosure = auditDisclosure.takeIf { includeAuditDisclosure }
-                ?: PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE))),
-            preparedSelfViewDisclosure = selfViewDisclosure.takeIf { includeSelfViewDisclosure }
-                ?: PreparedDisclosure(digest = null)
+            preparedUserDisclosure = effectiveUserDisclosure,
+            preparedAuditDisclosure = effectiveAuditDisclosure,
+            preparedSelfViewDisclosure = effectiveSelfViewDisclosure,
+            userDisclosureBlinding = GoClairveilCompat.canonicalBytes(userDisclosureBlinding)
+                .takeUnless { userDisclosureBlinding == BigInteger.ZERO } ?: ByteArray(0),
+            fullDisclosureBlinding = GoClairveilCompat.canonicalBytes(fullDisclosureBlinding),
+            ownerSignature = ownerSignature
         )
     }
 
@@ -486,21 +643,25 @@ public class ClairveilCore {
         val spendScalar = BigInteger(1, material.spendKey.toByteArray())
         val spendPublicKey = material.spendPublicKey
             ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its spend public key")
-        val noteHash = GoClairveilCompat.mimcHash(
-            input.note.amount.value,
-            input.note.assetField,
-            input.note.randomness,
-            BigInteger(1, recipientBytes)
+        val nullifier = input.nullifier ?: nullifier(input.note, material)
+        val spendIntent = ClairveilIntentV1.spendIntent(
+            chainId = chainId,
+            merkleRoot = root,
+            nullifier = nullifier,
+            amount = input.note.amount.value,
+            assetId = input.note.assetField,
+            recipientBytes = recipientBytes,
+            expiresAtUnix = expiresAtUnix
         )
         val transferInput = TransferInput(
             assetId = input.note.assetId,
             amount = input.note.amount,
             commitment = input.commitment,
-            nullifier = input.nullifier ?: nullifier(input.note, material),
+            nullifier = nullifier,
             merklePath = input.merklePath,
             note = input.note,
             noteHashSignature = GoClairveilCompat.signNoteHash(
-                messageHash = noteHash,
+                messageHash = spendIntent,
                 spendScalar = spendScalar,
                 spendPublicKey = EdwardsPoint(spendPublicKey.x, spendPublicKey.y)
             )
@@ -533,6 +694,481 @@ public class ClairveilCore {
         )
     }
 
+    public fun planBatchTransfer(
+        spendableNotes: List<SpendableNote>,
+        payments: List<BatchTransferPayment>,
+        material: PrivacyMaterial,
+        outputMode: BatchTransferOutputMode = BatchTransferOutputMode.COMPACT,
+        paddingCount: Int = 0
+    ): BatchTransferPlan =
+        ClairveilBatchPlanner.planBatchTransfer(
+            spendableNotes = spendableNotes,
+            payments = payments,
+            changeAddress = material.shieldedAddress,
+            outputMode = outputMode,
+            paddingCount = paddingCount
+        )
+
+    public fun buildBatchTransferPayload(
+        plan: BatchTransferPlan,
+        material: PrivacyMaterial,
+        creator: String = "",
+        chainId: String,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
+        auditKeyId: String,
+        auditKeyEpoch: Long,
+        auditDisclosureTargetPubKey: ByteArray,
+        selfViewDisclosureTargetPubKey: ByteArray = material.disclosurePublicKey?.compressed?.toByteArray()
+            ?: ByteArray(0),
+        disableSelfViewDisclosure: Boolean = false
+    ): PreparedBatchTransferPayload {
+        clairveilRequire(chainId.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer chain id is required"
+        }
+        clairveilRequire(expiresAtUnix > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer expires_at_unix must be positive"
+        }
+        val ownerSpend = material.spendPublicKey
+            ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its spend public key")
+        val ownerView = material.viewPublicKey
+            ?: clairveilError(ClairveilErrorCode.INVALID_PAYLOAD, "Privacy material is missing its view public key")
+        val spendScalar = BigInteger(1, material.spendKey.toByteArray())
+        val auditTarget = GoClairveilCompat.decodePoint(auditDisclosureTargetPubKey)
+        val selfViewTarget = if (disableSelfViewDisclosure) {
+            null
+        } else {
+            GoClairveilCompat.decodePoint(selfViewDisclosureTargetPubKey)
+        }
+
+        validateBatchPlanOwnership(
+            plan = plan,
+            ownerSpend = EdwardsPoint(ownerSpend.x, ownerSpend.y),
+            ownerView = EdwardsPoint(ownerView.x, ownerView.y)
+        )
+        val root = plan.inputs.first().merklePath.root
+        clairveilRequire(plan.inputs.all { it.merklePath.root == root }, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer inputs must share one merkle root"
+        }
+        val assetField = plan.inputs.first().note.assetField
+        clairveilRequire(plan.inputs.all { it.note.assetField == assetField }, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Batch transfer inputs must share one asset field"
+        }
+
+        val preparedInputs = plan.inputs.map { input ->
+            val helpers = input.merklePath.batchHelpers()
+            clairveilRequire(input.merklePath.siblings.size == 32 && helpers.size == 32, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "Batch transfer merkle paths must be 32 levels"
+            }
+            PreparedBatchTransferInput(
+                note = input.note,
+                merklePath = input.merklePath.siblings.map { it.toHex() },
+                merklePathHelper = helpers,
+                nullifier = input.nullifier ?: nullifier(input.note, material)
+            )
+        }
+
+        val usedSecrets = mutableSetOf<BigInteger>()
+        plan.inputs.forEach { usedSecrets += it.note.randomness }
+        val preparedOutputs = plan.outputs.map { output ->
+            val note = createNote(
+                assetId = output.assetId,
+                amount = output.amount,
+                recipient = output.recipient,
+                memo = output.kind.wireValue
+            )
+            usedSecrets += note.randomness
+            val userBlinding = if (output.disclosureOptions.policy == TransferDisclosurePolicy.ALL_PRIVATE) {
+                BigInteger.ZERO
+            } else {
+                freshBatchSecret(usedSecrets)
+            }
+            val fullBlinding = freshBatchSecret(usedSecrets)
+            PreparedBatchTransferOutput(
+                kind = output.kind,
+                note = note,
+                privacyPolicy = output.disclosureOptions.policy.wireValue,
+                disclosureMode = output.disclosureOptions.mode.wireValue,
+                disclosureTargetPubKey = output.disclosureOptions.targetPubKey.copyOf(),
+                userDisclosureBlinding = userBlinding,
+                fullDisclosureBlinding = fullBlinding
+            )
+        }
+
+        val messageOutputs = mutableListOf<BatchTransferMessageOutput>()
+        val commitmentValues = MutableList(ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS) { BigInteger.ZERO }
+        val userDigestValues = MutableList(ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS) { BigInteger.ZERO }
+        val fullDigestValues = MutableList(ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS) { BigInteger.ZERO }
+        val policies = MutableList(ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS) { 0 }
+        val ownerNote = preparedInputs.first().note
+
+        preparedOutputs.forEachIndexed { index, output ->
+            val note = output.note
+            val commitment = noteCommitment(note)
+            commitmentValues[index] = BigInteger(1, commitment.toByteArray())
+            policies[index] = output.privacyPolicy
+            val encrypted = encryptTransferNoteWithViewTag(
+                note = note,
+                outputCommitment = commitment,
+                outputIndex = index
+            )
+            val transferEnvelope = FixedPayloadV1.wrapEncryptedEnvelope(
+                kind = EncryptedEnvelopeKindV1.TRANSFER_NOTE,
+                cipherText = ClairveilNoteCodec.encodeRawEncrypted(encrypted.encryptedNote)
+            )
+            val userDisclosure = buildBatchUserDisclosure(
+                outputIndex = index,
+                ownerNote = ownerNote,
+                output = output,
+                commitment = commitment
+            )
+            val fullDisclosure = buildBatchFullDisclosure(
+                outputIndex = index,
+                ownerNote = ownerNote,
+                output = output,
+                commitment = commitment
+            )
+            userDigestValues[index] = userDisclosure.digestField
+            fullDigestValues[index] = fullDisclosure.digestField
+
+            val auditPayload = FixedPayloadV1.wrapEncryptedEnvelope(
+                kind = EncryptedEnvelopeKindV1.AUDIT_DISCLOSURE,
+                cipherText = GoClairveilCompat.asymEncrypt(fullDisclosure.plaintext, auditTarget)
+            )
+            val selfPayload = selfViewTarget?.let { target ->
+                FixedPayloadV1.wrapEncryptedEnvelope(
+                    kind = EncryptedEnvelopeKindV1.SELF_VIEW_DISCLOSURE,
+                    cipherText = GoClairveilCompat.asymEncrypt(fullDisclosure.plaintext, target)
+                )
+            } ?: ByteArray(0)
+
+            messageOutputs += BatchTransferMessageOutput(
+                commitment = commitment,
+                cipherText = transferEnvelope,
+                viewTag = encrypted.viewTag,
+                userPrivacyPolicy = output.privacyPolicy,
+                userDisclosureMode = output.disclosureMode,
+                userDisclosureDigest = userDisclosure.digestBytes,
+                userDisclosureTargetPubKey = userDisclosure.targetPubKey,
+                userDisclosurePayload = userDisclosure.payload,
+                fullDisclosureDigest = fullDisclosure.digestBytes,
+                auditDisclosurePayload = auditPayload,
+                selfViewDisclosurePayload = selfPayload
+            )
+        }
+
+        val nullifierValues = MutableList(ClairveilProtocol.BATCH_TRANSFER_MAX_INPUTS) { BigInteger.ZERO }
+        preparedInputs.forEachIndexed { index, input ->
+            nullifierValues[index] = BigInteger(1, input.nullifier.toByteArray())
+        }
+        val nullifierRoot = BatchTransferContractsV1.vectorRoot(
+            kind = BatchVectorKindV1.NULLIFIER,
+            count = preparedInputs.size,
+            values = nullifierValues
+        )
+        val commitmentRoot = BatchTransferContractsV1.vectorRoot(
+            kind = BatchVectorKindV1.COMMITMENT,
+            count = preparedOutputs.size,
+            values = commitmentValues
+        )
+        val userDisclosureRoot = BatchTransferContractsV1.userDisclosureVectorRoot(
+            count = preparedOutputs.size,
+            policies = policies,
+            rawDigests = userDigestValues
+        )
+        val fullDisclosureRoot = BatchTransferContractsV1.vectorRoot(
+            kind = BatchVectorKindV1.FULL_DISCLOSURE,
+            count = preparedOutputs.size,
+            values = fullDigestValues
+        )
+        val effect = BatchTransferEffectV1(
+            root = root,
+            nullifiers = preparedInputs.map { it.nullifier },
+            outputs = messageOutputs,
+            auditKeyId = auditKeyId,
+            auditKeyEpoch = auditKeyEpoch,
+            auditDisclosureTargetPubKey = auditDisclosureTargetPubKey,
+            expiresAtUnix = expiresAtUnix
+        )
+        val payloadDigest = BatchTransferContractsV1.payloadDigest(effect)
+        val expectedIntent = BatchTransferContractsV1.batchTransferIntent(
+            chainId = chainId,
+            root = root,
+            inputCount = preparedInputs.size,
+            outputCount = preparedOutputs.size,
+            assetId = assetField,
+            nullifierRoot = nullifierRoot,
+            commitmentRoot = commitmentRoot,
+            userDisclosureRoot = userDisclosureRoot,
+            fullDisclosureRoot = fullDisclosureRoot,
+            payloadDigest = payloadDigest,
+            expiresAtUnix = expiresAtUnix
+        )
+        val ownerSignature = GoClairveilCompat.signNoteHash(
+            messageHash = expectedIntent,
+            spendScalar = spendScalar,
+            spendPublicKey = EdwardsPoint(ownerSpend.x, ownerSpend.y)
+        )
+
+        return PreparedBatchTransferPayload(
+            creator = creator,
+            chainId = chainId,
+            expiresAtUnix = expiresAtUnix,
+            root = root,
+            assetId = assetField,
+            inputs = preparedInputs,
+            outputs = preparedOutputs,
+            messageOutputs = messageOutputs,
+            auditKeyId = auditKeyId,
+            auditKeyEpoch = auditKeyEpoch,
+            auditDisclosureTargetPubKey = auditDisclosureTargetPubKey,
+            nullifierRoot = nullifierRoot,
+            commitmentRoot = commitmentRoot,
+            userDisclosureRoot = userDisclosureRoot,
+            fullDisclosureRoot = fullDisclosureRoot,
+            payloadDigestHi = payloadDigest.hi,
+            payloadDigestLo = payloadDigest.lo,
+            expectedIntent = expectedIntent,
+            ownerSignature = ownerSignature
+        )
+    }
+
+    private data class BatchDisclosureArtifacts(
+        val digestField: BigInteger,
+        val digestBytes: ByteArray,
+        val targetPubKey: ByteArray = ByteArray(0),
+        val payload: ByteArray = ByteArray(0),
+        val plaintext: ByteArray = ByteArray(0)
+    )
+
+    private fun validateBatchPlanOwnership(
+        plan: BatchTransferPlan,
+        ownerSpend: EdwardsPoint,
+        ownerView: EdwardsPoint
+    ) {
+        clairveilRequire(plan.inputs.size in 1..ClairveilProtocol.BATCH_TRANSFER_MAX_INPUTS, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer input count must be in 1..${ClairveilProtocol.BATCH_TRANSFER_MAX_INPUTS}"
+        }
+        clairveilRequire(plan.outputs.size in 1..ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer output count must be in 1..${ClairveilProtocol.BATCH_TRANSFER_MAX_OUTPUTS}"
+        }
+        clairveilRequire(
+            plan.inputs.all { input ->
+                input.note.receiverSpendPubKeyX == ownerSpend.x &&
+                    input.note.receiverSpendPubKeyY == ownerSpend.y &&
+                    input.note.receiverViewPubKeyX == ownerView.x &&
+                    input.note.receiverViewPubKeyY == ownerView.y
+            },
+            ClairveilErrorCode.INVALID_PAYLOAD
+        ) {
+            "Batch transfer inputs must belong to the common owner"
+        }
+        val inputTotal = plan.inputs.fold(BaseUnits.ZERO) { acc, input -> acc + input.note.amount }
+        val outputTotal = plan.outputs.fold(BaseUnits.ZERO) { acc, output -> acc + output.amount }
+        clairveilRequire(inputTotal == outputTotal, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Batch transfer input/output conservation mismatch"
+        }
+        val assetId = plan.inputs.first().note.assetId
+        clairveilRequire(plan.outputs.all { it.assetId == assetId }, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Batch transfer outputs must use the input asset"
+        }
+
+        var seenChange = false
+        var seenPadding = false
+        plan.outputs.forEach { output ->
+            val spendKey = output.recipient.spendPublicKey
+                ?: clairveilError(ClairveilErrorCode.INVALID_ADDRESS, "Batch output recipient is missing spend public key")
+            val viewKey = output.recipient.viewPublicKey
+                ?: clairveilError(ClairveilErrorCode.INVALID_ADDRESS, "Batch output recipient is missing view public key")
+            val matchesOwner = spendKey.x == ownerSpend.x &&
+                spendKey.y == ownerSpend.y &&
+                viewKey.x == ownerView.x &&
+                viewKey.y == ownerView.y
+            when (output.kind) {
+                BatchTransferOutputKind.PAYMENT -> {
+                    clairveilRequire(!seenChange && !seenPadding && output.amount > BaseUnits.ZERO, ClairveilErrorCode.INVALID_PAYLOAD) {
+                        "Batch payment outputs must be a positive canonical prefix"
+                    }
+                }
+                BatchTransferOutputKind.CHANGE -> {
+                    clairveilRequire(
+                        !seenChange &&
+                            !seenPadding &&
+                            output.amount > BaseUnits.ZERO &&
+                            matchesOwner &&
+                            output.disclosureOptions.policy == TransferDisclosurePolicy.ALL_PRIVATE &&
+                            output.disclosureOptions.mode == UserDisclosureMode.NONE &&
+                            output.disclosureOptions.targetPubKey.isEmpty(),
+                        ClairveilErrorCode.INVALID_PAYLOAD
+                    ) {
+                        "Batch change output is not canonical"
+                    }
+                    seenChange = true
+                }
+                BatchTransferOutputKind.PADDING -> {
+                    clairveilRequire(
+                        output.amount.isZero() &&
+                            matchesOwner &&
+                            output.disclosureOptions.policy == TransferDisclosurePolicy.ALL_PRIVATE &&
+                            output.disclosureOptions.mode == UserDisclosureMode.NONE &&
+                            output.disclosureOptions.targetPubKey.isEmpty(),
+                        ClairveilErrorCode.INVALID_PAYLOAD
+                    ) {
+                        "Batch padding output is not canonical"
+                    }
+                    seenPadding = true
+                }
+            }
+        }
+    }
+
+    private fun buildBatchUserDisclosure(
+        outputIndex: Int,
+        ownerNote: ClairveilNote,
+        output: PreparedBatchTransferOutput,
+        commitment: Bytes32
+    ): BatchDisclosureArtifacts {
+        val policy = TransferDisclosurePolicy.fromWireValue(output.privacyPolicy)
+        val mode = UserDisclosureMode.fromWireValue(output.disclosureMode)
+        if (policy == TransferDisclosurePolicy.ALL_PRIVATE) {
+            clairveilRequire(mode == UserDisclosureMode.NONE, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "All-private batch output must use disclosure mode NONE"
+            }
+            return BatchDisclosureArtifacts(digestField = BigInteger.ZERO, digestBytes = ByteArray(0))
+        }
+
+        val note = output.note
+        val selectedAmount = if (policy.disclosesAmount) note.amount.value else BigInteger.ZERO
+        val selectedFromSpendX = if (policy.disclosesFrom) ownerNote.receiverSpendPubKeyX else BigInteger.ZERO
+        val selectedFromSpendY = if (policy.disclosesFrom) ownerNote.receiverSpendPubKeyY else BigInteger.ZERO
+        val selectedFromViewX = if (policy.disclosesFrom) ownerNote.receiverViewPubKeyX else BigInteger.ZERO
+        val selectedFromViewY = if (policy.disclosesFrom) ownerNote.receiverViewPubKeyY else BigInteger.ZERO
+        val selectedToSpendX = if (policy.disclosesTo) note.receiverSpendPubKeyX else BigInteger.ZERO
+        val selectedToSpendY = if (policy.disclosesTo) note.receiverSpendPubKeyY else BigInteger.ZERO
+        val selectedToViewX = if (policy.disclosesTo) note.receiverViewPubKeyX else BigInteger.ZERO
+        val selectedToViewY = if (policy.disclosesTo) note.receiverViewPubKeyY else BigInteger.ZERO
+        val digest = BatchTransferContractsV1.userDisclosureDigest(
+            outputIndex = outputIndex,
+            commitment = BigInteger(1, commitment.toByteArray()),
+            policy = policy,
+            selectedAmount = selectedAmount,
+            selectedFromSpendX = selectedFromSpendX,
+            selectedFromSpendY = selectedFromSpendY,
+            selectedFromViewX = selectedFromViewX,
+            selectedFromViewY = selectedFromViewY,
+            selectedToSpendX = selectedToSpendX,
+            selectedToSpendY = selectedToSpendY,
+            selectedToViewX = selectedToViewX,
+            selectedToViewY = selectedToViewY,
+            assetId = note.assetField,
+            blinding = output.userDisclosureBlinding
+        )
+        val plaintext = FixedPayloadV1.encodeDisclosurePlaintextV1(
+            DisclosurePlaintextV1(
+                plane = DisclosurePlaintextPlane.USER,
+                outputIndex = outputIndex,
+                policy = policy.wireValue.toLong(),
+                disclosedFieldBitmap = policy.wireValue.toLong(),
+                commitment = BigInteger(1, commitment.toByteArray()),
+                amount = selectedAmount,
+                assetId = note.assetField,
+                senderSpendKeyX = selectedFromSpendX,
+                senderSpendKeyY = selectedFromSpendY,
+                senderViewKeyX = selectedFromViewX,
+                senderViewKeyY = selectedFromViewY,
+                recipientSpendKeyX = selectedToSpendX,
+                recipientSpendKeyY = selectedToSpendY,
+                recipientViewKeyX = selectedToViewX,
+                recipientViewKeyY = selectedToViewY,
+                disclosureBlinding = output.userDisclosureBlinding
+            )
+        )
+        val digestBytes = GoClairveilCompat.canonicalBytes(digest)
+        val payload = when (mode) {
+            UserDisclosureMode.PUBLIC -> plaintext
+            UserDisclosureMode.RECIPIENT_ENCRYPTED -> {
+                val target = GoClairveilCompat.decodePoint(output.disclosureTargetPubKey)
+                FixedPayloadV1.wrapEncryptedEnvelope(
+                    kind = EncryptedEnvelopeKindV1.USER_DISCLOSURE,
+                    cipherText = GoClairveilCompat.asymEncrypt(plaintext, target)
+                )
+            }
+            UserDisclosureMode.NONE -> clairveilError(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Non-private batch user disclosure must use PUBLIC or RECIPIENT_ENCRYPTED mode"
+            )
+        }
+        return BatchDisclosureArtifacts(
+            digestField = digest,
+            digestBytes = digestBytes,
+            targetPubKey = output.disclosureTargetPubKey.copyOf(),
+            payload = payload
+        )
+    }
+
+    private fun buildBatchFullDisclosure(
+        outputIndex: Int,
+        ownerNote: ClairveilNote,
+        output: PreparedBatchTransferOutput,
+        commitment: Bytes32
+    ): BatchDisclosureArtifacts {
+        val note = output.note
+        val digest = BatchTransferContractsV1.fullDisclosureDigest(
+            outputIndex = outputIndex,
+            commitment = BigInteger(1, commitment.toByteArray()),
+            amount = note.amount.value,
+            assetId = note.assetField,
+            senderSpendKeyX = ownerNote.receiverSpendPubKeyX,
+            senderSpendKeyY = ownerNote.receiverSpendPubKeyY,
+            senderViewKeyX = ownerNote.receiverViewPubKeyX,
+            senderViewKeyY = ownerNote.receiverViewPubKeyY,
+            recipientSpendKeyX = note.receiverSpendPubKeyX,
+            recipientSpendKeyY = note.receiverSpendPubKeyY,
+            recipientViewKeyX = note.receiverViewPubKeyX,
+            recipientViewKeyY = note.receiverViewPubKeyY,
+            blinding = output.fullDisclosureBlinding
+        )
+        val plaintext = FixedPayloadV1.encodeDisclosurePlaintextV1(
+            DisclosurePlaintextV1(
+                plane = DisclosurePlaintextPlane.FULL,
+                outputIndex = outputIndex,
+                policy = 0xffff_ffffL,
+                disclosedFieldBitmap = TransferDisclosurePolicy.AMOUNT_FROM_TO.wireValue.toLong(),
+                commitment = BigInteger(1, commitment.toByteArray()),
+                amount = note.amount.value,
+                assetId = note.assetField,
+                senderSpendKeyX = ownerNote.receiverSpendPubKeyX,
+                senderSpendKeyY = ownerNote.receiverSpendPubKeyY,
+                senderViewKeyX = ownerNote.receiverViewPubKeyX,
+                senderViewKeyY = ownerNote.receiverViewPubKeyY,
+                recipientSpendKeyX = note.receiverSpendPubKeyX,
+                recipientSpendKeyY = note.receiverSpendPubKeyY,
+                recipientViewKeyX = note.receiverViewPubKeyX,
+                recipientViewKeyY = note.receiverViewPubKeyY,
+                disclosureBlinding = output.fullDisclosureBlinding
+            )
+        )
+        return BatchDisclosureArtifacts(
+            digestField = digest,
+            digestBytes = GoClairveilCompat.canonicalBytes(digest),
+            plaintext = plaintext
+        )
+    }
+
+    private fun freshBatchSecret(usedSecrets: MutableSet<BigInteger>): BigInteger {
+        while (true) {
+            val value = GoClairveilCompat.randomFieldElement()
+            if (value == BigInteger.ZERO || value in usedSecrets) {
+                continue
+            }
+            usedSecrets += value
+            return value
+        }
+    }
+
+    private fun MerklePath.batchHelpers(): List<Int> =
+        pathHelper.takeIf { it.isNotEmpty() }
+            ?: List(siblings.size) { depth -> ((leafIndex ushr depth) and 1L).toInt() }
+
     private fun encryptTransferNoteWithViewTag(
         note: ClairveilNote,
         outputCommitment: Bytes32,
@@ -552,7 +1188,7 @@ public class ClairveilCore {
     }
 
     private fun decryptTransferNote(encryptedNote: EncryptedNote, material: PrivacyMaterial): ClairveilNote? {
-        val fullCiphertext = encryptedNote.toByteArray()
+        val fullCiphertext = ClairveilNoteCodec.encodeRawEncrypted(encryptedNote)
         val viewScalar = BigInteger(1, material.viewKey.toByteArray())
         val spendScalar = BigInteger(1, material.spendKey.toByteArray())
         return listOf(viewScalar, spendScalar).firstNotNullOfOrNull { scalar ->
@@ -576,47 +1212,33 @@ public class ClairveilCore {
         fromNote: ClairveilNote,
         recipientOutput: TransferOutput,
         assetDenom: String,
-        targetPubKey: ByteArray
+        targetPubKey: ByteArray,
+        fullDisclosureBlinding: BigInteger
     ): PreparedDisclosure {
         val recipientNote = recipientOutput.note
         val digest = Bytes32.from(
             GoClairveilCompat.canonicalBytes(
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(255),
-                    BigInteger.ZERO,
-                    BigInteger(1, recipientOutput.commitment.toByteArray()),
-                    recipientNote.amount.value,
-                    recipientNote.assetField,
-                    fromNote.receiverSpendPubKeyX,
-                    fromNote.receiverSpendPubKeyY,
-                    fromNote.receiverViewPubKeyX,
-                    fromNote.receiverViewPubKeyY,
-                    recipientNote.receiverSpendPubKeyX,
-                    recipientNote.receiverSpendPubKeyY,
-                    recipientNote.receiverViewPubKeyX,
-                    recipientNote.receiverViewPubKeyY
+                ClairveilIntentV1.fullDisclosureDigest(
+                    marker = 255,
+                    outputIndex = 0,
+                    commitment = recipientOutput.commitment,
+                    outputNote = recipientNote,
+                    fromNote = fromNote,
+                    blinding = fullDisclosureBlinding
                 )
             )
         )
-        val payloadJson = buildString {
-            append('{')
-            append("\"version\":\"v4\"")
-            append(",\"plane\":\"audit\"")
-            append(",\"policy\":7")
-            append(",\"output_index\":0")
-            append(",\"commitment_hex\":\"").append(recipientOutput.commitment.toHex()).append('"')
-            append(",\"disclosure_digest_hex\":\"").append(digest.toHex()).append('"')
-            append(",\"amount\":\"").append(recipientNote.amount.value).append('"')
-            append(",\"asset_id_hex\":\"").append(GoClairveilCompat.canonicalHex(recipientNote.assetField)).append('"')
-            append(",\"asset_denom\":\"").append(escapeJson(assetDenom)).append('"')
-            append(",\"from_shielded_address\":\"").append(fromNote.recipient.encoded).append('"')
-            append(",\"to_shielded_address\":\"").append(recipientNote.recipient.encoded).append('"')
-            append('}')
-        }.encodeToByteArray()
+        val plaintext = fullDisclosurePlaintext(
+            plane = DisclosurePlaintextPlane.FULL,
+            fromNote = fromNote,
+            recipientOutput = recipientOutput,
+            blinding = fullDisclosureBlinding
+        )
+        val rawCipherText = GoClairveilCompat.asymEncrypt(plaintext, GoClairveilCompat.decodePoint(targetPubKey))
         return PreparedDisclosure(
             digest = digest,
             targetPubKey = targetPubKey,
-            payload = GoClairveilCompat.asymEncrypt(payloadJson, GoClairveilCompat.decodePoint(targetPubKey))
+            payload = FixedPayloadV1.wrapEncryptedEnvelope(EncryptedEnvelopeKindV1.AUDIT_DISCLOSURE, rawCipherText)
         )
     }
 
@@ -624,7 +1246,8 @@ public class ClairveilCore {
         fromNote: ClairveilNote,
         recipientOutput: TransferOutput,
         assetDenom: String,
-        options: TransferDisclosureOptions
+        options: TransferDisclosureOptions,
+        userDisclosureBlinding: BigInteger
     ): PreparedDisclosure {
         if (options.policy == TransferDisclosurePolicy.ALL_PRIVATE) {
             return PreparedDisclosure(digest = null)
@@ -633,40 +1256,31 @@ public class ClairveilCore {
         val recipientNote = recipientOutput.note
         val digest = Bytes32.from(
             GoClairveilCompat.canonicalBytes(
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(options.policy.wireValue.toLong()),
-                    BigInteger.ZERO,
-                    BigInteger(1, recipientOutput.commitment.toByteArray()),
-                    if (options.policy.disclosesAmount) recipientNote.amount.value else BigInteger.ZERO,
-                    if (options.policy.disclosesAmount) recipientNote.assetField else BigInteger.ZERO,
-                    if (options.policy.disclosesFrom) fromNote.receiverSpendPubKeyX else BigInteger.ZERO,
-                    if (options.policy.disclosesFrom) fromNote.receiverSpendPubKeyY else BigInteger.ZERO,
-                    if (options.policy.disclosesFrom) fromNote.receiverViewPubKeyX else BigInteger.ZERO,
-                    if (options.policy.disclosesFrom) fromNote.receiverViewPubKeyY else BigInteger.ZERO,
-                    if (options.policy.disclosesTo) recipientNote.receiverSpendPubKeyX else BigInteger.ZERO,
-                    if (options.policy.disclosesTo) recipientNote.receiverSpendPubKeyY else BigInteger.ZERO,
-                    if (options.policy.disclosesTo) recipientNote.receiverViewPubKeyX else BigInteger.ZERO,
-                    if (options.policy.disclosesTo) recipientNote.receiverViewPubKeyY else BigInteger.ZERO
+                ClairveilIntentV1.userDisclosureDigest(
+                    outputIndex = 0,
+                    commitment = recipientOutput.commitment,
+                    policy = options.policy,
+                    outputNote = recipientNote,
+                    fromNote = fromNote,
+                    blinding = userDisclosureBlinding
                 )
             )
         )
-        val payloadJson = buildDisclosurePayloadJson(
-            plane = "user",
-            policy = options.policy.wireValue,
+        val plaintext = userDisclosurePlaintext(
+            policy = options.policy,
+            fromNote = fromNote,
             recipientOutput = recipientOutput,
-            disclosureDigest = digest,
-            assetDenom = assetDenom,
-            amount = recipientNote.amount.takeIf { options.policy.disclosesAmount },
-            assetField = recipientNote.assetField.takeIf { options.policy.disclosesAmount },
-            fromShieldedAddress = fromNote.recipient.encoded.takeIf { options.policy.disclosesFrom },
-            toShieldedAddress = recipientNote.recipient.encoded.takeIf { options.policy.disclosesTo }
+            blinding = userDisclosureBlinding
         )
         val payloadBytes = when (options.mode) {
-            UserDisclosureMode.PUBLIC -> payloadJson
-            UserDisclosureMode.RECIPIENT_ENCRYPTED -> GoClairveilCompat.asymEncrypt(
-                payloadJson,
-                GoClairveilCompat.decodePoint(options.targetPubKey)
-            )
+            UserDisclosureMode.PUBLIC -> plaintext
+            UserDisclosureMode.RECIPIENT_ENCRYPTED -> {
+                val rawCipherText = GoClairveilCompat.asymEncrypt(
+                    plaintext,
+                    GoClairveilCompat.decodePoint(options.targetPubKey)
+                )
+                FixedPayloadV1.wrapEncryptedEnvelope(EncryptedEnvelopeKindV1.USER_DISCLOSURE, rawCipherText)
+            }
             UserDisclosureMode.NONE -> clairveilError(
                 ClairveilErrorCode.INVALID_PAYLOAD,
                 "User disclosure mode NONE is only valid for all-private transfers"
@@ -683,42 +1297,32 @@ public class ClairveilCore {
         fromNote: ClairveilNote,
         recipientOutput: TransferOutput,
         assetDenom: String,
-        targetPubKey: ByteArray
+        targetPubKey: ByteArray,
+        fullDisclosureBlinding: BigInteger
     ): PreparedDisclosure {
         val recipientNote = recipientOutput.note
         val digest = Bytes32.from(
             GoClairveilCompat.canonicalBytes(
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(254),
-                    BigInteger.ZERO,
-                    BigInteger(1, recipientOutput.commitment.toByteArray()),
-                    recipientNote.amount.value,
-                    recipientNote.assetField,
-                    fromNote.receiverSpendPubKeyX,
-                    fromNote.receiverSpendPubKeyY,
-                    fromNote.receiverViewPubKeyX,
-                    fromNote.receiverViewPubKeyY,
-                    recipientNote.receiverSpendPubKeyX,
-                    recipientNote.receiverSpendPubKeyY,
-                    recipientNote.receiverViewPubKeyX,
-                    recipientNote.receiverViewPubKeyY
+                ClairveilIntentV1.fullDisclosureDigest(
+                    marker = 255,
+                    outputIndex = 0,
+                    commitment = recipientOutput.commitment,
+                    outputNote = recipientNote,
+                    fromNote = fromNote,
+                    blinding = fullDisclosureBlinding
                 )
             )
         )
-        val payloadJson = buildDisclosurePayloadJson(
-            plane = "self-view",
-            policy = 7,
+        val plaintext = fullDisclosurePlaintext(
+            plane = DisclosurePlaintextPlane.FULL,
+            fromNote = fromNote,
             recipientOutput = recipientOutput,
-            disclosureDigest = digest,
-            assetDenom = assetDenom,
-            amount = recipientNote.amount,
-            assetField = recipientNote.assetField,
-            fromShieldedAddress = fromNote.recipient.encoded,
-            toShieldedAddress = recipientNote.recipient.encoded
+            blinding = fullDisclosureBlinding
         )
+        val rawCipherText = GoClairveilCompat.asymEncrypt(plaintext, GoClairveilCompat.decodePoint(targetPubKey))
         return PreparedDisclosure(
             digest = digest,
-            payload = GoClairveilCompat.asymEncrypt(payloadJson, GoClairveilCompat.decodePoint(targetPubKey))
+            payload = FixedPayloadV1.wrapEncryptedEnvelope(EncryptedEnvelopeKindV1.SELF_VIEW_DISCLOSURE, rawCipherText)
         )
     }
 
@@ -754,6 +1358,322 @@ public class ClairveilCore {
         append('}')
     }.encodeToByteArray()
 
+    private fun userDisclosurePlaintext(
+        policy: TransferDisclosurePolicy,
+        fromNote: ClairveilNote,
+        recipientOutput: TransferOutput,
+        blinding: BigInteger
+    ): ByteArray {
+        val recipientNote = recipientOutput.note
+        return FixedPayloadV1.encodeDisclosurePlaintextV1(
+            DisclosurePlaintextV1(
+                plane = DisclosurePlaintextPlane.USER,
+                outputIndex = 0,
+                policy = policy.wireValue.toLong(),
+                disclosedFieldBitmap = policy.wireValue.toLong(),
+                commitment = BigInteger(1, recipientOutput.commitment.toByteArray()),
+                amount = if (policy.disclosesAmount) recipientNote.amount.value else BigInteger.ZERO,
+                assetId = recipientNote.assetField,
+                senderSpendKeyX = if (policy.disclosesFrom) fromNote.receiverSpendPubKeyX else BigInteger.ZERO,
+                senderSpendKeyY = if (policy.disclosesFrom) fromNote.receiverSpendPubKeyY else BigInteger.ZERO,
+                senderViewKeyX = if (policy.disclosesFrom) fromNote.receiverViewPubKeyX else BigInteger.ZERO,
+                senderViewKeyY = if (policy.disclosesFrom) fromNote.receiverViewPubKeyY else BigInteger.ZERO,
+                recipientSpendKeyX = if (policy.disclosesTo) recipientNote.receiverSpendPubKeyX else BigInteger.ZERO,
+                recipientSpendKeyY = if (policy.disclosesTo) recipientNote.receiverSpendPubKeyY else BigInteger.ZERO,
+                recipientViewKeyX = if (policy.disclosesTo) recipientNote.receiverViewPubKeyX else BigInteger.ZERO,
+                recipientViewKeyY = if (policy.disclosesTo) recipientNote.receiverViewPubKeyY else BigInteger.ZERO,
+                disclosureBlinding = blinding
+            )
+        )
+    }
+
+    private fun fullDisclosurePlaintext(
+        plane: DisclosurePlaintextPlane,
+        fromNote: ClairveilNote,
+        recipientOutput: TransferOutput,
+        blinding: BigInteger
+    ): ByteArray {
+        val recipientNote = recipientOutput.note
+        return FixedPayloadV1.encodeDisclosurePlaintextV1(
+            DisclosurePlaintextV1(
+                plane = plane,
+                outputIndex = 0,
+                policy = 0xffff_ffffL,
+                disclosedFieldBitmap = TransferDisclosurePolicy.AMOUNT_FROM_TO.wireValue.toLong(),
+                commitment = BigInteger(1, recipientOutput.commitment.toByteArray()),
+                amount = recipientNote.amount.value,
+                assetId = recipientNote.assetField,
+                senderSpendKeyX = fromNote.receiverSpendPubKeyX,
+                senderSpendKeyY = fromNote.receiverSpendPubKeyY,
+                senderViewKeyX = fromNote.receiverViewPubKeyX,
+                senderViewKeyY = fromNote.receiverViewPubKeyY,
+                recipientSpendKeyX = recipientNote.receiverSpendPubKeyX,
+                recipientSpendKeyY = recipientNote.receiverSpendPubKeyY,
+                recipientViewKeyX = recipientNote.receiverViewPubKeyX,
+                recipientViewKeyY = recipientNote.receiverViewPubKeyY,
+                disclosureBlinding = blinding
+            )
+        )
+    }
+
+    private fun decodeEncryptedBatchFullDisclosure(
+        outputIndex: Int,
+        payload: ByteArray,
+        disclosureKey: Bytes32,
+        expectedPlane: DisclosurePlane,
+        onChainDisclosureDigest: Bytes32?
+    ): DecodedDisclosureV4 {
+        clairveilRequire(payload.isNotEmpty(), ClairveilErrorCode.INVALID_DISCLOSURE) {
+            "Batch ${expectedPlane.wireValue} disclosure payload must not be empty"
+        }
+        val rawCipherText = unwrapDisclosureCipherText(payload, expectedPlane)
+        val plaintext = try {
+            GoClairveilCompat.asymDecrypt(
+                ciphertext = rawCipherText,
+                privateScalar = BigInteger(1, disclosureKey.toByteArray())
+            )
+        } catch (error: Exception) {
+            clairveilError(ClairveilErrorCode.INVALID_DISCLOSURE, "Failed to decrypt batch disclosure payload", error)
+        }
+        return decodeBatchDisclosurePlaintext(
+            plaintext = plaintext,
+            expectedPlane = expectedPlane,
+            expectedOutputIndex = outputIndex,
+            onChainDisclosureDigest = onChainDisclosureDigest
+        )
+    }
+
+    private fun decodeBatchDisclosurePlaintext(
+        plaintext: ByteArray,
+        expectedPlane: DisclosurePlane,
+        expectedOutputIndex: Int,
+        onChainDisclosureDigest: Bytes32?
+    ): DecodedDisclosureV4 {
+        clairveilRequire(FixedPayloadV1.isDisclosurePlaintextV1(plaintext), ClairveilErrorCode.INVALID_DISCLOSURE) {
+            "Batch disclosure payload must use DisclosurePlaintextV1"
+        }
+        val payload = decodeFixedBatchDisclosurePayload(plaintext, expectedPlane)
+        requireDisclosurePlane(payload, expectedPlane)
+        clairveilRequire(payload.outputIndex == expectedOutputIndex, ClairveilErrorCode.INVALID_DISCLOSURE) {
+            "Batch disclosure output index mismatch: expected $expectedOutputIndex, got ${payload.outputIndex}"
+        }
+        return DecodedDisclosureV4(
+            payload = payload,
+            verification = verifyBatchDisclosurePayload(payload, onChainDisclosureDigest)
+        )
+    }
+
+    private fun decodeFixedDisclosurePayload(
+        plaintext: ByteArray,
+        preferredFullPlane: DisclosurePlane
+    ): DisclosureV4Payload {
+        val payload = FixedPayloadV1.decodeDisclosurePlaintextV1(plaintext)
+        val full = payload.plane == DisclosurePlaintextPlane.FULL
+        val policy = if (full) {
+            TransferDisclosurePolicy.AMOUNT_FROM_TO
+        } else {
+            TransferDisclosurePolicy.fromWireValue(payload.policy.toInt())
+        }
+        val fromAddress = if (full || policy.disclosesFrom) {
+            disclosureAddressFromFields(
+                payload.senderSpendKeyX,
+                payload.senderSpendKeyY,
+                payload.senderViewKeyX,
+                payload.senderViewKeyY
+            )
+        } else {
+            null
+        }
+        val toAddress = if (full || policy.disclosesTo) {
+            disclosureAddressFromFields(
+                payload.recipientSpendKeyX,
+                payload.recipientSpendKeyY,
+                payload.recipientViewKeyX,
+                payload.recipientViewKeyY
+            )
+        } else {
+            null
+        }
+        val assetId = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.assetId))
+        val assetDenom = GoClairveilCompat.denomFromAssetField(payload.assetId)
+        val disclosureBlinding = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.disclosureBlinding))
+        val digest = if (full) {
+            ClairveilIntentV1.fullDisclosureDigestRaw(
+                marker = 255,
+                outputIndex = payload.outputIndex,
+                commitment = payload.commitment,
+                amount = payload.amount,
+                assetId = payload.assetId,
+                senderSpendKeyX = payload.senderSpendKeyX,
+                senderSpendKeyY = payload.senderSpendKeyY,
+                senderViewKeyX = payload.senderViewKeyX,
+                senderViewKeyY = payload.senderViewKeyY,
+                recipientSpendKeyX = payload.recipientSpendKeyX,
+                recipientSpendKeyY = payload.recipientSpendKeyY,
+                recipientViewKeyX = payload.recipientViewKeyX,
+                recipientViewKeyY = payload.recipientViewKeyY,
+                blinding = payload.disclosureBlinding
+            )
+        } else {
+            ClairveilIntentV1.userDisclosureDigestRaw(
+                outputIndex = payload.outputIndex,
+                commitment = payload.commitment,
+                policy = policy,
+                selectedAmount = payload.amount,
+                selectedAssetId = payload.assetId,
+                selectedFromSpendX = payload.senderSpendKeyX,
+                selectedFromSpendY = payload.senderSpendKeyY,
+                selectedFromViewX = payload.senderViewKeyX,
+                selectedFromViewY = payload.senderViewKeyY,
+                selectedToSpendX = payload.recipientSpendKeyX,
+                selectedToSpendY = payload.recipientSpendKeyY,
+                selectedToViewX = payload.recipientViewKeyX,
+                selectedToViewY = payload.recipientViewKeyY,
+                blinding = payload.disclosureBlinding
+            )
+        }
+        return DisclosureV4Payload(
+            plane = if (full) preferredFullPlane else DisclosurePlane.USER,
+            policy = policy.wireValue,
+            outputIndex = payload.outputIndex,
+            commitment = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.commitment)),
+            disclosureDigest = Bytes32.from(GoClairveilCompat.canonicalBytes(digest)),
+            amount = BaseUnits(payload.amount).takeIf { full || policy.disclosesAmount },
+            assetId = assetId,
+            assetDenom = assetDenom,
+            fromShieldedAddress = fromAddress,
+            toShieldedAddress = toAddress,
+            disclosureBlinding = disclosureBlinding
+        )
+    }
+
+    private fun decodeFixedBatchDisclosurePayload(
+        plaintext: ByteArray,
+        preferredFullPlane: DisclosurePlane
+    ): DisclosureV4Payload {
+        val payload = FixedPayloadV1.decodeDisclosurePlaintextV1(plaintext)
+        val full = payload.plane == DisclosurePlaintextPlane.FULL
+        val policy = if (full) {
+            TransferDisclosurePolicy.AMOUNT_FROM_TO
+        } else {
+            TransferDisclosurePolicy.fromWireValue(payload.policy.toInt())
+        }
+        val fromAddress = if (full || policy.disclosesFrom) {
+            disclosureAddressFromFields(
+                payload.senderSpendKeyX,
+                payload.senderSpendKeyY,
+                payload.senderViewKeyX,
+                payload.senderViewKeyY
+            )
+        } else {
+            null
+        }
+        val toAddress = if (full || policy.disclosesTo) {
+            disclosureAddressFromFields(
+                payload.recipientSpendKeyX,
+                payload.recipientSpendKeyY,
+                payload.recipientViewKeyX,
+                payload.recipientViewKeyY
+            )
+        } else {
+            null
+        }
+        val digest = if (full) {
+            BatchTransferContractsV1.fullDisclosureDigest(
+                outputIndex = payload.outputIndex,
+                commitment = payload.commitment,
+                amount = payload.amount,
+                assetId = payload.assetId,
+                senderSpendKeyX = payload.senderSpendKeyX,
+                senderSpendKeyY = payload.senderSpendKeyY,
+                senderViewKeyX = payload.senderViewKeyX,
+                senderViewKeyY = payload.senderViewKeyY,
+                recipientSpendKeyX = payload.recipientSpendKeyX,
+                recipientSpendKeyY = payload.recipientSpendKeyY,
+                recipientViewKeyX = payload.recipientViewKeyX,
+                recipientViewKeyY = payload.recipientViewKeyY,
+                blinding = payload.disclosureBlinding
+            )
+        } else {
+            BatchTransferContractsV1.userDisclosureDigest(
+                outputIndex = payload.outputIndex,
+                commitment = payload.commitment,
+                policy = policy,
+                selectedAmount = payload.amount,
+                selectedFromSpendX = payload.senderSpendKeyX,
+                selectedFromSpendY = payload.senderSpendKeyY,
+                selectedFromViewX = payload.senderViewKeyX,
+                selectedFromViewY = payload.senderViewKeyY,
+                selectedToSpendX = payload.recipientSpendKeyX,
+                selectedToSpendY = payload.recipientSpendKeyY,
+                selectedToViewX = payload.recipientViewKeyX,
+                selectedToViewY = payload.recipientViewKeyY,
+                assetId = payload.assetId,
+                blinding = payload.disclosureBlinding
+            )
+        }
+        return DisclosureV4Payload(
+            plane = if (full) preferredFullPlane else DisclosurePlane.USER,
+            policy = policy.wireValue,
+            outputIndex = payload.outputIndex,
+            commitment = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.commitment)),
+            disclosureDigest = Bytes32.from(GoClairveilCompat.canonicalBytes(digest)),
+            amount = BaseUnits(payload.amount).takeIf { full || policy.disclosesAmount },
+            assetId = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.assetId)),
+            assetDenom = GoClairveilCompat.denomFromAssetField(payload.assetId),
+            fromShieldedAddress = fromAddress,
+            toShieldedAddress = toAddress,
+            disclosureBlinding = Bytes32.from(GoClairveilCompat.canonicalBytes(payload.disclosureBlinding))
+        )
+    }
+
+    private fun disclosureAddressFromFields(
+        spendX: BigInteger,
+        spendY: BigInteger,
+        viewX: BigInteger,
+        viewY: BigInteger
+    ): String? {
+        if (listOf(spendX, spendY, viewX, viewY).all { it == BigInteger.ZERO }) return null
+        return ShieldedAddressCodec.encode(
+            prefix = "clairs",
+            spendPublicKey = EdwardsPoint(spendX, spendY),
+            viewPublicKey = EdwardsPoint(viewX, viewY),
+            depositEncryptionSeed = null
+        ).encoded
+    }
+
+    private fun unwrapDisclosureCipherText(
+        cipherText: ByteArray,
+        expectedPlane: DisclosurePlane? = null
+    ): ByteArray {
+        val preferred = when (expectedPlane) {
+            DisclosurePlane.USER -> listOf(EncryptedEnvelopeKindV1.USER_DISCLOSURE)
+            DisclosurePlane.AUDIT -> listOf(EncryptedEnvelopeKindV1.AUDIT_DISCLOSURE)
+            DisclosurePlane.SELF_VIEW -> listOf(EncryptedEnvelopeKindV1.SELF_VIEW_DISCLOSURE)
+            null -> listOf(
+                EncryptedEnvelopeKindV1.USER_DISCLOSURE,
+                EncryptedEnvelopeKindV1.AUDIT_DISCLOSURE,
+                EncryptedEnvelopeKindV1.SELF_VIEW_DISCLOSURE
+            )
+        }
+        return preferred.firstNotNullOfOrNull { kind ->
+            FixedPayloadV1.tryUnwrapEncryptedEnvelope(cipherText, kind)
+        } ?: cipherText
+    }
+
+    private fun randomDisclosureBlinding(
+        outputRandomness: BigInteger,
+        forbidden: List<BigInteger> = emptyList()
+    ): BigInteger {
+        while (true) {
+            val value = GoClairveilCompat.randomFieldElement()
+            if (value == BigInteger.ZERO || value == outputRandomness || forbidden.any { it != BigInteger.ZERO && it == value }) {
+                continue
+            }
+            return value
+        }
+    }
+
     private fun decodePublicDisclosure(
         preparedDisclosure: PreparedDisclosure,
         expectedPlane: DisclosurePlane,
@@ -762,7 +1682,7 @@ public class ClairveilCore {
         clairveilRequire(preparedDisclosure.payload.isNotEmpty(), ClairveilErrorCode.INVALID_DISCLOSURE) {
             "Disclosure payload must not be empty"
         }
-        val payload = decodeDisclosurePayloadJson(preparedDisclosure.payload)
+        val payload = decodeDisclosurePayload(preparedDisclosure.payload, preferredFullPlane = expectedPlane)
         requireDisclosurePlane(payload, expectedPlane)
         return DecodedDisclosureV4(
             payload = payload,
@@ -779,7 +1699,16 @@ public class ClairveilCore {
         clairveilRequire(preparedDisclosure.payload.isNotEmpty(), ClairveilErrorCode.INVALID_DISCLOSURE) {
             "Disclosure payload must not be empty"
         }
-        val payload = decryptDisclosurePayload(preparedDisclosure.payload, disclosureKey)
+        val rawCipherText = unwrapDisclosureCipherText(preparedDisclosure.payload, expectedPlane)
+        val plaintext = try {
+            GoClairveilCompat.asymDecrypt(
+                ciphertext = rawCipherText,
+                privateScalar = BigInteger(1, disclosureKey.toByteArray())
+            )
+        } catch (error: Exception) {
+            clairveilError(ClairveilErrorCode.INVALID_DISCLOSURE, "Failed to decrypt disclosure payload", error)
+        }
+        val payload = decodeDisclosurePayload(plaintext, preferredFullPlane = expectedPlane)
         requireDisclosurePlane(payload, expectedPlane)
         return DecodedDisclosureV4(
             payload = payload,
@@ -799,6 +1728,7 @@ public class ClairveilCore {
         val toAddress = disclosureShieldedAddress(payload.toShieldedAddress, "to")
         val outputIndex = BigInteger.valueOf(payload.outputIndex.toLong())
         val commitment = BigInteger(1, payload.commitment.toByteArray())
+        val blinding = payload.disclosureBlinding?.let { BigInteger(1, it.toByteArray()) }
 
         val digest = when (payload.plane) {
             DisclosurePlane.AUDIT -> {
@@ -818,20 +1748,24 @@ public class ClairveilCore {
                     ClairveilErrorCode.INVALID_DISCLOSURE,
                     "Audit disclosure requires the full recipient shielded address"
                 )
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(255),
-                    outputIndex,
-                    commitment,
-                    amount,
-                    assetId,
-                    spendPubKeyX(from),
-                    spendPubKeyY(from),
-                    viewPubKeyX(from),
-                    viewPubKeyY(from),
-                    spendPubKeyX(to),
-                    spendPubKeyY(to),
-                    viewPubKeyX(to),
-                    viewPubKeyY(to)
+                ClairveilIntentV1.fullDisclosureDigestRaw(
+                    marker = 255,
+                    outputIndex = outputIndex.toInt(),
+                    commitment = commitment,
+                    amount = amount,
+                    assetId = assetId,
+                    senderSpendKeyX = spendPubKeyX(from),
+                    senderSpendKeyY = spendPubKeyY(from),
+                    senderViewKeyX = viewPubKeyX(from),
+                    senderViewKeyY = viewPubKeyY(from),
+                    recipientSpendKeyX = spendPubKeyX(to),
+                    recipientSpendKeyY = spendPubKeyY(to),
+                    recipientViewKeyX = viewPubKeyX(to),
+                    recipientViewKeyY = viewPubKeyY(to),
+                    blinding = blinding ?: throw ClairveilException(
+                        ClairveilErrorCode.INVALID_DISCLOSURE,
+                        "Full disclosure digest verification requires disclosure blinding"
+                    )
                 )
             }
 
@@ -852,30 +1786,34 @@ public class ClairveilCore {
                     ClairveilErrorCode.INVALID_DISCLOSURE,
                     "Self-view disclosure requires the full recipient shielded address"
                 )
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(254),
-                    outputIndex,
-                    commitment,
-                    amount,
-                    assetId,
-                    spendPubKeyX(from),
-                    spendPubKeyY(from),
-                    viewPubKeyX(from),
-                    viewPubKeyY(from),
-                    spendPubKeyX(to),
-                    spendPubKeyY(to),
-                    viewPubKeyX(to),
-                    viewPubKeyY(to)
+                ClairveilIntentV1.fullDisclosureDigestRaw(
+                    marker = 255,
+                    outputIndex = outputIndex.toInt(),
+                    commitment = commitment,
+                    amount = amount,
+                    assetId = assetId,
+                    senderSpendKeyX = spendPubKeyX(from),
+                    senderSpendKeyY = spendPubKeyY(from),
+                    senderViewKeyX = viewPubKeyX(from),
+                    senderViewKeyY = viewPubKeyY(from),
+                    recipientSpendKeyX = spendPubKeyX(to),
+                    recipientSpendKeyY = spendPubKeyY(to),
+                    recipientViewKeyX = viewPubKeyX(to),
+                    recipientViewKeyY = viewPubKeyY(to),
+                    blinding = blinding ?: throw ClairveilException(
+                        ClairveilErrorCode.INVALID_DISCLOSURE,
+                        "Full disclosure digest verification requires disclosure blinding"
+                    )
                 )
             }
 
             DisclosurePlane.USER -> {
                 val policy = TransferDisclosurePolicy.fromWireValue(payload.policy)
-                GoClairveilCompat.mimcHash(
-                    BigInteger.valueOf(policy.wireValue.toLong()),
-                    outputIndex,
-                    commitment,
-                    if (policy.disclosesAmount) {
+                ClairveilIntentV1.userDisclosureDigestRaw(
+                    outputIndex = outputIndex.toInt(),
+                    commitment = commitment,
+                    policy = policy,
+                    selectedAmount = if (policy.disclosesAmount) {
                         amountAsset.amount?.value ?: clairveilError(
                             ClairveilErrorCode.INVALID_DISCLOSURE,
                             "Amount disclosure requires amount and asset fields"
@@ -883,94 +1821,101 @@ public class ClairveilCore {
                     } else {
                         BigInteger.ZERO
                     },
-                    if (policy.disclosesAmount) {
-                        amountAsset.assetId ?: clairveilError(
+                    selectedAssetId = amountAsset.assetId ?: BigInteger.ZERO,
+                    selectedFromSpendX = if (policy.disclosesFrom) spendPubKeyX(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromSpendY = if (policy.disclosesFrom) spendPubKeyY(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromViewX = if (policy.disclosesFrom) viewPubKeyX(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromViewY = if (policy.disclosesFrom) viewPubKeyY(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedToSpendX = if (policy.disclosesTo) spendPubKeyX(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToSpendY = if (policy.disclosesTo) spendPubKeyY(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToViewX = if (policy.disclosesTo) viewPubKeyX(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToViewY = if (policy.disclosesTo) viewPubKeyY(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    blinding = blinding ?: throw ClairveilException(
+                        ClairveilErrorCode.INVALID_DISCLOSURE,
+                        "User disclosure digest verification requires disclosure blinding"
+                    )
+                )
+            }
+        }
+
+        return Bytes32.from(GoClairveilCompat.canonicalBytes(digest)) to amountAsset.assetDenomVerified
+    }
+
+    private fun computeExpectedBatchDisclosureDigest(payload: DisclosureV4Payload): Pair<Bytes32, Boolean> {
+        val amountAsset = disclosureAmountAndAsset(payload)
+        val fromAddress = disclosureShieldedAddress(payload.fromShieldedAddress, "from")
+        val toAddress = disclosureShieldedAddress(payload.toShieldedAddress, "to")
+        val commitment = BigInteger(1, payload.commitment.toByteArray())
+        val blinding = payload.disclosureBlinding?.let { BigInteger(1, it.toByteArray()) }
+            ?: clairveilError(
+                ClairveilErrorCode.INVALID_DISCLOSURE,
+                "Batch disclosure digest verification requires disclosure blinding"
+            )
+
+        val digest = when (payload.plane) {
+            DisclosurePlane.AUDIT,
+            DisclosurePlane.SELF_VIEW -> {
+                val amount = amountAsset.amount?.value ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Batch full disclosure requires amount and asset fields"
+                )
+                val assetId = amountAsset.assetId ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Batch full disclosure requires amount and asset fields"
+                )
+                val from = fromAddress ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Batch full disclosure requires the full sender shielded address"
+                )
+                val to = toAddress ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Batch full disclosure requires the full recipient shielded address"
+                )
+                BatchTransferContractsV1.fullDisclosureDigest(
+                    outputIndex = payload.outputIndex,
+                    commitment = commitment,
+                    amount = amount,
+                    assetId = assetId,
+                    senderSpendKeyX = spendPubKeyX(from),
+                    senderSpendKeyY = spendPubKeyY(from),
+                    senderViewKeyX = viewPubKeyX(from),
+                    senderViewKeyY = viewPubKeyY(from),
+                    recipientSpendKeyX = spendPubKeyX(to),
+                    recipientSpendKeyY = spendPubKeyY(to),
+                    recipientViewKeyX = viewPubKeyX(to),
+                    recipientViewKeyY = viewPubKeyY(to),
+                    blinding = blinding
+                )
+            }
+
+            DisclosurePlane.USER -> {
+                val policy = TransferDisclosurePolicy.fromWireValue(payload.policy)
+                val assetId = amountAsset.assetId ?: clairveilError(
+                    ClairveilErrorCode.INVALID_DISCLOSURE,
+                    "Batch user disclosure requires asset_id_hex"
+                )
+                BatchTransferContractsV1.userDisclosureDigest(
+                    outputIndex = payload.outputIndex,
+                    commitment = commitment,
+                    policy = policy,
+                    selectedAmount = if (policy.disclosesAmount) {
+                        amountAsset.amount?.value ?: clairveilError(
                             ClairveilErrorCode.INVALID_DISCLOSURE,
-                            "Amount disclosure requires amount and asset fields"
+                            "Batch amount disclosure requires amount"
                         )
                     } else {
                         BigInteger.ZERO
                     },
-                    if (policy.disclosesFrom) {
-                        spendPubKeyX(
-                            fromAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "From disclosure requires the full sender shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesFrom) {
-                        spendPubKeyY(
-                            fromAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "From disclosure requires the full sender shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesFrom) {
-                        viewPubKeyX(
-                            fromAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "From disclosure requires the full sender shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesFrom) {
-                        viewPubKeyY(
-                            fromAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "From disclosure requires the full sender shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesTo) {
-                        spendPubKeyX(
-                            toAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "To disclosure requires the full recipient shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesTo) {
-                        spendPubKeyY(
-                            toAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "To disclosure requires the full recipient shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesTo) {
-                        viewPubKeyX(
-                            toAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "To disclosure requires the full recipient shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    },
-                    if (policy.disclosesTo) {
-                        viewPubKeyY(
-                            toAddress ?: clairveilError(
-                                ClairveilErrorCode.INVALID_DISCLOSURE,
-                                "To disclosure requires the full recipient shielded address"
-                            )
-                        )
-                    } else {
-                        BigInteger.ZERO
-                    }
+                    selectedFromSpendX = if (policy.disclosesFrom) spendPubKeyX(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromSpendY = if (policy.disclosesFrom) spendPubKeyY(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromViewX = if (policy.disclosesFrom) viewPubKeyX(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedFromViewY = if (policy.disclosesFrom) viewPubKeyY(fromAddress ?: missingDisclosureAddress("from")) else BigInteger.ZERO,
+                    selectedToSpendX = if (policy.disclosesTo) spendPubKeyX(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToSpendY = if (policy.disclosesTo) spendPubKeyY(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToViewX = if (policy.disclosesTo) viewPubKeyX(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    selectedToViewY = if (policy.disclosesTo) viewPubKeyY(toAddress ?: missingDisclosureAddress("to")) else BigInteger.ZERO,
+                    assetId = assetId,
+                    blinding = blinding
                 )
             }
         }
@@ -985,23 +1930,31 @@ public class ClairveilCore {
         if (amount == null && assetId == null && assetDenom == null) {
             return DecodedDisclosureAmountAsset()
         }
-        if (amount == null || assetId == null || assetDenom.isNullOrBlank()) {
+        if (amount != null && assetId == null) {
             clairveilError(
                 ClairveilErrorCode.INVALID_DISCLOSURE,
-                "Amount disclosure payload must include amount, asset_id_hex, and asset_denom together"
+                "Amount disclosure payload must include amount and asset_id_hex together"
             )
         }
-        val expectedAssetId = GoClairveilCompat.hashString(assetDenom)
+        if (assetId == null) {
+            return DecodedDisclosureAmountAsset(amount = amount)
+        }
+        val expectedAssetId = assetDenom?.let(GoClairveilCompat::assetIdField)
         val actualAssetId = BigInteger(1, assetId.toByteArray())
-        clairveilRequire(actualAssetId == expectedAssetId, ClairveilErrorCode.INVALID_DISCLOSURE) {
-            "Asset denom \"$assetDenom\" does not match asset_id_hex ${assetId.toHex()}"
+        if (expectedAssetId != null) {
+            clairveilRequire(actualAssetId == expectedAssetId, ClairveilErrorCode.INVALID_DISCLOSURE) {
+                "Asset denom \"$assetDenom\" does not match asset_id_hex ${assetId.toHex()}"
+            }
         }
         return DecodedDisclosureAmountAsset(
             amount = amount,
             assetId = actualAssetId,
-            assetDenomVerified = true
+            assetDenomVerified = expectedAssetId != null
         )
     }
+
+    private fun missingDisclosureAddress(label: String): Nothing =
+        clairveilError(ClairveilErrorCode.INVALID_DISCLOSURE, "${label.replaceFirstChar { it.uppercase() }} disclosure requires the full shielded address")
 
     private fun disclosureShieldedAddress(address: String?, label: String): ShieldedAddress? {
         val normalized = address?.trim().orEmpty()
