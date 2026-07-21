@@ -11,6 +11,7 @@ import io.clairveil.core.DisclosurePlane
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.RootSeed
 import io.clairveil.core.SpendableNote
@@ -359,6 +360,7 @@ class HttpClairveilCosmosApiTest {
     fun privacyQueriesUseTypedRestEndpoints() = runSuspend {
         val firstNullifier = "11".repeat(32)
         val secondNullifier = "22".repeat(32)
+        val missingNullifier = "44".repeat(32)
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"found":true,"leaf_index":"9"}"""))
         server.enqueue(
@@ -437,7 +439,13 @@ class HttpClairveilCosmosApiTest {
             val api = testApi(server)
 
             assertEquals(9L, api.getCommitmentInfo(Bytes32.fromHex("aa".repeat(32))).leafIndex)
-            val statuses = api.checkNullifiers(listOf(Bytes32.fromHex(firstNullifier), Bytes32.fromHex(secondNullifier)))
+            val statuses = api.checkNullifiers(
+                listOf(
+                    Bytes32.fromHex(firstNullifier),
+                    Bytes32.fromHex(secondNullifier),
+                    Bytes32.fromHex(missingNullifier)
+                )
+            )
             val audit = api.getAuditConfig()
             val disclosure = api.getDisclosureConfig()
             val circuit = api.getCircuitConfig()
@@ -448,12 +456,51 @@ class HttpClairveilCosmosApiTest {
             assertEquals("/clairveil/privacy/v1/nullifiers", nullifierRequest.path)
             assertTrue(nullifierRequest.body.readUtf8().contains(firstNullifier))
             assertTrue(statuses.first().used)
+            assertEquals(NullifierUsage.SPENT, statuses[0].usage)
+            assertEquals(NullifierUsage.VERIFIED_UNSPENT, statuses[1].usage)
+            assertEquals(NullifierUsage.UNKNOWN, statuses[2].usage)
             assertEquals("33".repeat(32), audit.auditMasterPubKeyHex)
             assertEquals("v4", disclosure.payloadVersion)
             assertEquals("local", circuit.activeSetId)
             assertEquals("transfer", circuit.artifacts.single().circuitId)
             assertEquals("7utest", reserve.moduleBalance)
             assertTrue(reserve.invariantHolds)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun malformedOrConflictingNullifierStatusesFailClosedAsUnknown() = runSuspend {
+        val conflictingNullifier = "11".repeat(32)
+        val malformedNullifier = "22".repeat(32)
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "statuses": [
+                        { "nullifier": "$conflictingNullifier", "used": true },
+                        { "nullifier": "$conflictingNullifier", "used": false },
+                        { "nullifier": "$malformedNullifier", "used": "not-a-bool" }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val statuses = testApi(server).checkNullifiers(
+                listOf(
+                    Bytes32.fromHex(conflictingNullifier),
+                    Bytes32.fromHex(malformedNullifier)
+                )
+            )
+
+            assertEquals(NullifierUsage.UNKNOWN, statuses[0].usage)
+            assertEquals(NullifierUsage.UNKNOWN, statuses[1].usage)
         } finally {
             server.shutdown()
         }

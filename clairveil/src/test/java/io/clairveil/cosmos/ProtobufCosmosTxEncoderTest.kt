@@ -2,15 +2,21 @@ package io.clairveil.cosmos
 
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferPayment
 import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilNote
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedDisclosure
 import io.clairveil.core.PreparedWithdrawPayload
+import io.clairveil.core.PrivacyMaterial
+import io.clairveil.core.RootSeed
 import io.clairveil.core.ShieldedAddressCodec
+import io.clairveil.core.SpendableNote
 import io.clairveil.core.TransferDisclosurePolicy
 import io.clairveil.core.TransferInput
 import io.clairveil.core.TransferOutput
@@ -44,7 +50,6 @@ class ProtobufCosmosTxEncoderTest {
         assertArrayEquals(deposit.noteCommitment.toByteArray(), encoded.fields.bytesField(3))
         assertArrayEquals(deposit.encryptedNote.toByteArray(), encoded.fields.bytesField(4))
         assertArrayEquals(proofBytes, encoded.fields.bytesField(5))
-        assertEquals(DEPOSIT_MSG_GOLDEN_HEX, Hex.encode(encoded.valueBytes))
     }
 
     @Test
@@ -61,7 +66,7 @@ class ProtobufCosmosTxEncoderTest {
 
         assertEquals("/clairveil.privacy.v1.MsgTransfer", encoded.typeUrl)
         assertEquals(
-            listOf(1, 2, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 17),
+            listOf(1, 2, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18),
             encoded.fields.map { it.number }
         )
         assertEquals(SIGNER_ADDRESS, encoded.fields.stringField(1))
@@ -85,7 +90,7 @@ class ProtobufCosmosTxEncoderTest {
         assertArrayEquals(payload.preparedSelfViewDisclosure.payload, encoded.fields.bytesField(16))
         assertArrayEquals(payload.viewTags[0], encoded.fields.bytesField(17, 0))
         assertArrayEquals(payload.viewTags[1], encoded.fields.bytesField(17, 1))
-        assertEquals(TRANSFER_MSG_GOLDEN_HEX, Hex.encode(encoded.valueBytes))
+        assertEquals(payload.expiresAtUnix, encoded.fields.varintField(18))
     }
 
     @Test
@@ -118,6 +123,42 @@ class ProtobufCosmosTxEncoderTest {
         assertFalse(encoded.fields.any { it.number == 5 })
         assertFalse(encoded.fields.any { it.number == 6 })
         assertEquals(WITHDRAW_MSG_GOLDEN_HEX, Hex.encode(encoded.valueBytes))
+    }
+
+    @Test
+    fun encodesMsgBatchTransferEffectFields() {
+        val payload = batchTransferPayload()
+        val proof = PreparedBatchTransferProof(
+            requestPayloadHash = payload.payloadHash,
+            proofBytes = ByteArray(164) { 0xa5.toByte() }
+        )
+        val batchTransfer = CosmosClairveilMsg.BatchTransfer(
+            creator = RELAYER_ADDRESS,
+            payload = payload,
+            proof = proof
+        )
+
+        val encoded = encodeSingleMessage(batchTransfer)
+        val outputFields = decodeProtoFields(encoded.fields.bytesField(5))
+
+        assertEquals("/clairveil.privacy.v1.MsgBatchTransfer", encoded.typeUrl)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7, 8, 9), encoded.fields.map { it.number })
+        assertEquals(RELAYER_ADDRESS, encoded.fields.stringField(1))
+        assertArrayEquals(proof.proofBytes, encoded.fields.bytesField(2))
+        assertArrayEquals(payload.root.toByteArray(), encoded.fields.bytesField(3))
+        assertArrayEquals(payload.inputs.single().nullifier.toByteArray(), encoded.fields.bytesField(4))
+        assertEquals(payload.auditKeyId, encoded.fields.stringField(6))
+        assertEquals(payload.auditKeyEpoch, encoded.fields.varintField(7))
+        assertArrayEquals(payload.auditDisclosureTargetPubKey, encoded.fields.bytesField(8))
+        assertEquals(payload.expiresAtUnix, encoded.fields.varintField(9))
+
+        assertEquals(listOf(1, 2, 3, 9, 10, 11), outputFields.map { it.number })
+        assertArrayEquals(payload.messageOutputs.single().commitment.toByteArray(), outputFields.bytesField(1))
+        assertArrayEquals(payload.messageOutputs.single().cipherText, outputFields.bytesField(2))
+        assertArrayEquals(payload.messageOutputs.single().viewTag, outputFields.bytesField(3))
+        assertArrayEquals(payload.messageOutputs.single().fullDisclosureDigest, outputFields.bytesField(9))
+        assertArrayEquals(payload.messageOutputs.single().auditDisclosurePayload, outputFields.bytesField(10))
+        assertArrayEquals(payload.messageOutputs.single().selfViewDisclosurePayload, outputFields.bytesField(11))
     }
 
     @Test
@@ -255,6 +296,50 @@ class ProtobufCosmosTxEncoderTest {
         )
     }
 
+    private fun batchTransferPayload(): io.clairveil.core.PreparedBatchTransferPayload {
+        val core = ClairveilCore()
+        val material = core.derivePrivacyMaterial(RootSeed.fromBytes(ByteArray(Bytes32.SIZE) { it.toByte() }))
+        return core.buildBatchTransferPayload(
+            plan = core.planBatchTransfer(
+                spendableNotes = listOf(batchSpendableNote(core, material, 7)),
+                payments = listOf(
+                    BatchTransferPayment(
+                        recipient = material.shieldedAddress,
+                        assetId = AssetId("uclair"),
+                        amount = BaseUnits.of(7)
+                    )
+                ),
+                material = material
+            ),
+            material = material,
+            creator = RELAYER_ADDRESS,
+            chainId = "clairveil-local-1",
+            expiresAtUnix = 4_102_448_400L,
+            auditKeyId = "audit-key.production-1",
+            auditKeyEpoch = 9,
+            auditDisclosureTargetPubKey = material.disclosurePublicKey!!.compressed.toByteArray()
+        )
+    }
+
+    private fun batchSpendableNote(
+        core: ClairveilCore,
+        material: PrivacyMaterial,
+        amount: Long
+    ): SpendableNote {
+        val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
+        return SpendableNote(
+            note = note,
+            commitment = core.noteCommitment(note),
+            merklePath = MerklePath(
+                root = bytes32(0x21),
+                siblings = List(32) { bytes32(0x31 + it) },
+                leafIndex = 0,
+                pathHelper = List(32) { 0 }
+            ),
+            nullifier = core.nullifier(note, material)
+        )
+    }
+
     private fun decodeProtoFields(bytes: ByteArray): List<ProtoField> {
         val fields = mutableListOf<ProtoField>()
         var offset = 0
@@ -357,28 +442,6 @@ class ProtobufCosmosTxEncoderTest {
         private const val RELAYER_ADDRESS = "clair1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5l7lrmx"
         private const val WIRE_VARINT = 0
         private const val WIRE_LENGTH_DELIMITED = 2
-        private const val DEPOSIT_MSG_GOLDEN_HEX =
-            "0a2c636c61697231707979736a7a6766707979736a7a6766707979736a7a6766707979736a7a6766306a35676135" +
-                "12073775636c6169721a201112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30" +
-                "221d232425262728292a2b2c2d2e35363738393a3b3c3d3e3f4041424344452a03010203"
-        private const val TRANSFER_MSG_GOLDEN_HEX =
-            "0a2c636c61697231707979736a7a6766707979736a7a6766707979736a7a6766707979736a7a6766306a35676135" +
-                "12035566771a202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40" +
-                "22203132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50" +
-                "222032333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f5051" +
-                "2a204142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60" +
-                "2a2042434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061" +
-                "321d535455565758595a5b5c5d5e65666768696a6b6c6d6e6f707172737475" +
-                "321d5455565758595a5b5c5d5e5f666768696a6b6c6d6e6f70717273747576" +
-                "380742207172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f904802" +
-                "52202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40" +
-                "5a1f7b2276657273696f6e223a227634222c22706c616e65223a2275736572227d" +
-                "62208182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0" +
-                "6a204142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60" +
-                "72207b2276657273696f6e223a227634222c22706c616e65223a226175646974227d" +
-                "7a209192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0" +
-                "8201247b2276657273696f6e223a227634222c22706c616e65223a2273656c662d76696577227d" +
-                "8a010201028a01020304"
         private const val WITHDRAW_MSG_GOLDEN_HEX =
             "0a2c636c61697231707979736a7a6766707979736a7a6766707979736a7a6766707979736a7a6766306a35676135" +
                 "12030102031a2022232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f4041" +

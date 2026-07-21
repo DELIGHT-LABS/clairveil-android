@@ -3,6 +3,8 @@ package io.clairveil.cosmos
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.PreparedBatchTransferPayload
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
@@ -46,13 +48,24 @@ public class CosmosClairveilTxBuilder(
             payload = payload,
             amount = amount.toCosmosCoin(config.denom),
             recipient = payload.transparentRecipient,
-            chainId = config.chainId,
-            expiresAtUnix = (System.currentTimeMillis() / 1_000L) + 600L,
+            chainId = payload.chainId,
+            expiresAtUnix = payload.expiresAtUnix,
             payloadHash = payload.payloadHash(),
             nullifier = payload.input.nullifier,
             proofBytes = proof.proofBytes
         )
     }
+
+    public fun buildBatchTransferMsg(
+        creator: String,
+        payload: PreparedBatchTransferPayload,
+        proof: PreparedBatchTransferProof
+    ): CosmosClairveilMsg.BatchTransfer =
+        CosmosClairveilMsg.BatchTransfer(
+            creator = creator,
+            payload = payload,
+            proof = proof
+        )
 
     public fun buildPreparedWithdrawMsg(
         creator: String,

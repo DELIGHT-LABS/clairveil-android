@@ -8,7 +8,9 @@ import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.MerklePath
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.RootSeed
+import io.clairveil.prover.BatchTransferProverRequest
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.DepositProof
 import io.clairveil.prover.DepositProverRequest
@@ -163,6 +165,9 @@ class ClairveilCosmosClientTest {
         override suspend fun proveTransfer(request: TransferProverRequest): TransferProof = error("unused")
 
         override suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof = error("unused")
+
+        override suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof =
+            error("unused")
     }
 
     private fun <T> runSuspend(block: suspend () -> T): T {

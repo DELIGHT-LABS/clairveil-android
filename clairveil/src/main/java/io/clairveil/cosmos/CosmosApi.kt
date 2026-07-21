@@ -1,18 +1,25 @@
 package io.clairveil.cosmos
 
+import io.clairveil.core.AssetRegistryEntry
+import io.clairveil.core.AssetRegistryLookup
 import io.clairveil.core.AuditConfig
 import io.clairveil.core.Bytes32
 import io.clairveil.core.CircuitConfig
+import io.clairveil.core.CircuitIdentity
+import io.clairveil.core.CircuitSetIdentity
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.ClairveilProtocol
 import io.clairveil.core.CommitmentInfo
+import io.clairveil.core.CommitmentPathAtRoot
+import io.clairveil.core.CommitmentPathsAtRoot
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
 import io.clairveil.core.NullifierStatus
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PreparedDisclosure
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.PrivacyScanOutputV2
@@ -53,6 +60,16 @@ public interface ClairveilCosmosApi {
         unsupportedQuery("circuit_config")
     public suspend fun getReserve(denom: String): ReserveState =
         unsupportedQuery("reserve")
+    public suspend fun getAssetByDenom(canonicalDenom: String): AssetRegistryLookup =
+        unsupportedQuery("asset_by_denom")
+    public suspend fun getAssetById(assetId: Bytes32): AssetRegistryLookup =
+        unsupportedQuery("asset_by_id")
+    public suspend fun getCommitmentPathsAtRoot(
+        commitments: List<Bytes32>,
+        root: Bytes32,
+        snapshotHeight: Long
+    ): CommitmentPathsAtRoot =
+        unsupportedQuery("commitment_paths_at_root")
     public suspend fun getPrivacyScan(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
         unsupportedQuery("privacy_scan")
     public suspend fun getAccountInfo(address: String): CosmosAccountInfo
@@ -226,6 +243,36 @@ public class HttpClairveilCosmosApi(
         return parseReserveState(response, denom)
     }
 
+    override suspend fun getAssetByDenom(canonicalDenom: String): AssetRegistryLookup {
+        if (canonicalDenom.isBlank()) {
+            throw ClairveilException(ClairveilErrorCode.INVALID_AMOUNT, "Asset denom must not be blank")
+        }
+        val response = transport.get("$base/clairveil/privacy/v1/assets/by_denom/${urlEncode(canonicalDenom)}", timeoutMillis)
+        return parseAssetRegistryLookup(response, canonicalDenom = canonicalDenom)
+    }
+
+    override suspend fun getAssetById(assetId: Bytes32): AssetRegistryLookup {
+        val response = transport.get("$base/clairveil/privacy/v1/assets/by_id/${assetId.toHex()}", timeoutMillis)
+        return parseAssetRegistryLookup(response, expectedAssetId = assetId)
+    }
+
+    override suspend fun getCommitmentPathsAtRoot(
+        commitments: List<Bytes32>,
+        root: Bytes32,
+        snapshotHeight: Long
+    ): CommitmentPathsAtRoot {
+        val body = JSONObject()
+            .put("commitment_hexes", JSONArray(commitments.map { it.toHex() }))
+            .put("root_hex", root.toHex())
+            .put("snapshot_height", snapshotHeight)
+        val response = transport.postJson(
+            "$base/clairveil/privacy/v1/commitment_paths_at_root",
+            body.toString(),
+            timeoutMillis
+        )
+        return parseCommitmentPathsAtRoot(response)
+    }
+
     override suspend fun getPrivacyScan(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 {
         val after = JSONObject()
             .put("height", cursor.height)
@@ -296,27 +343,48 @@ public class HttpClairveilCosmosApi(
             ?: json.optJSONArray("nullifiers")
             ?: json.optJSONArray("items")
             ?: JSONArray()
-        val byNullifier = LinkedHashMap<Bytes32, Boolean>()
+        val byNullifier = LinkedHashMap<Bytes32, NullifierUsage>()
+        val invalidNullifiers = LinkedHashSet<Bytes32>()
+        fun addStatus(nullifier: Bytes32, usage: NullifierUsage) {
+            if (nullifier in invalidNullifiers) return
+            val previous = byNullifier[nullifier]
+            if (previous != null && previous != usage) {
+                byNullifier.remove(nullifier)
+                invalidNullifiers += nullifier
+                return
+            }
+            byNullifier[nullifier] = usage
+        }
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index)
             if (item != null) {
                 val nullifierHex = item.optStringAny("nullifier", "nullifier_hex", "nullifierHex")
                 if (nullifierHex.isBlank()) continue
-                byNullifier[parseFieldElement(nullifierHex)] =
-                    item.optBooleanCompat("used", "found", "is_used", "isUsed") ?: false
+                val used = item.optStrictBooleanCompat("used", "found", "is_used", "isUsed")
+                val usage = when (used) {
+                    true -> NullifierUsage.SPENT
+                    false -> NullifierUsage.VERIFIED_UNSPENT
+                    null -> NullifierUsage.UNKNOWN
+                }
+                addStatus(parseFieldElement(nullifierHex), usage)
             } else {
                 val nullifier = parseFieldElement(array.getString(index))
-                byNullifier[nullifier] = true
+                addStatus(nullifier, NullifierUsage.SPENT)
             }
         }
         if (byNullifier.isEmpty()) {
             requested.forEach { nullifier ->
-                val used = json.optBooleanCompat(nullifier.toHex(), "0x${nullifier.toHex()}")
-                if (used != null) byNullifier[nullifier] = used
+                val used = json.optStrictBooleanCompat(nullifier.toHex(), "0x${nullifier.toHex()}")
+                if (used != null) {
+                    addStatus(
+                        nullifier,
+                        if (used) NullifierUsage.SPENT else NullifierUsage.VERIFIED_UNSPENT
+                    )
+                }
             }
         }
         return requested.map { nullifier ->
-            NullifierStatus(nullifier = nullifier, used = byNullifier[nullifier] ?: false)
+            NullifierStatus(nullifier = nullifier, usage = byNullifier[nullifier] ?: NullifierUsage.UNKNOWN)
         }
     }
 
@@ -329,7 +397,9 @@ public class HttpClairveilCosmosApi(
                 "audit_master_pubkey_hex",
                 "auditMasterPubKey",
                 "auditMasterPubKeyHex"
-            )
+            ),
+            auditKeyId = configJson.optStringAny("audit_key_id", "auditKeyId"),
+            auditKeyEpoch = configJson.optLongCompat("audit_key_epoch", "auditKeyEpoch") ?: 0L
         )
     }
 
@@ -376,6 +446,76 @@ public class HttpClairveilCosmosApi(
                     filename = item.optStringAny("filename", "file_name", "fileName"),
                     checksumEnv = item.optStringAny("checksum_env", "checksumEnv"),
                     sha256 = item.optStringAny("sha256", "sha256_hex", "sha256Hex")
+                )
+            },
+            circuitSetIdentity = parseCircuitSetIdentity(
+                configJson.optJSONObject("circuit_set_identity")
+                    ?: configJson.optJSONObject("circuitSetIdentity")
+            )
+        )
+    }
+
+    private fun parseCircuitSetIdentity(json: JSONObject?): CircuitSetIdentity? {
+        if (json == null) return null
+        val circuits = json.optJSONArray("circuits") ?: JSONArray()
+        return CircuitSetIdentity(
+            schemaVersion = json.optStringAny("schema_version", "schemaVersion"),
+            circuitSetId = json.optStringAny("circuit_set_id", "circuitSetId"),
+            curve = json.optStringAny("curve"),
+            circuits = List(circuits.length()) { index ->
+                val item = circuits.getJSONObject(index)
+                CircuitIdentity(
+                    circuitId = item.optStringAny("circuit_id", "circuitId"),
+                    verifyingKeySha256 = item.optStringAny("verifying_key_sha256", "verifyingKeySha256"),
+                    publicInputSchemaSha256 = item.optStringAny(
+                        "public_input_schema_sha256",
+                        "publicInputSchemaSha256"
+                    )
+                )
+            }
+        )
+    }
+
+    private fun parseAssetRegistryLookup(
+        response: String,
+        canonicalDenom: String? = null,
+        expectedAssetId: Bytes32? = null
+    ): AssetRegistryLookup {
+        val json = JSONObject(response)
+        val assetJson = json.optJSONObject("asset")
+            ?: json.optJSONObject("entry")
+            ?: json
+        val denom = assetJson.optStringAny("canonical_denom", "canonicalDenom", "denom")
+            .ifBlank { canonicalDenom.orEmpty() }
+        val assetId = assetJson.optBytes32Any("asset_id", "assetId", "asset_id_hex", "assetIdHex")
+            .takeIf { it.isNotEmpty() }
+            ?.let { Bytes32.from(it) }
+            ?: expectedAssetId
+            ?: parseFieldElement(assetJson.optStringAny("asset_id_hex", "assetIdHex"))
+        return AssetRegistryLookup(
+            asset = AssetRegistryEntry(
+                canonicalDenom = denom,
+                assetId = assetId
+            ),
+            mappingVersion = json.optStringAny("mapping_version", "mappingVersion")
+        )
+    }
+
+    private fun parseCommitmentPathsAtRoot(response: String): CommitmentPathsAtRoot {
+        val json = JSONObject(response)
+        val paths = json.optJSONArray("paths") ?: JSONArray()
+        val root = parseFieldElement(json.optStringAny("root_hex", "rootHex", "root"))
+        return CommitmentPathsAtRoot(
+            root = root,
+            snapshotHeight = json.optLongCompat("snapshot_height", "snapshotHeight") ?: 0L,
+            leafCount = json.optLongCompat("leaf_count", "leafCount") ?: 0L,
+            paths = List(paths.length()) { index ->
+                val item = paths.getJSONObject(index)
+                CommitmentPathAtRoot(
+                    commitment = parseFieldElement(item.optStringAny("commitment_hex", "commitmentHex", "commitment")),
+                    leafIndex = item.optLongCompat("leaf_index", "leafIndex") ?: 0L,
+                    siblings = parseMerkleSiblingArray(item.optJSONArray("path")),
+                    pathHelper = parseIntArray(item.optJSONArray("path_helper") ?: item.optJSONArray("pathHelper"))
                 )
             }
         )
@@ -600,7 +740,7 @@ public class HttpClairveilCosmosApi(
                 val commitment = parseFieldElement(commitmentHex)
                 NormalizedPrivacyEvent.Deposit(height, txHash, commitment, encrypted)
             }
-            "shielded_transfer", "transfer", "msg_transfer" -> {
+            "shielded_transfer", "transfer", "msg_transfer", "batch_transfer", "msg_batch_transfer" -> {
                 val encryptedNotes = listOfNotNull(
                     json.optString("cipher_text_1").ifBlank { attributes["cipher_text_1"].orEmpty() }.takeIf { it.isNotBlank() },
                     json.optString("cipher_text_2").ifBlank { attributes["cipher_text_2"].orEmpty() }.takeIf { it.isNotBlank() },
@@ -817,6 +957,22 @@ public class HttpClairveilCosmosApi(
         for (key in keys) {
             if (!has(key) || isNull(key)) continue
             return optBoolean(key)
+        }
+        return null
+    }
+
+    private fun JSONObject.optStrictBooleanCompat(vararg keys: String): Boolean? {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            return when (val value = opt(key)) {
+                is Boolean -> value
+                is String -> when (value.trim().lowercase()) {
+                    "true" -> true
+                    "false" -> false
+                    else -> null
+                }
+                else -> null
+            }
         }
         return null
     }

@@ -1,8 +1,10 @@
 package io.clairveil.cosmos
 
 import io.clairveil.core.AssetId
+import io.clairveil.core.AssetRegistryLookup
 import io.clairveil.core.AuditConfig
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferSubmitRequest
 import io.clairveil.core.Bytes32
 import io.clairveil.core.CircuitConfig
 import io.clairveil.core.ClairveilChainConfig
@@ -14,6 +16,7 @@ import io.clairveil.core.ClairveilException
 import io.clairveil.core.ClairveilNote
 import io.clairveil.core.ClairveilRelayedWithdrawGateway
 import io.clairveil.core.CommitmentInfo
+import io.clairveil.core.CommitmentPathsAtRoot
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.DisclosureConfig
 import io.clairveil.core.Hex
@@ -45,8 +48,11 @@ import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
 import io.clairveil.prover.WithdrawProverRequest
+import io.clairveil.reservation.ClairveilNoteReservationManager
+import io.clairveil.reservation.NoteReservationBatch
 import io.clairveil.storage.ClairveilNoteStore
 import io.clairveil.storage.InMemoryClairveilNoteStore
+import io.clairveil.storage.NoteSpendState
 import io.clairveil.storage.StoredNote
 
 public class ClairveilCosmosClient(
@@ -55,6 +61,7 @@ public class ClairveilCosmosClient(
     private val signer: CosmosClairveilSigner,
     private val prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
     private val noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
+    private val reservationManager: ClairveilNoteReservationManager? = null,
     private val txEncoder: CosmosTxEncoder = ProtobufCosmosTxEncoder(),
     private val core: ClairveilCore = ClairveilCore()
 ) : ClairveilChainGateway, ClairveilRelayedWithdrawGateway {
@@ -73,6 +80,7 @@ public class ClairveilCosmosClient(
             signer: CosmosClairveilSigner,
             prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
             noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
+            reservationManager: ClairveilNoteReservationManager? = null,
             api: ClairveilCosmosApi = HttpClairveilCosmosApi(config),
             txEncoder: CosmosTxEncoder = ProtobufCosmosTxEncoder()
         ): ClairveilCosmosClient = ClairveilCosmosClient(
@@ -81,6 +89,7 @@ public class ClairveilCosmosClient(
             signer = signer,
             prover = prover,
             noteStore = noteStore,
+            reservationManager = reservationManager,
             txEncoder = txEncoder
         )
     }
@@ -224,23 +233,42 @@ public class ClairveilCosmosClient(
             recipients = recipients,
             changeAddress = changeAddress
         )
-        val outputNotes = (plan.recipients + listOfNotNull(plan.change)).map {
-            core.createNote(it.assetId, it.amount, it.address, it.memo)
-        }
-        val root = plan.inputs.first().merklePath.root
-        val creator = signer.address(config.accountPrefix)
-        val payload = core.buildTransferPayload(
-            inputs = plan.inputs,
-            outputNotes = outputNotes,
-            material = material,
-            root = root,
-            creator = creator,
-            assetDenom = config.denom,
-            auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey(),
-            userDisclosureOptions = userDisclosureOptions
+        var reservationBatch = prepareReservationBatch(
+            plan = plan,
+            kind = ClairveilNoteReservationManager.KIND_TRANSFER
         )
-        val proof = prover.proveTransfer(TransferProverRequest(payload = payload))
-        return submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+        var proofReady = false
+        var broadcastStarted = false
+        try {
+            val outputNotes = (plan.recipients + listOfNotNull(plan.change)).map {
+                core.createNote(it.assetId, it.amount, it.address, it.memo)
+            }
+            val root = plan.inputs.first().merklePath.root
+            val creator = signer.address(config.accountPrefix)
+            val payload = core.buildTransferPayload(
+                inputs = plan.inputs,
+                outputNotes = outputNotes,
+                material = material,
+                root = root,
+                creator = creator,
+                chainId = config.chainId,
+                assetDenom = config.denom,
+                auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey(),
+                userDisclosureOptions = userDisclosureOptions
+            )
+            val proof = prover.proveTransfer(TransferProverRequest(payload = payload))
+            reservationBatch = renewReservationLease(reservationBatch)
+            reservationBatch = markProofReady(reservationBatch, payload.payloadHash().toHex())
+            proofReady = true
+            reservationBatch = markBroadcastAttempting(reservationBatch, reason = "cosmos_transfer")
+            broadcastStarted = true
+            val tx = submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+            markSubmitted(reservationBatch, tx.txHash)
+            return tx
+        } catch (error: Throwable) {
+            handleReservationFailure(reservationBatch, proofReady, broadcastStarted, error)
+            throw error
+        }
     }
 
     public suspend fun withdraw(
@@ -262,17 +290,35 @@ public class ClairveilCosmosClient(
     ): TxResult {
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
         val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
-        val expiresAtUnix = (System.currentTimeMillis() / 1_000L) + 600L
-        val payload = core.buildWithdrawPayload(
-            input = input,
-            material = material,
-            root = input.merklePath.root,
-            transparentRecipient = transparentRecipient,
-            chainId = config.chainId,
-            expiresAtUnix = expiresAtUnix
+        var reservationBatch = prepareReservationBatch(
+            inputs = listOf(input),
+            kind = ClairveilNoteReservationManager.KIND_WITHDRAW
         )
-        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
-        return submitWithdraw(WithdrawSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+        var proofReady = false
+        var broadcastStarted = false
+        try {
+            val expiresAtUnix = (System.currentTimeMillis() / 1_000L) + 600L
+            val payload = core.buildWithdrawPayload(
+                input = input,
+                material = material,
+                root = input.merklePath.root,
+                transparentRecipient = transparentRecipient,
+                chainId = config.chainId,
+                expiresAtUnix = expiresAtUnix
+            )
+            val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
+            reservationBatch = renewReservationLease(reservationBatch)
+            reservationBatch = markProofReady(reservationBatch, payload.payloadHash().toHex())
+            proofReady = true
+            reservationBatch = markBroadcastAttempting(reservationBatch, reason = "cosmos_withdraw")
+            broadcastStarted = true
+            val tx = submitWithdraw(WithdrawSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+            markSubmitted(reservationBatch, tx.txHash)
+            return tx
+        } catch (error: Throwable) {
+            handleReservationFailure(reservationBatch, proofReady, broadcastStarted, error)
+            throw error
+        }
     }
 
     public suspend fun prepareWithdrawForRelay(
@@ -297,16 +343,31 @@ public class ClairveilCosmosClient(
     ): PreparedWithdrawPayload {
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
         val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
-        val payload = core.buildWithdrawPayload(
-            input = input,
-            material = material,
-            root = input.merklePath.root,
-            transparentRecipient = transparentRecipient,
-            chainId = config.chainId,
-            expiresAtUnix = expiresAtUnix
+        var reservationBatch = prepareReservationBatch(
+            inputs = listOf(input),
+            kind = ClairveilNoteReservationManager.KIND_RELAY_WITHDRAW
         )
-        val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
-        return PreparedWithdrawPayload.fromWithdrawPayload(payload, proof.proofBytes)
+        var proofReady = false
+        try {
+            val payload = core.buildWithdrawPayload(
+                input = input,
+                material = material,
+                root = input.merklePath.root,
+                transparentRecipient = transparentRecipient,
+                chainId = config.chainId,
+                expiresAtUnix = expiresAtUnix
+            )
+            val proof = prover.proveWithdraw(WithdrawProverRequest(payload = payload))
+            val prepared = PreparedWithdrawPayload.fromWithdrawPayload(payload, proof.proofBytes)
+            reservationBatch = renewReservationLease(reservationBatch)
+            reservationBatch = markProofReady(reservationBatch, prepared.payloadHash)
+            proofReady = true
+            recordRelayHandoff(reservationBatch, prepared.payloadHash)
+            return prepared
+        } catch (error: Throwable) {
+            handleReservationFailure(reservationBatch, proofReady, broadcastStarted = false, error = error)
+            throw error
+        }
     }
 
     override suspend fun getConfig(): ClairveilChainConfig = ClairveilChainConfig(
@@ -343,6 +404,19 @@ public class ClairveilCosmosClient(
 
     override suspend fun getReserve(denom: String): ReserveState =
         api.getReserve(denom)
+
+    override suspend fun getAssetByDenom(canonicalDenom: String): AssetRegistryLookup =
+        api.getAssetByDenom(canonicalDenom)
+
+    override suspend fun getAssetById(assetId: Bytes32): AssetRegistryLookup =
+        api.getAssetById(assetId)
+
+    override suspend fun getCommitmentPathsAtRoot(
+        commitments: List<Bytes32>,
+        root: Bytes32,
+        snapshotHeight: Long
+    ): CommitmentPathsAtRoot =
+        api.getCommitmentPathsAtRoot(commitments, root, snapshotHeight)
 
     override suspend fun scanPrivacy(cursor: PrivacyScanCursorV1): PrivacyScanPageV2 =
         api.getPrivacyScan(cursor)
@@ -393,12 +467,18 @@ public class ClairveilCosmosClient(
             payload = request.payload,
             amount = request.payload.input.amount.toCosmosCoin(config.denom),
             recipient = request.payload.transparentRecipient,
-            chainId = config.chainId,
+            chainId = request.payload.chainId,
             expiresAtUnix = request.payload.expiresAtUnix,
             payloadHash = request.payload.payloadHash(),
             nullifier = request.payload.input.nullifier,
             proofBytes = request.proofBytes
         )
+        return signAndBroadcast(listOf(msg))
+    }
+
+    override suspend fun submitBatchTransfer(request: BatchTransferSubmitRequest): TxResult {
+        val creator = signer.address(config.accountPrefix)
+        val msg = txBuilder.buildBatchTransferMsg(creator, request.payload, request.proof)
         return signAndBroadcast(listOf(msg))
     }
 
@@ -447,8 +527,12 @@ public class ClairveilCosmosClient(
     }
 
     private suspend fun listSpendableWithMerkle(assetId: AssetId): List<SpendableNote> {
-        return noteStore.listSpendable(assetId).map { stored ->
-            val merklePath = stored.merklePath ?: api.getMerklePath(stored.commitment)
+        refreshStoredNullifierStatuses(noteStore.listTracked(assetId), spentFromEvents = emptyList())
+        val spendable = noteStore.listSpendable(assetId)
+        val available = reservationManager?.filterAvailableStoredNotes(spendable) ?: spendable
+        val merkleByCommitment = batchMerklePathsForMissing(available)
+        return available.map { stored ->
+            val merklePath = stored.merklePath ?: merkleByCommitment[stored.commitment] ?: api.getMerklePath(stored.commitment)
             SpendableNote(
                 note = stored.note,
                 commitment = stored.commitment,
@@ -456,6 +540,26 @@ public class ClairveilCosmosClient(
                 nullifier = stored.nullifier
             )
         }
+    }
+
+    private suspend fun batchMerklePathsForMissing(stored: List<StoredNote>): Map<Bytes32, MerklePath> {
+        val missing = stored.filter { it.merklePath == null }
+        if (missing.size <= 1) return emptyMap()
+        return runCatching {
+            val tree = getTreeState()
+            api.getCommitmentPathsAtRoot(
+                commitments = missing.map { it.commitment },
+                root = tree.root,
+                snapshotHeight = tree.height
+            ).paths.associate { item ->
+                item.commitment to MerklePath(
+                    root = tree.root,
+                    siblings = item.siblings,
+                    leafIndex = item.leafIndex,
+                    pathHelper = item.pathHelper
+                )
+            }
+        }.getOrDefault(emptyMap())
     }
 
     private fun io.clairveil.core.RecoveredNote.toStoredNote(material: PrivacyMaterial): StoredNote {
@@ -470,16 +574,88 @@ public class ClairveilCosmosClient(
     }
 
     private suspend fun markSpentWithBatchRefresh(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
-        val spent = LinkedHashSet<Bytes32>()
-        spent += spentFromEvents
+        refreshStoredNullifierStatuses(stored, spentFromEvents)
+        noteStore.markSpent(spentFromEvents)
+        val spentNotes = runCatching {
+            noteStore.listTracked().filter { it.state == NoteSpendState.SPENT }
+        }.getOrDefault(emptyList())
+        reservationManager?.reconcileSpentNotes(spentNotes)
+    }
+
+    private suspend fun refreshStoredNullifierStatuses(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
+        val eventSpent = spentFromEvents.toSet()
         val nullifiers = stored.mapNotNull { it.nullifier }.distinct()
-        if (nullifiers.isNotEmpty()) {
-            runCatching { api.checkNullifiers(nullifiers) }
-                .getOrDefault(emptyList())
-                .filter { it.used }
-                .mapTo(spent) { it.nullifier }
+        if (nullifiers.isEmpty()) return
+        val queried = runCatching { api.checkNullifiers(nullifiers) }
+            .getOrElse {
+                nullifiers.map { nullifier -> NullifierStatus.unknown(nullifier) }
+            }
+            .associateBy { it.nullifier }
+        val statuses = nullifiers.map { nullifier ->
+            if (nullifier in eventSpent) {
+                NullifierStatus.spent(nullifier)
+            } else {
+                queried[nullifier] ?: NullifierStatus.unknown(nullifier)
+            }
         }
-        noteStore.markSpent(spent.toList())
+        noteStore.setNullifierStatuses(statuses)
+    }
+
+    private suspend fun prepareReservationBatch(
+        plan: io.clairveil.core.TransferPlan,
+        kind: String
+    ): NoteReservationBatch? =
+        reservationManager?.preparePlanReservation(plan = plan, kind = kind)
+
+    private suspend fun prepareReservationBatch(
+        inputs: List<SpendableNote>,
+        kind: String
+    ): NoteReservationBatch? =
+        reservationManager?.prepareSpendableReservation(notes = inputs, kind = kind)
+
+    private suspend fun markProofReady(batch: NoteReservationBatch?, payloadHash: String): NoteReservationBatch? =
+        batch?.let { reservationManager?.markProofReady(it, payloadHash) ?: it }
+
+    private suspend fun renewReservationLease(batch: NoteReservationBatch?): NoteReservationBatch? =
+        batch?.let { reservationManager?.renewLease(it) ?: it }
+
+    private suspend fun markBroadcastAttempting(
+        batch: NoteReservationBatch?,
+        reason: String
+    ): NoteReservationBatch? =
+        batch?.let { reservationManager?.markBroadcastAttempting(it, reason = reason) ?: it }
+
+    private suspend fun markSubmitted(batch: NoteReservationBatch?, txHash: String) {
+        val current = batch ?: return
+        val manager = reservationManager ?: return
+        if (txHash.isBlank()) {
+            manager.markUnknown(current, "Broadcast returned a blank transaction hash")
+            return
+        }
+        manager.markSubmitted(current, txHash)
+    }
+
+    private suspend fun recordRelayHandoff(batch: NoteReservationBatch?, payloadHash: String) {
+        batch?.let { reservationManager?.recordRelayHandoff(it, payloadHash) }
+    }
+
+    private suspend fun handleReservationFailure(
+        batch: NoteReservationBatch?,
+        proofReady: Boolean,
+        broadcastStarted: Boolean,
+        error: Throwable
+    ) {
+        val manager = reservationManager ?: return
+        if (batch == null) return
+        runCatching {
+            if (!proofReady) {
+                manager.releaseReservedOrProving(batch)
+            } else if (broadcastStarted) {
+                manager.markUnknown(batch, error.message.orEmpty())
+            } else {
+                manager.markBroadcastRejected(batch, error.message.orEmpty())
+            }
+        }
     }
 
     private suspend fun getAuditDisclosureTargetPubKey(): ByteArray {
