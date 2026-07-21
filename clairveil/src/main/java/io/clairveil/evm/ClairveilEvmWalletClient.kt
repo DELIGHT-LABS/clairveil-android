@@ -1004,7 +1004,8 @@ public class ClairveilEvmWalletClient(
             creator = account.accountAddress,
             assetDenom = config.evm.denom,
             auditDisclosureTargetPubKey = auditMasterPublicKey(),
-            userDisclosureOptions = userDisclosureOptions
+            userDisclosureOptions = userDisclosureOptions,
+            includeSelfViewDisclosure = false
         )
         val proof = runCatching {
             prover.proveTransfer(TransferProverRequest(payload = payload.forTransferProver()))

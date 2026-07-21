@@ -193,7 +193,8 @@ public class ClairveilEvmClient(
             creator = signerAccountAddress(),
             assetDenom = config.denom,
             auditDisclosureTargetPubKey = getAuditDisclosureTargetPubKey(),
-            userDisclosureOptions = userDisclosureOptions
+            userDisclosureOptions = userDisclosureOptions,
+            includeSelfViewDisclosure = false
         )
         val proof = prover.proveTransfer(TransferProverRequest(payload = payload.forTransferProver()))
         return submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
