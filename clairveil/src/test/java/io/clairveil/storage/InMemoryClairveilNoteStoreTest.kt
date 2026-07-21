@@ -4,6 +4,7 @@ import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
+import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.RootSeed
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -49,6 +50,26 @@ class InMemoryClairveilNoteStoreTest {
         val decoded = StoredNoteSerializer.deserializeNote(encoded)
 
         assertEquals(note, decoded)
+    }
+
+    @Test
+    fun privacyScanCursorPreservesOutputIndex() = runSuspend {
+        val store = InMemoryClairveilNoteStore()
+        val cursor = PrivacyScanCursorV1(
+            chainId = "test-chain",
+            height = 12,
+            globalSequence = 8,
+            outputIndex = 3,
+            outputLimit = 32,
+            eventLimit = 16,
+            maxEncodedBytes = 4096,
+            eventTypes = listOf("deposit", "batch_transfer")
+        )
+
+        store.setPrivacyScanCursor("test-chain", cursor)
+
+        assertEquals(cursor, store.getPrivacyScanCursor("test-chain"))
+        assertEquals(null, store.getCursor("test-chain"))
     }
 
     @Suppress("UNUSED_PARAMETER")

@@ -8,7 +8,10 @@ import io.clairveil.core.ClairveilNoteCodec
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NoteSource
+import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.ScanCursor
+import io.clairveil.core.toLegacyScanCursor
+import io.clairveil.core.toPrivacyScanCursorV1
 
 public enum class NoteSpendState {
     SPENDABLE,
@@ -36,6 +39,11 @@ public interface ClairveilNoteStore {
     public suspend fun listSpendable(assetId: AssetId): List<StoredNote>
     public suspend fun getCursor(chainId: String): ScanCursor?
     public suspend fun setCursor(chainId: String, cursor: ScanCursor)
+    public suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1? =
+        getCursor(chainId)?.toPrivacyScanCursorV1()
+    public suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1) {
+        setCursor(chainId, cursor.toLegacyScanCursor())
+    }
     public suspend fun rollbackTo(heightOrBlock: Long)
 }
 
@@ -88,6 +96,7 @@ public object NoteMergeHelper {
 public class InMemoryClairveilNoteStore : ClairveilNoteStore {
     private val notesByCommitment = LinkedHashMap<Bytes32, StoredNote>()
     private val cursorsByChain = LinkedHashMap<String, ScanCursor>()
+    private val privacyScanCursorsByChain = LinkedHashMap<String, PrivacyScanCursorV1>()
 
     override suspend fun upsert(notes: List<StoredNote>) {
         synchronized(this) {
@@ -127,6 +136,16 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
         }
     }
 
+    override suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1? {
+        return synchronized(this) { privacyScanCursorsByChain[chainId] }
+    }
+
+    override suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1) {
+        synchronized(this) {
+            privacyScanCursorsByChain[chainId] = cursor
+        }
+    }
+
     override suspend fun rollbackTo(heightOrBlock: Long) {
         synchronized(this) {
             NoteMergeHelper.rollback(notesByCommitment.values.toList(), heightOrBlock)
@@ -135,6 +154,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
                     it.forEach { note -> notesByCommitment[note.commitment] = note }
                 }
             cursorsByChain.entries.removeIf { it.value.heightOrBlock > heightOrBlock }
+            privacyScanCursorsByChain.entries.removeIf { it.value.height > heightOrBlock }
         }
     }
 
