@@ -24,4 +24,11 @@ public class UnsupportedClairveilProverClient : ClairveilProverClient {
             "No ClairveilProverClient configured"
         )
     }
+
+    override suspend fun proveBatchTransfer(request: BatchTransferProverRequest): io.clairveil.core.PreparedBatchTransferProof {
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "No ClairveilProverClient configured"
+        )
+    }
 }

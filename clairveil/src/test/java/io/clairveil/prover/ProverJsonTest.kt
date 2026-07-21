@@ -2,6 +2,7 @@ package io.clairveil.prover
 
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferPayment
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilProtocol
@@ -13,7 +14,9 @@ import io.clairveil.core.SpendableNote
 import io.clairveil.core.TransferDisclosureOptions
 import io.clairveil.core.TransferDisclosurePolicy
 import io.clairveil.core.TransferPayload
+import org.bouncycastle.util.encoders.Base64
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,6 +56,44 @@ class ProverJsonTest {
         assertTrue(payloadJson.has("user_disclosure_digest_hex"))
     }
 
+    @Test
+    fun encodeAndDecodeBatchTransferRequestUsesLatestContract() {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        val payload = batchTransferPayload(material)
+
+        val requestJson = JSONObject(
+            ProverJson.encodeBatchTransferRequest(
+                BatchTransferProverRequest(payload = payload)
+            )
+        )
+        val payloadJson = requestJson.getJSONObject("payload")
+
+        assertEquals(ClairveilProtocol.BATCH_TRANSFER_PROVER_REQUEST_VERSION, requestJson.getString("version"))
+        assertEquals(ClairveilProtocol.BATCH_TRANSFER_PAYLOAD_VERSION, payloadJson.getString("version"))
+        assertEquals(payload.payloadHash, payloadJson.getString("payload_hash"))
+        assertEquals(payload.auditKeyId, payloadJson.getString("audit_key_id"))
+        assertEquals(payload.auditKeyEpoch, payloadJson.getLong("audit_key_epoch"))
+
+        val proofBytes = byteArrayOf(1, 2, 3)
+        val proof = ProverJson.decodeBatchTransferProof(
+            """
+            {
+              "proof": {
+                "version": "${ClairveilProtocol.BATCH_TRANSFER_PROOF_VERSION}",
+                "request_payload_hash": "${payload.payloadHash}",
+                "proof": "${String(Base64.encode(proofBytes), Charsets.US_ASCII)}",
+                "circuit_set_id": "${ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID}",
+                "artifact_checksum": "sha256:abc"
+              }
+            }
+            """.trimIndent()
+        )
+
+        assertEquals(payload.payloadHash, proof.requestPayloadHash)
+        assertArrayEquals(proofBytes, proof.proofBytes)
+        assertEquals(ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID, proof.circuitSetId)
+    }
+
     private fun transferPayload(material: PrivacyMaterial): TransferPayload {
         return core.buildTransferPayload(
             inputs = listOf(spendableNote(material, amount = 7), spendableNote(material, amount = 3)),
@@ -88,6 +129,44 @@ class ProverJsonTest {
                 leafIndex = 2,
                 pathHelper = listOf(0, 1)
             )
+        )
+    }
+
+    private fun batchTransferPayload(material: PrivacyMaterial) =
+        core.buildBatchTransferPayload(
+            plan = core.planBatchTransfer(
+                spendableNotes = listOf(batchSpendableNote(material, 7)),
+                payments = listOf(
+                    BatchTransferPayment(
+                        recipient = material.shieldedAddress,
+                        assetId = AssetId("uclair"),
+                        amount = BaseUnits.of(7)
+                    )
+                ),
+                material = material
+            ),
+            material = material,
+            creator = "clair1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5l7lrmx",
+            chainId = "clairveil-local-1",
+            expiresAtUnix = 4_102_448_400L,
+            auditKeyId = "audit-key.production-1",
+            auditKeyEpoch = 9,
+            auditDisclosureTargetPubKey = material.disclosurePublicKey!!.compressed.toByteArray()
+        )
+
+    private fun batchSpendableNote(material: PrivacyMaterial, amount: Long): SpendableNote {
+        val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
+        val commitment = core.noteCommitment(note)
+        return SpendableNote(
+            note = note,
+            commitment = commitment,
+            merklePath = MerklePath(
+                root = Bytes32.from(ByteArray(Bytes32.SIZE) { 9 }),
+                siblings = List(32) { Bytes32.from(ByteArray(Bytes32.SIZE) { (10 + it).toByte() }) },
+                leafIndex = 0,
+                pathHelper = List(32) { 0 }
+            ),
+            nullifier = core.nullifier(note, material)
         )
     }
 

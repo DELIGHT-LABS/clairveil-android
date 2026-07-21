@@ -7,9 +7,11 @@ import io.clairveil.core.EdwardsPoint
 import io.clairveil.core.GoClairveilCompat
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedTransferPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
+import org.bouncycastle.util.encoders.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,6 +34,13 @@ internal object ProverJson {
         return JSONObject()
             .put("version", request.requestVersion)
             .put("payload", withdrawPayloadJson(request.payload))
+            .toString()
+    }
+
+    fun encodeBatchTransferRequest(request: BatchTransferProverRequest): String {
+        return JSONObject()
+            .put("version", request.requestVersion)
+            .put("payload", request.payload.toJsonObject())
             .toString()
     }
 
@@ -67,6 +76,18 @@ internal object ProverJson {
         )
     }
 
+    fun decodeBatchTransferProof(response: String): PreparedBatchTransferProof {
+        val json = parse(response)
+        val proof = json.optJSONObject("proof") ?: json
+        return PreparedBatchTransferProof(
+            version = proof.optString("version", ""),
+            requestPayloadHash = proof.optString("request_payload_hash", proof.optString("payload_hash", "")),
+            proofBytes = parseBytesFlexible(proof.optString("proof").ifBlank { requiredString(proof, "proof_hex") }),
+            circuitSetId = proof.optString("circuit_set_id", ""),
+            artifactChecksum = proof.optString("artifact_checksum", "")
+        )
+    }
+
     private fun transferPayloadJson(payload: TransferPayload): JSONObject =
         PreparedTransferPayload.fromTransferPayload(payload).toJsonObject()
 
@@ -75,7 +96,7 @@ internal object ProverJson {
             .put("commitment_hex", request.commitment.toHex())
             .put("amount", request.amount.value.toString())
             .put("asset_denom", request.assetId.value)
-            .put("asset_id_hex", GoClairveilCompat.canonicalHex(GoClairveilCompat.hashString(request.assetId.value)))
+            .put("asset_id_hex", GoClairveilCompat.canonicalHex(GoClairveilCompat.assetIdField(request.assetId.value)))
             .put("randomness_hex", request.randomness.toHex())
             .put("spend_pubkey_hex", Hex.encode(request.receiverSpendPubKey))
             .put("view_pubkey_hex", Hex.encode(request.receiverViewPubKey))
@@ -101,7 +122,7 @@ internal object ProverJson {
             .put("view_pubkey_hex", GoClairveilCompat.encodePointHex(EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY)))
             .put("merkle_path", JSONArray(payload.input.merklePath.siblings.map { it.toHex() }))
             .put("merkle_path_helper", JSONArray(payload.input.merklePath.helpers()))
-            .put("spend_note_hash_signature_hex", Hex.encode(payload.spendNoteHashSignature))
+            .put("spend_intent_signature_hex", Hex.encode(payload.spendNoteHashSignature))
             .put("payload_hash", payload.payloadHash().toHex())
     }
 
@@ -122,6 +143,12 @@ internal object ProverJson {
     }
 
     private fun parseBytes(value: String): ByteArray = Hex.decode(value)
+
+    private fun parseBytesFlexible(value: String): ByteArray {
+        val trimmed = value.trim()
+        val hexLike = trimmed.length % 2 == 0 && trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        return if (hexLike) Hex.decode(trimmed) else Base64.decode(trimmed)
+    }
 
     private fun parsePublicInputs(json: JSONObject): List<Bytes32> {
         val array: JSONArray = json.optJSONArray("public_inputs") ?: return emptyList()
