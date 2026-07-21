@@ -13,6 +13,7 @@ import io.clairveil.core.GoClairveilCompat
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.RootSeed
@@ -25,6 +26,7 @@ import io.clairveil.cosmos.CosmosChainReport
 import io.clairveil.cosmos.CosmosEventPage
 import io.clairveil.cosmos.CosmosScanCursor
 import io.clairveil.cosmos.CosmosTxResult
+import io.clairveil.prover.BatchTransferProverRequest
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.DepositProof
 import io.clairveil.prover.DepositProverRequest
@@ -896,7 +898,7 @@ class ClairveilEvmWalletClientTest {
         override suspend fun proveDeposit(request: DepositProverRequest): DepositProof {
             lastDepositRequest = request
             return DepositProof(
-                responseVersion = ClairveilProtocol.PROVER_RESPONSE_VERSION,
+                responseVersion = ClairveilProtocol.DEPOSIT_PROVER_RESPONSE_VERSION,
                 proofBytes = byteArrayOf(1, 2, 3)
             )
         }
@@ -918,6 +920,9 @@ class ClairveilEvmWalletClientTest {
                 proofBytes = byteArrayOf(1, 2, 3)
             )
         }
+
+        override suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof =
+            error("unused")
     }
 
     private object UndeployedCosmosApi : ClairveilCosmosApi {

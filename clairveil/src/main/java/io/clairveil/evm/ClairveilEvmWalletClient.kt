@@ -1002,6 +1002,7 @@ public class ClairveilEvmWalletClient(
             material = account.material,
             root = plan.inputs.first().merklePath.root,
             creator = account.accountAddress,
+            chainId = config.evm.chainId,
             assetDenom = config.evm.denom,
             auditDisclosureTargetPubKey = auditMasterPublicKey(),
             userDisclosureOptions = userDisclosureOptions,
