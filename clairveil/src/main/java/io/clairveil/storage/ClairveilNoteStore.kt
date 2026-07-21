@@ -8,21 +8,25 @@ import io.clairveil.core.ClairveilNoteCodec
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NoteSource
+import io.clairveil.core.NullifierStatus
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.ScanCursor
 import io.clairveil.core.toLegacyScanCursor
 import io.clairveil.core.toPrivacyScanCursorV1
 
 public enum class NoteSpendState {
-    SPENDABLE,
-    SPENT
+    UNVERIFIED,
+    VERIFIED_UNSPENT,
+    SPENT,
+    UNKNOWN
 }
 
 public data class StoredNote(
     public val chainId: String,
     public val commitment: Bytes32,
     public val note: ClairveilNote,
-    public val state: NoteSpendState = NoteSpendState.SPENDABLE,
+    public val state: NoteSpendState = NoteSpendState.UNVERIFIED,
     public val merklePath: MerklePath? = null,
     public val nullifier: Bytes32? = null,
     public val source: NoteSource? = note.source,
@@ -36,6 +40,11 @@ public data class StoredNote(
 public interface ClairveilNoteStore {
     public suspend fun upsert(notes: List<StoredNote>)
     public suspend fun markSpent(nullifiers: List<Bytes32>)
+    public suspend fun setNullifierStatuses(statuses: List<NullifierStatus>) {
+        markSpent(statuses.filter { it.used }.map { it.nullifier })
+    }
+    public suspend fun listTracked(assetId: AssetId? = null): List<StoredNote> =
+        assetId?.let { listSpendable(it) } ?: emptyList()
     public suspend fun listSpendable(assetId: AssetId): List<StoredNote>
     public suspend fun getCursor(chainId: String): ScanCursor?
     public suspend fun setCursor(chainId: String, cursor: ScanCursor)
@@ -63,7 +72,7 @@ public object NoteMergeHelper {
                 note
             } else {
                 note.copy(
-                    state = if (old.state == NoteSpendState.SPENT) NoteSpendState.SPENT else note.state,
+                    state = mergeState(old.state, note.state),
                     spentAtHeightOrBlock = old.spentAtHeightOrBlock ?: note.spentAtHeightOrBlock,
                     merklePath = note.merklePath ?: old.merklePath,
                     nullifier = note.nullifier ?: old.nullifier
@@ -72,6 +81,16 @@ public object NoteMergeHelper {
         }
         return byCommitment.values.toList()
     }
+
+    private fun mergeState(old: NoteSpendState, incoming: NoteSpendState): NoteSpendState =
+        when {
+            old == NoteSpendState.SPENT || incoming == NoteSpendState.SPENT -> NoteSpendState.SPENT
+            old == NoteSpendState.VERIFIED_UNSPENT || incoming == NoteSpendState.VERIFIED_UNSPENT -> {
+                NoteSpendState.VERIFIED_UNSPENT
+            }
+            old == NoteSpendState.UNKNOWN || incoming == NoteSpendState.UNKNOWN -> NoteSpendState.UNKNOWN
+            else -> NoteSpendState.UNVERIFIED
+        }
 
     public fun markSpent(notes: List<StoredNote>, nullifiers: List<Bytes32>): List<StoredNote> {
         if (nullifiers.isEmpty()) return notes
@@ -82,6 +101,24 @@ public object NoteMergeHelper {
             } else {
                 note
             }
+        }
+    }
+
+    public fun setNullifierStatuses(notes: List<StoredNote>, statuses: List<NullifierStatus>): List<StoredNote> {
+        if (statuses.isEmpty()) return notes
+        val byNullifier = statuses.associateBy { it.nullifier }
+        return notes.map { note ->
+            val status = note.nullifier?.let(byNullifier::get) ?: return@map note
+            val nextState = when (status.usage) {
+                NullifierUsage.SPENT -> NoteSpendState.SPENT
+                NullifierUsage.VERIFIED_UNSPENT -> {
+                    if (note.state == NoteSpendState.SPENT) NoteSpendState.SPENT else NoteSpendState.VERIFIED_UNSPENT
+                }
+                NullifierUsage.UNKNOWN -> {
+                    if (note.state == NoteSpendState.SPENT) NoteSpendState.SPENT else NoteSpendState.UNKNOWN
+                }
+            }
+            note.copy(state = nextState)
         }
     }
 
@@ -118,10 +155,28 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
         }
     }
 
+    override suspend fun setNullifierStatuses(statuses: List<NullifierStatus>) {
+        synchronized(this) {
+            NoteMergeHelper.setNullifierStatuses(notesByCommitment.values.toList(), statuses)
+                .also {
+                    notesByCommitment.clear()
+                    it.forEach { note -> notesByCommitment[note.commitment] = note }
+                }
+        }
+    }
+
+    override suspend fun listTracked(assetId: AssetId?): List<StoredNote> {
+        return synchronized(this) {
+            notesByCommitment.values
+                .filter { assetId == null || it.note.assetId == assetId }
+                .sortedBy { it.note.amount.value }
+        }
+    }
+
     override suspend fun listSpendable(assetId: AssetId): List<StoredNote> {
         return synchronized(this) {
             notesByCommitment.values
-                .filter { it.note.assetId == assetId && it.state == NoteSpendState.SPENDABLE }
+                .filter { it.note.assetId == assetId && it.state == NoteSpendState.VERIFIED_UNSPENT }
                 .sortedBy { it.note.amount.value }
         }
     }
