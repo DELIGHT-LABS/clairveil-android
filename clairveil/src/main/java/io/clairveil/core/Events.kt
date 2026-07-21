@@ -95,7 +95,25 @@ public sealed class NormalizedPrivacyEvent {
         public val userDisclosure: DisclosurePayload? = null,
         public val auditDisclosure: DisclosurePayload? = null
     ) : NormalizedPrivacyEvent()
+
+    public data class BatchTransfer(
+        override val heightOrBlock: Long,
+        override val txHash: String,
+        public val nullifiers: List<Bytes32>,
+        public val outputs: List<BatchTransferScanOutput>,
+        public val auditKeyId: String = "",
+        public val auditKeyEpoch: Long = 0,
+        public val auditTargetPubKey: ByteArray = ByteArray(0),
+        public val effectId: ByteArray = ByteArray(0)
+    ) : NormalizedPrivacyEvent()
 }
+
+public data class BatchTransferScanOutput(
+    public val outputIndex: Int,
+    public val messageOutput: BatchTransferMessageOutput,
+    public val leafIndex: Long? = null,
+    public val leafIndexFound: Boolean = false
+)
 
 public data class PrivacyScanSummaryV2(
     public val globalSequence: Long,
@@ -246,6 +264,22 @@ public class ClairveilEventDecryptor(
                         }
                     }
                 }
+                is NormalizedPrivacyEvent.BatchTransfer -> {
+                    nullifiers += event.nullifiers
+                    event.outputs.forEach { output ->
+                        val encryptedNote = runCatching {
+                            EncryptedNote.fromEciesBytes(
+                                FixedPayloadV1.unwrapEncryptedEnvelope(
+                                    output.messageOutput.cipherText,
+                                    EncryptedEnvelopeKindV1.TRANSFER_NOTE
+                                )
+                            )
+                        }.getOrNull()
+                        if (encryptedNote != null) {
+                            recover(encryptedNote, output.messageOutput.commitment, event, material)?.let(notes::add)
+                        }
+                    }
+                }
             }
         }
         return NoteScanResult(
@@ -293,8 +327,7 @@ private fun PrivacyScanSummaryV2.toNormalizedPrivacyEvent(outputs: List<PrivacyS
                 encryptedNote = encrypted
             )
         }
-        ClairveilProtocol.EVENT_SHIELDED_TRANSFER,
-        ClairveilProtocol.EVENT_BATCH_TRANSFER -> {
+        ClairveilProtocol.EVENT_SHIELDED_TRANSFER -> {
             val commitments = outputs.mapNotNull { it.commitment }
             val encryptedNotes = outputs.mapNotNull { output ->
                 runCatching {
@@ -314,6 +347,41 @@ private fun PrivacyScanSummaryV2.toNormalizedPrivacyEvent(outputs: List<PrivacyS
                 nullifiers = nullifiers
             )
         }
+        ClairveilProtocol.EVENT_BATCH_TRANSFER -> {
+            val batchOutputs = outputs.mapNotNull { output ->
+                val commitment = output.commitment ?: return@mapNotNull null
+                val ciphertext = output.ciphertext.takeIf { it.isNotEmpty() } ?: output.encryptedNote
+                if (ciphertext.isEmpty()) return@mapNotNull null
+                BatchTransferScanOutput(
+                    outputIndex = output.outputIndex,
+                    messageOutput = BatchTransferMessageOutput(
+                        commitment = commitment,
+                        cipherText = ciphertext,
+                        viewTag = output.viewTag,
+                        userPrivacyPolicy = output.userPrivacyPolicy,
+                        userDisclosureMode = output.userDisclosureMode.toUserDisclosureModeWireValue(),
+                        userDisclosureDigest = output.userDisclosureDigest,
+                        userDisclosureTargetPubKey = output.userDisclosureTargetPubKey,
+                        userDisclosurePayload = output.userDisclosurePayload,
+                        fullDisclosureDigest = output.fullDisclosureDigest,
+                        auditDisclosurePayload = output.auditDisclosurePayload,
+                        selfViewDisclosurePayload = output.selfViewDisclosurePayload
+                    ),
+                    leafIndex = output.leafIndex,
+                    leafIndexFound = output.leafIndexFound
+                )
+            }
+            NormalizedPrivacyEvent.BatchTransfer(
+                heightOrBlock = height,
+                txHash = txHashValue.ifBlank { outputs.firstOrNull()?.txHash?.let(::txHashString).orEmpty() },
+                nullifiers = nullifiers,
+                outputs = batchOutputs,
+                auditKeyId = auditKeyId,
+                auditKeyEpoch = auditKeyEpoch,
+                auditTargetPubKey = auditTargetPubKey,
+                effectId = effectId
+            )
+        }
         ClairveilProtocol.EVENT_WITHDRAW ->
             NormalizedPrivacyEvent.ShieldedTransfer(
                 heightOrBlock = height,
@@ -328,6 +396,17 @@ private fun PrivacyScanSummaryV2.toNormalizedPrivacyEvent(outputs: List<PrivacyS
 
 private fun txHashString(value: ByteArray): String =
     if (value.isEmpty()) "" else "0x${Hex.encode(value)}"
+
+private fun String.toUserDisclosureModeWireValue(): Int =
+    when (trim().lowercase()) {
+        "", "0", "none", "user_disclosure_mode_none" -> UserDisclosureMode.NONE.wireValue
+        "1", "public", "user_disclosure_mode_public" -> UserDisclosureMode.PUBLIC.wireValue
+        "2", "recipient-encrypted", "recipient_encrypted", "user_disclosure_mode_recipient_encrypted" ->
+            UserDisclosureMode.RECIPIENT_ENCRYPTED.wireValue
+        else -> ClairveilErrorCode.INVALID_EVENT.let {
+            throw ClairveilException(it, "Unsupported user disclosure mode in privacy scan output: $this")
+        }
+    }
 
 public fun PrivacyScanPageV2.toScanPage(): ScanPage {
     val summariesByEvent = summaries.associateBy { it.height to it.globalSequence }

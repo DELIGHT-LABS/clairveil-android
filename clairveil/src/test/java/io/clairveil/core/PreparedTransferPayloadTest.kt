@@ -12,12 +12,14 @@ class PreparedTransferPayloadTest {
     fun replaysGoPreparedTransferFixtureHash() {
         val payload = fixturePayload().validate()
 
-        assertEquals(PreparedTransferPayload.LEGACY_TRANSFER_PAYLOAD_VERSION_V2, payload.version)
-        assertEquals("60c67ad39605c2266f806ccc64cb382605104ac49853871bcc980d9436fdc930", payload.payloadHash)
+        assertEquals(ClairveilProtocol.TRANSFER_PAYLOAD_VERSION, payload.version)
+        assertEquals("b92434782255b2976ecc6e36fdc22b76f10462bf1abc2f8a59274718f3903042", payload.payloadHash)
         assertEquals(payload.payloadHash, payload.expectedPayloadHash())
         assertTrue(payload.selfViewDisclosureDigestHex.isNotBlank())
         assertTrue(payload.selfViewDisclosurePayloadHex.isNotBlank())
-        assertTrue(payload.viewTagHexes.isEmpty())
+        assertTrue(payload.viewTagHexes.isNotEmpty())
+        assertTrue(payload.ownerSignatureHex.isNotBlank())
+        assertTrue(payload.fullDisclosureBlindingHex.isNotBlank())
     }
 
     @Test(expected = ClairveilException::class)
@@ -27,7 +29,10 @@ class PreparedTransferPayloadTest {
 
     @Test(expected = ClairveilException::class)
     fun rejectsViewTagsForLegacyV2Payloads() {
-        fixturePayload().copy(viewTagHexes = listOf("0102", "0304"))
+        fixturePayload().copy(
+            version = PreparedTransferPayload.LEGACY_TRANSFER_PAYLOAD_VERSION_V2,
+            viewTagHexes = listOf("0102", "0304")
+        )
     }
 
     @Test

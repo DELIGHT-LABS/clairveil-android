@@ -29,6 +29,8 @@ internal object GoClairveilCompat {
     private const val SPEND_DOMAIN = "privacy-spend"
     private const val VIEW_DOMAIN = "privacy-view"
     private const val DISCLOSURE_DOMAIN = "privacy-disclosure"
+    private const val FIELD_DOMAIN = "clairveil.field-domain.v1"
+    private const val ASSET_ID_DOMAIN = "clairveil.asset-id.v1"
     private const val MIMC_ROUNDS = 110
 
     val fieldModulus: BigInteger =
@@ -106,6 +108,23 @@ internal object GoClairveilCompat {
 
     fun hashString(value: String): BigInteger =
         fr(BigInteger(1, CryptoPrimitives.sha256(value.encodeToByteArray())))
+
+    fun domainFieldV1(label: String): BigInteger =
+        lengthPrefixedSha256Field(FIELD_DOMAIN, label)
+
+    fun assetIdField(denom: String): BigInteger =
+        lengthPrefixedSha256Field(ASSET_ID_DOMAIN, denom)
+
+    private fun lengthPrefixedSha256Field(domain: String, value: String): BigInteger {
+        val bytes = value.encodeToByteArray()
+        val length = byteArrayOf(
+            (bytes.size ushr 24).toByte(),
+            (bytes.size ushr 16).toByte(),
+            (bytes.size ushr 8).toByte(),
+            bytes.size.toByte()
+        )
+        return fr(BigInteger(1, CryptoPrimitives.sha256(domain.encodeToByteArray() + length + bytes)))
+    }
 
     fun mimcHash(vararg values: BigInteger?): BigInteger {
         var h = BigInteger.ZERO
@@ -266,7 +285,7 @@ internal object GoClairveilCompat {
 
     fun denomFromAssetField(assetField: BigInteger): String =
         when (assetField) {
-            hashString("uclair") -> "uclair"
+            assetIdField("uclair") -> "uclair"
             else -> "field:${Hex.encode(canonicalBytes(assetField))}"
         }
 

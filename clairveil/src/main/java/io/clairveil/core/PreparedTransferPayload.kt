@@ -11,7 +11,7 @@ public data class PreparedTransferInput(
     public val viewPubKeyHex: String,
     public val merklePath: List<String>,
     public val merklePathHelper: List<Int>,
-    public val noteHashSignatureHex: String,
+    public val noteHashSignatureHex: String = "",
     public val nullifierHex: String
 ) {
     init {
@@ -33,7 +33,7 @@ public data class PreparedTransferInput(
                 "Prepared transfer merkle_path_helper[$index] must be 0 or 1"
             }
         }
-        requireCanonicalHex("note_hash_signature_hex", noteHashSignatureHex)
+        requireCanonicalHex("note_hash_signature_hex", noteHashSignatureHex, allowBlank = true)
         requireCanonicalHex("nullifier_hex", nullifierHex, expectedSize = Bytes32.SIZE)
     }
 }
@@ -57,6 +57,8 @@ public data class PreparedTransferOutput(
 public data class PreparedTransferPayload(
     public val version: String,
     public val creator: String,
+    public val chainId: String = "",
+    public val expiresAtUnix: Long = 0L,
     public val rootHex: String,
     public val assetIdHex: String,
     public val inputs: List<PreparedTransferInput>,
@@ -72,10 +74,15 @@ public data class PreparedTransferPayload(
     public val auditDisclosurePayloadHex: String,
     public val selfViewDisclosureDigestHex: String = "",
     public val selfViewDisclosurePayloadHex: String = "",
+    public val userDisclosureBlindingHex: String = "",
+    public val fullDisclosureBlindingHex: String = "",
+    public val ownerSignatureHex: String = "",
     public val viewTagHexes: List<String> = emptyList(),
     public val payloadHash: String = computePayloadHash(
         version = version,
         creator = creator,
+        chainId = chainId,
+        expiresAtUnix = expiresAtUnix,
         rootHex = rootHex,
         assetIdHex = assetIdHex,
         inputs = inputs,
@@ -91,6 +98,9 @@ public data class PreparedTransferPayload(
         auditDisclosurePayloadHex = auditDisclosurePayloadHex,
         selfViewDisclosureDigestHex = selfViewDisclosureDigestHex,
         selfViewDisclosurePayloadHex = selfViewDisclosurePayloadHex,
+        userDisclosureBlindingHex = userDisclosureBlindingHex,
+        fullDisclosureBlindingHex = fullDisclosureBlindingHex,
+        ownerSignatureHex = ownerSignatureHex,
         viewTagHexes = viewTagHexes
     )
 ) {
@@ -118,6 +128,9 @@ public data class PreparedTransferPayload(
         requireCanonicalHex("audit_disclosure_payload_hex", auditDisclosurePayloadHex)
         requireCanonicalHex("self_view_disclosure_digest_hex", selfViewDisclosureDigestHex, expectedSize = Bytes32.SIZE, allowBlank = true)
         requireCanonicalHex("self_view_disclosure_payload_hex", selfViewDisclosurePayloadHex, allowBlank = true)
+        requireCanonicalHex("user_disclosure_blinding_hex", userDisclosureBlindingHex, expectedSize = Bytes32.SIZE, allowBlank = true)
+        requireCanonicalHex("full_disclosure_blinding_hex", fullDisclosureBlindingHex, expectedSize = Bytes32.SIZE, allowBlank = true)
+        requireCanonicalHex("owner_signature_hex", ownerSignatureHex, allowBlank = true)
         viewTagHexes.forEachIndexed { index, value ->
             requireCanonicalHex("view_tag_hexes[$index]", value, expectedSize = ClairveilProtocol.VIEW_TAG_LENGTH)
         }
@@ -140,6 +153,8 @@ public data class PreparedTransferPayload(
     public fun expectedPayloadHash(): String = computePayloadHash(
         version = version,
         creator = creator,
+        chainId = chainId,
+        expiresAtUnix = expiresAtUnix,
         rootHex = rootHex,
         assetIdHex = assetIdHex,
         inputs = inputs,
@@ -155,6 +170,9 @@ public data class PreparedTransferPayload(
         auditDisclosurePayloadHex = auditDisclosurePayloadHex,
         selfViewDisclosureDigestHex = selfViewDisclosureDigestHex,
         selfViewDisclosurePayloadHex = selfViewDisclosurePayloadHex,
+        userDisclosureBlindingHex = userDisclosureBlindingHex,
+        fullDisclosureBlindingHex = fullDisclosureBlindingHex,
+        ownerSignatureHex = ownerSignatureHex,
         viewTagHexes = viewTagHexes
     )
 
@@ -167,6 +185,8 @@ public data class PreparedTransferPayload(
         val json = JSONObject()
             .put("version", version)
             .put("creator", creator)
+            .put("chain_id", chainId)
+            .put("expires_at_unix", expiresAtUnix)
             .put("root_hex", rootHex)
             .put("asset_id_hex", assetIdHex)
             .put(
@@ -180,7 +200,7 @@ public data class PreparedTransferPayload(
                             .put("view_pubkey_hex", input.viewPubKeyHex)
                             .put("merkle_path", JSONArray(input.merklePath))
                             .put("merkle_path_helper", JSONArray(input.merklePathHelper))
-                            .put("note_hash_signature_hex", input.noteHashSignatureHex)
+                            .also { if (input.noteHashSignatureHex.isNotEmpty()) it.put("note_hash_signature_hex", input.noteHashSignatureHex) }
                             .put("nullifier_hex", input.nullifierHex)
                     }
                 )
@@ -204,12 +224,15 @@ public data class PreparedTransferPayload(
             .put("audit_disclosure_digest_hex", auditDisclosureDigestHex)
             .put("audit_disclosure_target_pubkey_hex", auditDisclosureTargetPubKeyHex)
             .put("audit_disclosure_payload_hex", auditDisclosurePayloadHex)
+            .put("full_disclosure_blinding_hex", fullDisclosureBlindingHex)
+            .put("owner_signature_hex", ownerSignatureHex)
             .put("payload_hash", payloadHash)
         if (userDisclosureDigestHex.isNotEmpty()) json.put("user_disclosure_digest_hex", userDisclosureDigestHex)
         if (userDisclosureTargetPubKeyHex.isNotEmpty()) json.put("user_disclosure_target_pubkey_hex", userDisclosureTargetPubKeyHex)
         if (userDisclosurePayloadHex.isNotEmpty()) json.put("user_disclosure_payload_hex", userDisclosurePayloadHex)
         if (selfViewDisclosureDigestHex.isNotEmpty()) json.put("self_view_disclosure_digest_hex", selfViewDisclosureDigestHex)
         if (selfViewDisclosurePayloadHex.isNotEmpty()) json.put("self_view_disclosure_payload_hex", selfViewDisclosurePayloadHex)
+        if (userDisclosureBlindingHex.isNotEmpty()) json.put("user_disclosure_blinding_hex", userDisclosureBlindingHex)
         if (includesViewTags(version)) {
             json.put("view_tag_hexes", JSONArray(viewTagHexes))
         }
@@ -237,11 +260,23 @@ public data class PreparedTransferPayload(
             }
 
             ClairveilProtocol.TRANSFER_PAYLOAD_VERSION -> {
+                clairveilRequire(chainId.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Prepared transfer payload chain_id is required"
+                }
+                clairveilRequire(expiresAtUnix > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Prepared transfer payload expires_at_unix must be positive"
+                }
                 clairveilRequire(
-                    viewTagHexes.isEmpty() || viewTagHexes.size == outputs.size,
+                    viewTagHexes.size == outputs.size,
                     ClairveilErrorCode.INVALID_PAYLOAD
                 ) {
-                    "Prepared transfer payload view_tag_hexes must be empty or aligned with outputs"
+                    "Prepared transfer payload view_tag_hexes must align with outputs"
+                }
+                clairveilRequire(fullDisclosureBlindingHex.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Prepared transfer payload full_disclosure_blinding_hex is required"
+                }
+                clairveilRequire(ownerSignatureHex.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+                    "Prepared transfer payload owner_signature_hex is required"
                 }
             }
         }
@@ -250,6 +285,8 @@ public data class PreparedTransferPayload(
     public companion object {
         public const val LEGACY_TRANSFER_PAYLOAD_VERSION_V1: String = "v1"
         public const val LEGACY_TRANSFER_PAYLOAD_VERSION_V2: String = "v2"
+        public const val LEGACY_TRANSFER_PAYLOAD_VERSION_V3: String = "v3"
+        public const val LEGACY_TRANSFER_PAYLOAD_VERSION_V4: String = "v4"
 
         public fun fromTransferPayload(payload: TransferPayload): PreparedTransferPayload {
             val assetField = payload.inputs.firstOrNull()?.note?.assetField
@@ -259,6 +296,8 @@ public data class PreparedTransferPayload(
             return PreparedTransferPayload(
                 version = payload.version,
                 creator = payload.creator,
+                chainId = payload.chainId,
+                expiresAtUnix = payload.expiresAtUnix,
                 rootHex = payload.root.toHex(),
                 assetIdHex = GoClairveilCompat.canonicalHex(assetField),
                 inputs = payload.inputs.map { input ->
@@ -297,6 +336,9 @@ public data class PreparedTransferPayload(
                 auditDisclosurePayloadHex = Hex.encode(payload.preparedAuditDisclosure.payload),
                 selfViewDisclosureDigestHex = payload.preparedSelfViewDisclosure.digest?.toHex().orEmpty(),
                 selfViewDisclosurePayloadHex = Hex.encode(payload.preparedSelfViewDisclosure.payload),
+                userDisclosureBlindingHex = Hex.encode(payload.userDisclosureBlinding),
+                fullDisclosureBlindingHex = Hex.encode(payload.fullDisclosureBlinding),
+                ownerSignatureHex = Hex.encode(payload.ownerSignature),
                 viewTagHexes = payload.viewTags.map(Hex::encode)
             )
         }
@@ -306,6 +348,8 @@ public data class PreparedTransferPayload(
             return PreparedTransferPayload(
                 version = requiredString(obj, "version"),
                 creator = requiredString(obj, "creator"),
+                chainId = obj.optString("chain_id", ""),
+                expiresAtUnix = obj.optLong("expires_at_unix", 0L),
                 rootHex = requiredString(obj, "root_hex"),
                 assetIdHex = requiredString(obj, "asset_id_hex"),
                 inputs = requiredArray(obj, "inputs").map { entry ->
@@ -317,7 +361,7 @@ public data class PreparedTransferPayload(
                         viewPubKeyHex = requiredString(input, "view_pubkey_hex"),
                         merklePath = requiredArray(input, "merkle_path").map { it.toString() },
                         merklePathHelper = requiredArray(input, "merkle_path_helper").map { (it as Number).toInt() },
-                        noteHashSignatureHex = requiredString(input, "note_hash_signature_hex"),
+                        noteHashSignatureHex = input.optString("note_hash_signature_hex", ""),
                         nullifierHex = requiredString(input, "nullifier_hex")
                     )
                 },
@@ -342,6 +386,9 @@ public data class PreparedTransferPayload(
                 auditDisclosurePayloadHex = requiredString(obj, "audit_disclosure_payload_hex"),
                 selfViewDisclosureDigestHex = obj.optString("self_view_disclosure_digest_hex", ""),
                 selfViewDisclosurePayloadHex = obj.optString("self_view_disclosure_payload_hex", ""),
+                userDisclosureBlindingHex = obj.optString("user_disclosure_blinding_hex", ""),
+                fullDisclosureBlindingHex = obj.optString("full_disclosure_blinding_hex", ""),
+                ownerSignatureHex = obj.optString("owner_signature_hex", ""),
                 viewTagHexes = obj.optJSONArray("view_tag_hexes")?.let { array ->
                     List(array.length()) { index -> array.getString(index) }
                 } ?: emptyList(),
@@ -352,6 +399,8 @@ public data class PreparedTransferPayload(
         public fun computePayloadHash(
             version: String,
             creator: String,
+            chainId: String,
+            expiresAtUnix: Long,
             rootHex: String,
             assetIdHex: String,
             inputs: List<PreparedTransferInput>,
@@ -367,6 +416,9 @@ public data class PreparedTransferPayload(
             auditDisclosurePayloadHex: String,
             selfViewDisclosureDigestHex: String,
             selfViewDisclosurePayloadHex: String,
+            userDisclosureBlindingHex: String,
+            fullDisclosureBlindingHex: String,
+            ownerSignatureHex: String,
             viewTagHexes: List<String>
         ): String {
             val lines = mutableListOf<String>()
@@ -384,6 +436,10 @@ public data class PreparedTransferPayload(
 
             write(version)
             write(creator)
+            if (isLatestVersion(version)) {
+                write(chainId)
+                write(expiresAtUnix)
+            }
             write(rootHex)
             write(assetIdHex)
             write(userPrivacyPolicy)
@@ -398,6 +454,11 @@ public data class PreparedTransferPayload(
                 write(selfViewDisclosureDigestHex)
                 write(selfViewDisclosurePayloadHex)
             }
+            if (isLatestVersion(version)) {
+                write(userDisclosureBlindingHex)
+                write(fullDisclosureBlindingHex)
+                write(ownerSignatureHex)
+            }
             write(inputs.size)
             inputs.forEach { input ->
                 write(input.amount)
@@ -406,7 +467,9 @@ public data class PreparedTransferPayload(
                 write(input.viewPubKeyHex)
                 writeSlice(input.merklePath)
                 writeIntSlice(input.merklePathHelper)
-                write(input.noteHashSignatureHex)
+                if (!isLatestVersion(version)) {
+                    write(input.noteHashSignatureHex)
+                }
                 write(input.nullifierHex)
             }
             write(outputs.size)
@@ -447,7 +510,9 @@ public data class PreparedTransferPayload(
             clairveilRequire(
                 version == ClairveilProtocol.TRANSFER_PAYLOAD_VERSION ||
                     version == LEGACY_TRANSFER_PAYLOAD_VERSION_V1 ||
-                    version == LEGACY_TRANSFER_PAYLOAD_VERSION_V2,
+                    version == LEGACY_TRANSFER_PAYLOAD_VERSION_V2 ||
+                    version == LEGACY_TRANSFER_PAYLOAD_VERSION_V3 ||
+                    version == LEGACY_TRANSFER_PAYLOAD_VERSION_V4,
                 ClairveilErrorCode.INVALID_PAYLOAD
             ) {
                 "Unsupported prepared transfer payload version $version"
@@ -458,6 +523,11 @@ public data class PreparedTransferPayload(
             version != LEGACY_TRANSFER_PAYLOAD_VERSION_V1
 
         private fun includesViewTags(version: String): Boolean =
+            version == ClairveilProtocol.TRANSFER_PAYLOAD_VERSION ||
+                version == LEGACY_TRANSFER_PAYLOAD_VERSION_V3 ||
+                version == LEGACY_TRANSFER_PAYLOAD_VERSION_V4
+
+        private fun isLatestVersion(version: String): Boolean =
             version == ClairveilProtocol.TRANSFER_PAYLOAD_VERSION
     }
 }

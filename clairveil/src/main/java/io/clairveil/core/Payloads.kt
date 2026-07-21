@@ -179,6 +179,8 @@ public data class TransferDisclosureOptions(
 public data class TransferPayload(
     public val version: String = ClairveilProtocol.TRANSFER_PAYLOAD_VERSION,
     public val creator: String = "",
+    public val chainId: String = "clairveil-local-1",
+    public val expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L,
     public val root: Bytes32,
     public val assetId: AssetId? = null,
     public val inputs: List<TransferInput>,
@@ -190,6 +192,9 @@ public data class TransferPayload(
     public val preparedUserDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
     public val preparedAuditDisclosure: PreparedDisclosure = PreparedDisclosure(digest = Bytes32.from(ByteArray(Bytes32.SIZE))),
     public val preparedSelfViewDisclosure: PreparedDisclosure = PreparedDisclosure(digest = null),
+    public val userDisclosureBlinding: ByteArray = ByteArray(0),
+    public val fullDisclosureBlinding: ByteArray = ByteArray(0),
+    public val ownerSignature: ByteArray = ByteArray(0),
     public val viewTags: List<ByteArray> = outputs.mapNotNull { output ->
         output.viewTag.takeIf { it.isNotEmpty() }
     }
@@ -203,6 +208,12 @@ public data class TransferPayload(
         }
         clairveilRequire(outputs.size in 1..2, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Transfer payload must contain one or two outputs"
+        }
+        clairveilRequire(chainId.isNotBlank(), ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload chainId must not be blank"
+        }
+        clairveilRequire(expiresAtUnix > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer payload expiresAtUnix must be positive"
         }
         clairveilRequire(viewTags.isEmpty() || viewTags.size == outputs.size, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Transfer payload view tags must be empty or aligned with outputs"
