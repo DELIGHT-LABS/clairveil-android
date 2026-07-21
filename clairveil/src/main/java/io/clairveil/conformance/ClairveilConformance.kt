@@ -12,7 +12,12 @@ public enum class ClairveilConformanceFixture(public val fileName: String) {
     PRIVACY_PROVER_EXAMPLE_BUNDLE("privacy_prover_example_bundle.json"),
     PRIVACY_PROVER_HTTP_API_CONTRACT("privacy_prover_http_api_contract.json"),
     PRIVACY_RELAY_WITHDRAW_CONTRACT("privacy_relay_withdraw_contract.json"),
-    PRIVACY_SEND_CAPABLE_REFERENCE_FLOW("privacy_send_capable_reference_flow.json")
+    PRIVACY_NOTE_RESERVATION_CONTRACT("privacy_note_reservation_contract.json"),
+    PRIVACY_SEND_CAPABLE_REFERENCE_FLOW("privacy_send_capable_reference_flow.json"),
+    PRIVACY_NOTE_V1_CONTRACT("privacy_note_v1_contract.json"),
+    PRIVACY_DISCLOSURE_BLINDING_V1_CONTRACT("privacy_disclosure_blinding_v1_contract.json"),
+    PRIVACY_BATCH_JOINSPLIT_V1_CONTRACT("privacy_batch_joinsplit_v1_contract.json"),
+    PRIVACY_BATCH_TRANSFER_V1_CONTRACT("privacy_batch_transfer_v1_contract.json")
 }
 
 public data class LoadedConformanceFixture(
