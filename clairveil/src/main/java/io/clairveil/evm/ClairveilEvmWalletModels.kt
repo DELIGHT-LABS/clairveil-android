@@ -4,6 +4,7 @@ import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilNote
 import io.clairveil.core.EncryptedNote
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.TransferPayload
@@ -40,9 +41,14 @@ public data class ClairveilEvmRecoveredNote(
     public val nullifier: Bytes32,
     public val txHash: String?,
     public val heightOrBlock: Long?,
-    public val isSpent: Boolean
+    public val isSpent: Boolean,
+    public val nullifierStatus: NullifierUsage = if (isSpent) {
+        NullifierUsage.SPENT
+    } else {
+        NullifierUsage.VERIFIED_UNSPENT
+    }
 ) {
-    public fun spendable(): Boolean = !isSpent
+    public fun spendable(): Boolean = !isSpent && nullifierStatus == NullifierUsage.VERIFIED_UNSPENT
 }
 
 public data class ClairveilEvmBalance(

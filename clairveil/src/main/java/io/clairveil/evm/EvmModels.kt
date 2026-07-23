@@ -2,6 +2,15 @@ package io.clairveil.evm
 
 import io.clairveil.cosmos.ClairveilCosmosConfig
 
+public data class ClairveilEvmPrecompileCapabilities(
+    public val depositProofAbiEnabled: Boolean = false,
+    public val transferEnabled: Boolean = true,
+    public val withdrawEnabled: Boolean = true,
+    public val relayedWithdrawEnabled: Boolean = true,
+    public val batchTransferEnabled: Boolean = false,
+    public val selfViewDisclosureEnabled: Boolean = false
+)
+
 public data class ClairveilEvmConfig(
     public val rpcUrl: String,
     public val restEndpoint: String,
@@ -20,7 +29,10 @@ public data class ClairveilEvmConfig(
     public val scanBlockRange: Long = 9_999L,
     public val displayName: String? = null,
     public val requirePrivacyDeploymentSignal: Boolean = true,
-    public val requirePrivacyReceiptVerification: Boolean = true
+    public val requirePrivacyReceiptVerification: Boolean = true,
+    public val precompileCapabilities: ClairveilEvmPrecompileCapabilities = ClairveilEvmPrecompileCapabilities(
+        depositProofAbiEnabled = depositProofAbiEnabled
+    )
 ) {
     init {
         require(rpcUrl.isNotBlank()) { "rpcUrl must not be blank" }
@@ -40,6 +52,9 @@ public data class ClairveilEvmConfig(
         require(privacyPrecompileAddress.isNotBlank()) { "privacyPrecompileAddress must not be blank" }
         require(deploymentBlock >= 0) { "deploymentBlock must be non-negative" }
         require(scanBlockRange > 0) { "scanBlockRange must be positive" }
+        require(precompileCapabilities.depositProofAbiEnabled == depositProofAbiEnabled) {
+            "precompileCapabilities.depositProofAbiEnabled must match depositProofAbiEnabled"
+        }
     }
 
     public fun toCosmosQueryConfig(): ClairveilCosmosConfig = ClairveilCosmosConfig(
