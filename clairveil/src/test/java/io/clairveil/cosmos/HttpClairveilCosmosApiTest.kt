@@ -59,7 +59,7 @@ class HttpClairveilCosmosApiTest {
                 ClairveilCosmosConfig(
                     restEndpoint = server.url("/").toString(),
                     chainId = "test-chain",
-                    accountPrefix = "maroo",
+                    accountPrefix = "test",
                     shieldedAddressPrefix = "clairs",
                     denom = "aokrw",
                     displayExponent = 18
@@ -109,7 +109,7 @@ class HttpClairveilCosmosApiTest {
                 ClairveilCosmosConfig(
                     restEndpoint = server.url("/").toString(),
                     chainId = "test-chain",
-                    accountPrefix = "maroo",
+                    accountPrefix = "test",
                     shieldedAddressPrefix = "clairs",
                     denom = "aokrw",
                     displayExponent = 18
@@ -620,7 +620,7 @@ class HttpClairveilCosmosApiTest {
         ClairveilCosmosConfig(
             restEndpoint = server.url("/").toString(),
             chainId = "test-chain",
-            accountPrefix = "maroo",
+            accountPrefix = "test",
             shieldedAddressPrefix = "clairs",
             denom = "aokrw",
             displayExponent = 18

@@ -4,6 +4,8 @@ import io.clairveil.core.AssetId
 import io.clairveil.core.AssetRegistryLookup
 import io.clairveil.core.AuditConfig
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferOutputMode
+import io.clairveil.core.BatchTransferPayment
 import io.clairveil.core.BatchTransferSubmitRequest
 import io.clairveil.core.Bytes32
 import io.clairveil.core.CircuitConfig
@@ -27,6 +29,7 @@ import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanPageAccumulator
 import io.clairveil.core.PrivacyScanPageV2
 import io.clairveil.core.ReserveState
 import io.clairveil.core.RootSeed
@@ -41,8 +44,10 @@ import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawSubmitRequest
+import io.clairveil.core.requireRelayChainNowUnix
 import io.clairveil.core.toScanPage
 import io.clairveil.core.withResolvedAssetId
+import io.clairveil.prover.BatchTransferProverRequest
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
@@ -51,6 +56,7 @@ import io.clairveil.prover.WithdrawProverRequest
 import io.clairveil.reservation.ClairveilNoteReservationManager
 import io.clairveil.reservation.NoteReservationBatch
 import io.clairveil.storage.ClairveilNoteStore
+import io.clairveil.storage.ClairveilNoteStoreScanCommit
 import io.clairveil.storage.InMemoryClairveilNoteStore
 import io.clairveil.storage.NoteSpendState
 import io.clairveil.storage.StoredNote
@@ -121,9 +127,10 @@ public class ClairveilCosmosClient(
         val spent = LinkedHashSet<Bytes32>()
         var latest = 0L
 
+        val scanAccumulator = PrivacyScanPageAccumulator()
         repeat(DEFAULT_SCAN_MAX_PAGES) {
             val page = scanPrivacy(cursor)
-            val scanPage = page.toScanPage()
+            val scanPage = scanAccumulator.accept(page)
             val scan = eventDecryptor.decrypt(scanPage.events, material)
             recovered += scan.recoveredNotes
             spent += scan.spentNullifiers
@@ -132,11 +139,18 @@ public class ClairveilCosmosClient(
             val stored = scan.recoveredNotes.map { note ->
                 note.toStoredNote(material)
             }
-            noteStore.upsert(stored)
-            markSpentWithBatchRefresh(stored, spent.toList())
 
             val next = page.nextCursor
-            noteStore.setPrivacyScanCursor(config.chainId, next)
+            noteStore.commitScan(
+                ClairveilNoteStoreScanCommit(
+                    chainId = config.chainId,
+                    notes = stored,
+                    nullifierStatuses = nullifierStatusesFor(stored, spent.toList()),
+                    spentNullifiers = spent.toList(),
+                    privacyScanCursor = next
+                )
+            )
+            reconcileSpentReservations()
             if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
             if (!next.advancesFrom(cursor)) {
                 throw ClairveilException(
@@ -174,11 +188,19 @@ public class ClairveilCosmosClient(
             val stored = scan.recoveredNotes.map { note ->
                 note.toStoredNote(material)
             }
-            noteStore.upsert(stored)
-            markSpentWithBatchRefresh(stored, spent.toList())
 
-            val next = page.nextCursor ?: return NoteScanResult(recovered, spent.toList(), latest)
-            noteStore.setCursor(config.chainId, next)
+            val next = page.nextCursor
+            noteStore.commitScan(
+                ClairveilNoteStoreScanCommit(
+                    chainId = config.chainId,
+                    notes = stored,
+                    nullifierStatuses = nullifierStatusesFor(stored, spent.toList()),
+                    spentNullifiers = spent.toList(),
+                    legacyCursor = next
+                )
+            )
+            reconcileSpentReservations()
+            if (next == null) return NoteScanResult(recovered, spent.toList(), latest)
             if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
             if (!next.advancesFrom(cursor)) {
                 throw ClairveilException(
@@ -263,6 +285,63 @@ public class ClairveilCosmosClient(
             reservationBatch = markBroadcastAttempting(reservationBatch, reason = "cosmos_transfer")
             broadcastStarted = true
             val tx = submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
+            markSubmitted(reservationBatch, tx.txHash)
+            return tx
+        } catch (error: Throwable) {
+            handleReservationFailure(reservationBatch, proofReady, broadcastStarted, error)
+            throw error
+        }
+    }
+
+    public suspend fun batchTransfer(
+        material: PrivacyMaterial,
+        payments: List<BatchTransferPayment>,
+        outputMode: BatchTransferOutputMode = BatchTransferOutputMode.COMPACT,
+        paddingCount: Int = 0,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): TxResult {
+        val assetId = payments.firstOrNull()?.assetId
+            ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Batch transfer payments must not be empty")
+        val spendable = selectBatchInputs(listSpendableWithMerkle(assetId), payments)
+        var plan = core.planBatchTransfer(
+            spendableNotes = spendable,
+            payments = payments,
+            material = material,
+            outputMode = outputMode,
+            paddingCount = paddingCount
+        )
+        plan = plan.copy(inputs = inputsWithCurrentRoot(plan.inputs))
+        var reservationBatch = prepareReservationBatch(
+            inputs = plan.inputs,
+            kind = ClairveilNoteReservationManager.KIND_BATCH_TRANSFER
+        )
+        var proofReady = false
+        var broadcastStarted = false
+        try {
+            val audit = getAuditConfig()
+            val payload = core.buildBatchTransferPayload(
+                plan = plan,
+                material = material,
+                creator = signer.address(config.accountPrefix),
+                chainId = config.chainId,
+                expiresAtUnix = expiresAtUnix,
+                auditKeyId = audit.auditKeyId,
+                auditKeyEpoch = audit.auditKeyEpoch,
+                auditDisclosureTargetPubKey = audit.auditMasterPubKeyHex
+                    .takeIf { it.isNotBlank() }
+                    ?.let(Hex::decode)
+                    ?: throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "Chain audit master pubkey is not configured"
+                    )
+            )
+            val proof = prover.proveBatchTransfer(BatchTransferProverRequest(payload = payload))
+            reservationBatch = renewReservationLease(reservationBatch)
+            reservationBatch = markProofReady(reservationBatch, payload.payloadHash)
+            proofReady = true
+            reservationBatch = markBroadcastAttempting(reservationBatch, reason = "cosmos_batch_transfer")
+            broadcastStarted = true
+            val tx = submitBatchTransfer(BatchTransferSubmitRequest(payload = payload, proof = proof))
             markSubmitted(reservationBatch, tx.txHash)
             return tx
         } catch (error: Throwable) {
@@ -484,6 +563,7 @@ public class ClairveilCosmosClient(
 
     override suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult {
         request.payload.validate(
+            nowUnix = requireRelayChainNowUnix(request.chainNowUnix),
             expectedChainId = config.chainId,
             expectedDenom = config.denom,
             expectedRecipientPrefix = config.accountPrefix
@@ -494,7 +574,7 @@ public class ClairveilCosmosClient(
     }
 
     override suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
-        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
+        super<ClairveilRelayedWithdrawGateway>.submitPreparedWithdraw(payload)
 
     private suspend fun signAndBroadcast(messages: List<CosmosClairveilMsg>): TxResult {
         val address = signer.address(config.accountPrefix)
@@ -562,6 +642,54 @@ public class ClairveilCosmosClient(
         }.getOrDefault(emptyMap())
     }
 
+    private suspend fun inputsWithCurrentRoot(inputs: List<SpendableNote>): List<SpendableNote> {
+        if (inputs.isEmpty()) return inputs
+        val tree = getTreeState()
+        val paths = api.getCommitmentPathsAtRoot(
+            commitments = inputs.map { it.commitment },
+            root = tree.root,
+            snapshotHeight = tree.height
+        ).paths.associate { item ->
+            item.commitment to MerklePath(
+                root = tree.root,
+                siblings = item.siblings,
+                leafIndex = item.leafIndex,
+                pathHelper = item.pathHelper
+            )
+        }
+        return inputs.map { input ->
+            input.copy(
+                merklePath = paths[input.commitment]
+                    ?: throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "CommitmentPathsAtRoot omitted selected input commitment"
+                    )
+            )
+        }
+    }
+
+    private fun selectBatchInputs(
+        spendable: List<SpendableNote>,
+        payments: List<BatchTransferPayment>
+    ): List<SpendableNote> {
+        val target = payments.fold(BaseUnits.ZERO) { acc, payment -> acc + payment.amount }
+        var total = BaseUnits.ZERO
+        val selected = mutableListOf<SpendableNote>()
+        for (note in spendable.sortedBy { it.note.amount.value }) {
+            if (selected.size >= io.clairveil.core.ClairveilProtocol.BATCH_TRANSFER_MAX_INPUTS) break
+            selected += note
+            total += note.note.amount
+            if (total >= target) break
+        }
+        if (total < target) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_AMOUNT,
+                "Insufficient verified-unspent shielded notes for batch transfer"
+            )
+        }
+        return selected
+    }
+
     private fun io.clairveil.core.RecoveredNote.toStoredNote(material: PrivacyMaterial): StoredNote {
         val resolvedNote = note.withResolvedAssetId(AssetId(config.denom))
         return StoredNote(
@@ -573,9 +701,7 @@ public class ClairveilCosmosClient(
         )
     }
 
-    private suspend fun markSpentWithBatchRefresh(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
-        refreshStoredNullifierStatuses(stored, spentFromEvents)
-        noteStore.markSpent(spentFromEvents)
+    private suspend fun reconcileSpentReservations() {
         val spentNotes = runCatching {
             noteStore.listTracked().filter { it.state == NoteSpendState.SPENT }
         }.getOrDefault(emptyList())
@@ -583,22 +709,29 @@ public class ClairveilCosmosClient(
     }
 
     private suspend fun refreshStoredNullifierStatuses(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
+        val statuses = nullifierStatusesFor(stored, spentFromEvents)
+        noteStore.setNullifierStatuses(statuses)
+    }
+
+    private suspend fun nullifierStatusesFor(
+        stored: List<StoredNote>,
+        spentFromEvents: List<Bytes32>
+    ): List<NullifierStatus> {
         val eventSpent = spentFromEvents.toSet()
         val nullifiers = stored.mapNotNull { it.nullifier }.distinct()
-        if (nullifiers.isEmpty()) return
+        if (nullifiers.isEmpty()) return emptyList()
         val queried = runCatching { api.checkNullifiers(nullifiers) }
             .getOrElse {
                 nullifiers.map { nullifier -> NullifierStatus.unknown(nullifier) }
             }
             .associateBy { it.nullifier }
-        val statuses = nullifiers.map { nullifier ->
+        return nullifiers.map { nullifier ->
             if (nullifier in eventSpent) {
                 NullifierStatus.spent(nullifier)
             } else {
                 queried[nullifier] ?: NullifierStatus.unknown(nullifier)
             }
         }
-        noteStore.setNullifierStatuses(statuses)
     }
 
     private suspend fun prepareReservationBatch(
@@ -629,7 +762,7 @@ public class ClairveilCosmosClient(
         val current = batch ?: return
         val manager = reservationManager ?: return
         if (txHash.isBlank()) {
-            manager.markUnknown(current, "Broadcast returned a blank transaction hash")
+            manager.markManualReview(current, "Broadcast returned a blank transaction hash")
             return
         }
         manager.markSubmitted(current, txHash)
@@ -651,7 +784,11 @@ public class ClairveilCosmosClient(
             if (!proofReady) {
                 manager.releaseReservedOrProving(batch)
             } else if (broadcastStarted) {
-                manager.markUnknown(batch, error.message.orEmpty())
+                manager.markManualReview(
+                    batch = batch,
+                    error = error.message.orEmpty(),
+                    metadata = mapOf("reconcile_reason" to "ambiguous_broadcast_without_tx_identity")
+                )
             } else {
                 manager.markBroadcastRejected(batch, error.message.orEmpty())
             }
