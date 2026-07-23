@@ -25,6 +25,7 @@ import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanPageAccumulator
 import io.clairveil.core.PrivacyScanPageV2
 import io.clairveil.core.ReserveState
 import io.clairveil.core.RootSeed
@@ -41,7 +42,7 @@ import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawPayload
 import io.clairveil.core.WithdrawSubmitRequest
-import io.clairveil.core.toScanPage
+import io.clairveil.core.requireRelayChainNowUnix
 import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.CosmosAmountParser
@@ -56,6 +57,7 @@ import io.clairveil.prover.WithdrawProverRequest
 import io.clairveil.reservation.ClairveilNoteReservationManager
 import io.clairveil.reservation.NoteReservationBatch
 import io.clairveil.storage.ClairveilNoteStore
+import io.clairveil.storage.ClairveilNoteStoreScanCommit
 import io.clairveil.storage.InMemoryClairveilNoteStore
 import io.clairveil.storage.NoteSpendState
 import io.clairveil.storage.StoredNote
@@ -138,9 +140,10 @@ public class ClairveilEvmClient(
         val spent = LinkedHashSet<Bytes32>()
         var latest = 0L
 
+        val scanAccumulator = PrivacyScanPageAccumulator()
         repeat(DEFAULT_SCAN_MAX_PAGES) {
             val page = scanPrivacy(cursor)
-            val scanPage = page.toScanPage()
+            val scanPage = scanAccumulator.accept(page)
             val scan = eventDecryptor.decrypt(scanPage.events, material)
             recovered += scan.recoveredNotes
             spent += scan.spentNullifiers
@@ -149,11 +152,18 @@ public class ClairveilEvmClient(
             val stored = scan.recoveredNotes.map { note ->
                 note.toStoredNote(material)
             }
-            noteStore.upsert(stored)
-            markSpentWithBatchRefresh(stored, spent.toList())
 
             val next = page.nextCursor
-            noteStore.setPrivacyScanCursor(config.chainId, next)
+            noteStore.commitScan(
+                ClairveilNoteStoreScanCommit(
+                    chainId = config.chainId,
+                    notes = stored,
+                    nullifierStatuses = nullifierStatusesFor(stored, spent.toList()),
+                    spentNullifiers = spent.toList(),
+                    privacyScanCursor = next
+                )
+            )
+            reconcileSpentReservations()
             if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
             if (!next.advancesFrom(cursor)) {
                 throw ClairveilException(
@@ -192,11 +202,19 @@ public class ClairveilEvmClient(
             val stored = scan.recoveredNotes.map { note ->
                 note.toStoredNote(material)
             }
-            noteStore.upsert(stored)
-            markSpentWithBatchRefresh(stored, spent.toList())
 
-            val next = page.nextCursor ?: return NoteScanResult(recovered, spent.toList(), latest)
-            noteStore.setCursor(config.chainId, next)
+            val next = page.nextCursor
+            noteStore.commitScan(
+                ClairveilNoteStoreScanCommit(
+                    chainId = config.chainId,
+                    notes = stored,
+                    nullifierStatuses = nullifierStatusesFor(stored, spent.toList()),
+                    spentNullifiers = spent.toList(),
+                    legacyCursor = next
+                )
+            )
+            reconcileSpentReservations()
+            if (next == null) return NoteScanResult(recovered, spent.toList(), latest)
             if (!page.hasMore) return NoteScanResult(recovered, spent.toList(), latest)
             if (!next.advancesFrom(cursor)) {
                 throw ClairveilException(
@@ -243,6 +261,7 @@ public class ClairveilEvmClient(
         changeAddress: ShieldedAddress = material.shieldedAddress,
         userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
     ): TxResult {
+        requirePrecompileCapability(config.precompileCapabilities.transferEnabled, "transfer")
         val assetId = recipients.firstOrNull()?.assetId
             ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer recipients must not be empty")
         val spendable = listSpendableWithMerkle(assetId)
@@ -306,6 +325,7 @@ public class ClairveilEvmClient(
         transparentRecipient: String,
         material: PrivacyMaterial
     ): TxResult {
+        requirePrecompileCapability(config.precompileCapabilities.withdrawEnabled, "withdraw")
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
         val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
         var reservationBatch = prepareReservationBatch(
@@ -360,6 +380,7 @@ public class ClairveilEvmClient(
         material: PrivacyMaterial,
         expiresAtUnix: Long
     ): PreparedWithdrawPayload {
+        requirePrecompileCapability(config.precompileCapabilities.relayedWithdrawEnabled, "relayed withdraw")
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
         val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
         var reservationBatch = prepareReservationBatch(
@@ -450,6 +471,7 @@ public class ClairveilEvmClient(
     }
 
     override suspend fun submitTransfer(request: TransferSubmitRequest): TxResult {
+        requirePrecompileCapability(config.precompileCapabilities.transferEnabled, "transfer")
         ensurePrivacyDeployment("transfer")
         val tx = signAndSend(abi.encodeTransfer(request.payload, request.proofBytes))
         if (config.requirePrivacyReceiptVerification) {
@@ -463,6 +485,7 @@ public class ClairveilEvmClient(
     }
 
     override suspend fun submitWithdraw(request: WithdrawSubmitRequest): TxResult {
+        requirePrecompileCapability(config.precompileCapabilities.withdrawEnabled, "withdraw")
         ensurePrivacyDeployment("withdraw")
         val tx = signAndSend(abi.encodeWithdraw(request.payload, request.proofBytes))
         if (config.requirePrivacyReceiptVerification) {
@@ -477,8 +500,10 @@ public class ClairveilEvmClient(
     }
 
     override suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult {
+        requirePrecompileCapability(config.precompileCapabilities.relayedWithdrawEnabled, "relayed withdraw")
         ensurePrivacyDeployment("relay withdraw")
         request.payload.validate(
+            nowUnix = requireRelayChainNowUnix(request.chainNowUnix),
             expectedChainId = config.chainId,
             expectedDenom = config.denom,
             expectedRecipientPrefix = config.accountPrefix
@@ -496,7 +521,7 @@ public class ClairveilEvmClient(
     }
 
     override suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
-        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
+        super<ClairveilRelayedWithdrawGateway>.submitPreparedWithdraw(payload)
 
     private suspend fun ensurePrivacyDeployment(operation: String) {
         if (!config.requirePrivacyDeploymentSignal) return
@@ -574,7 +599,7 @@ public class ClairveilEvmClient(
         if (request.hasProof && !config.depositProofAbiEnabled) {
             throw ClairveilException(
                 ClairveilErrorCode.UNSUPPORTED_OPERATION,
-                "Deposit proof bytes are present but the configured Maroo privacy precompile deposit ABI is still legacy"
+                "Deposit proof bytes are present but the configured privacy precompile deposit ABI does not accept proof bytes yet"
             )
         }
     }
@@ -583,7 +608,16 @@ public class ClairveilEvmClient(
         if (!config.depositProofAbiEnabled) {
             throw ClairveilException(
                 ClairveilErrorCode.UNSUPPORTED_OPERATION,
-                "EVM deposit proof is enabled in the client flow, but the Maroo privacy precompile deposit ABI has not been upgraded yet"
+                "EVM deposit proof is enabled in the client flow, but the configured privacy precompile deposit ABI does not accept proof bytes yet"
+            )
+        }
+    }
+
+    private fun requirePrecompileCapability(enabled: Boolean, operation: String) {
+        if (!enabled) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "Configured Clairveil EVM privacy precompile does not support $operation"
             )
         }
     }
@@ -614,9 +648,7 @@ public class ClairveilEvmClient(
         )
     }
 
-    private suspend fun markSpentWithBatchRefresh(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
-        refreshStoredNullifierStatuses(stored, spentFromEvents)
-        noteStore.markSpent(spentFromEvents)
+    private suspend fun reconcileSpentReservations() {
         val spentNotes = runCatching {
             noteStore.listTracked().filter { it.state == NoteSpendState.SPENT }
         }.getOrDefault(emptyList())
@@ -624,22 +656,29 @@ public class ClairveilEvmClient(
     }
 
     private suspend fun refreshStoredNullifierStatuses(stored: List<StoredNote>, spentFromEvents: List<Bytes32>) {
+        val statuses = nullifierStatusesFor(stored, spentFromEvents)
+        noteStore.setNullifierStatuses(statuses)
+    }
+
+    private suspend fun nullifierStatusesFor(
+        stored: List<StoredNote>,
+        spentFromEvents: List<Bytes32>
+    ): List<NullifierStatus> {
         val eventSpent = spentFromEvents.toSet()
         val nullifiers = stored.mapNotNull { it.nullifier }.distinct()
-        if (nullifiers.isEmpty()) return
+        if (nullifiers.isEmpty()) return emptyList()
         val queried = runCatching { api.checkNullifiers(nullifiers) }
             .getOrElse {
                 nullifiers.map { nullifier -> NullifierStatus.unknown(nullifier) }
             }
             .associateBy { it.nullifier }
-        val statuses = nullifiers.map { nullifier ->
+        return nullifiers.map { nullifier ->
             if (nullifier in eventSpent) {
                 NullifierStatus.spent(nullifier)
             } else {
                 queried[nullifier] ?: NullifierStatus.unknown(nullifier)
             }
         }
-        noteStore.setNullifierStatuses(statuses)
     }
 
     private suspend fun prepareReservationBatch(
@@ -670,7 +709,7 @@ public class ClairveilEvmClient(
         val current = batch ?: return
         val manager = reservationManager ?: return
         if (txHash.isBlank()) {
-            manager.markUnknown(current, "Broadcast returned a blank transaction hash")
+            manager.markManualReview(current, "Broadcast returned a blank transaction hash")
             return
         }
         manager.markSubmitted(current, txHash)
@@ -692,7 +731,11 @@ public class ClairveilEvmClient(
             if (!proofReady) {
                 manager.releaseReservedOrProving(batch)
             } else if (broadcastStarted) {
-                manager.markUnknown(batch, error.message.orEmpty())
+                manager.markManualReview(
+                    batch = batch,
+                    error = error.message.orEmpty(),
+                    metadata = mapOf("reconcile_reason" to "ambiguous_broadcast_without_tx_identity")
+                )
             } else {
                 manager.markBroadcastRejected(batch, error.message.orEmpty())
             }

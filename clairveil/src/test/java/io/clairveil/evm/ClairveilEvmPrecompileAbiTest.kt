@@ -339,7 +339,7 @@ class ClairveilEvmPrecompileAbiTest {
     }
 
     @Test
-    fun preparedWithdrawAdapterEncodesRelayPayloadForMarooPrecompile() {
+    fun preparedWithdrawAdapterEncodesRelayPayloadForConfiguredPrecompile() {
         val payload = PreparedWithdrawPayload(
             proofHex = "010203",
             rootHex = Hex.encode(ByteArray(Bytes32.SIZE) { 0x22 }),

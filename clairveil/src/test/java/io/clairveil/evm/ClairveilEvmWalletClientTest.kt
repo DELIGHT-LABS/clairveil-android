@@ -13,6 +13,8 @@ import io.clairveil.core.GoClairveilCompat
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.NullifierStatus
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
@@ -38,6 +40,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -97,7 +100,7 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
-    fun parseMarooDisplayAmountKeepsExpectedBaseUnits() {
+    fun parseNativeDisplayAmountKeepsExpectedBaseUnits() {
         val amount = ClairveilEvmAmounts.parse(
             value = "6.999999999995",
             denom = "aokrw",
@@ -457,6 +460,43 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
+    fun scanNotesTreatsUnavailableNullifierStatusAsUnverified() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val note = core.createNote(
+            assetId = AssetId("utest"),
+            amount = BaseUnits.of(13),
+            recipient = account.material.shieldedAddress
+        )
+        val commitment = core.noteCommitment(note)
+        val client = client(
+            rpc = RecordingRpc(balanceWei = BigInteger.TEN, latestBlock = 10),
+            api = EventCosmosApi(
+                events = listOf(
+                    NormalizedPrivacyEvent.Deposit(
+                        heightOrBlock = 7,
+                        txHash = "0xdeposit",
+                        commitment = commitment,
+                        encryptedNote = core.encryptNote(note)
+                    )
+                ),
+                failNullifierQueries = true
+            )
+        )
+
+        val scan = client.scanNotes(
+            account = account,
+            request = ClairveilEvmScanRequest(fromBlock = 0, blockLimit = 100, maxPages = 1)
+        )
+
+        assertEquals(1, scan.notes.size)
+        assertFalse(scan.notes.single().isSpent)
+        assertEquals(NullifierUsage.UNKNOWN, scan.notes.single().nullifierStatus)
+        assertFalse(scan.notes.single().spendable())
+        assertEquals(emptySet<Bytes32>(), scan.spentNullifiers)
+    }
+
+    @Test
     fun withdrawCanUseReferencePrefixForProverWhileSubmittingChainRecipient() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
@@ -465,13 +505,13 @@ class ClairveilEvmWalletClientTest {
         val prover = RecordingProver()
         val recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
             "0x1000000000000000000000000000000000000202",
-            "maroo"
+            "test"
         )
         val client = client(
             signer = signer,
             api = PathCosmosApi(),
             prover = prover,
-            accountPrefix = "maroo",
+            accountPrefix = "test",
             withdrawProverAccountPrefix = "clair"
         )
 
@@ -501,13 +541,13 @@ class ClairveilEvmWalletClientTest {
         val prover = RecordingProver()
         val recipient = ClairveilEvmAccounts.accountAddressFromEvmAddress(
             "0x1000000000000000000000000000000000000202",
-            "maroo"
+            "test"
         )
         val client = client(
             signer = signer,
             api = PathCosmosApi(),
             prover = prover,
-            accountPrefix = "maroo",
+            accountPrefix = "test",
             withdrawProverAccountPrefix = "clair"
         )
 
@@ -614,7 +654,7 @@ class ClairveilEvmWalletClientTest {
             expiresAtUnix = 1_900_000_000L
         )
 
-        val tx = client.submitPreparedWithdrawAsRelayer(prepared)
+        val tx = client.submitPreparedWithdrawAsRelayer(prepared, chainNowUnix = 1_800_000_000L)
 
         assertEquals("0xsent", tx.txHash)
         assertArrayEquals(ClairveilEvmPrecompileAbi.withdrawSelector, signer.lastCall!!.data.copyOfRange(0, 4))
@@ -663,7 +703,7 @@ class ClairveilEvmWalletClientTest {
             core,
             accountAddress = ClairveilEvmAccounts.accountAddressFromEvmAddress(
                 "0x1000000000000000000000000000000000000101",
-                "maroo"
+                "test"
             )
         )
         val firstNote = recovered(core, account, amount = 7, txHash = "0xnote1", height = 3)
@@ -674,7 +714,7 @@ class ClairveilEvmWalletClientTest {
             signer = signer,
             api = PathCosmosApi(auditConfigJson = account.auditConfigJson()),
             prover = prover,
-            accountPrefix = "maroo",
+            accountPrefix = "test",
             transferProverAccountPrefix = "clair"
         )
 
@@ -868,14 +908,29 @@ class ClairveilEvmWalletClientTest {
 
     private class EventCosmosApi(
         private val events: List<NormalizedPrivacyEvent>,
-        private val usedNullifiers: Set<Bytes32> = emptySet()
+        private val usedNullifiers: Set<Bytes32> = emptySet(),
+        private val failNullifierQueries: Boolean = false
     ) : ClairveilCosmosApi {
         override suspend fun getChainReport(): CosmosChainReport = DeployedCosmosApi.getChainReport()
 
         override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage =
             CosmosEventPage(events = events, nextCursor = null)
 
-        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = nullifier in usedNullifiers
+        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean {
+            if (failNullifierQueries) error("nullifier query unavailable")
+            return nullifier in usedNullifiers
+        }
+
+        override suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus> {
+            if (failNullifierQueries) error("batch nullifier query unavailable")
+            return nullifiers.map { nullifier ->
+                if (nullifier in usedNullifiers) {
+                    NullifierStatus.spent(nullifier)
+                } else {
+                    NullifierStatus.verifiedUnspent(nullifier)
+                }
+            }
+        }
 
         override suspend fun getMerklePath(commitment: Bytes32): MerklePath = error("unused")
 

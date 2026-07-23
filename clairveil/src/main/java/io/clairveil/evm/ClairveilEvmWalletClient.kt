@@ -14,6 +14,8 @@ import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
+import io.clairveil.core.NullifierStatus
+import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PreparedWithdrawSubmitRequest
 import io.clairveil.core.ScanCursor
@@ -170,20 +172,19 @@ public class ClairveilEvmWalletClient(
                     nullifier = nullifier,
                     txHash = recoveredNote.source.txHash,
                     heightOrBlock = recoveredNote.source.height,
-                    isSpent = nullifier in spentNullifiers
+                    isSpent = nullifier in spentNullifiers,
+                    nullifierStatus = if (nullifier in spentNullifiers) {
+                        NullifierUsage.SPENT
+                    } else {
+                        NullifierUsage.UNKNOWN
+                    }
                 )
             }
             cursor = page.nextCursor
         }
-        recovered.values.forEach { note ->
-            if (runCatching { api.isNullifierUsed(note.nullifier) }.getOrDefault(false)) {
-                spentNullifiers += note.nullifier
-            }
-        }
-        val spent = spentNullifiers.toSet()
-        val notes = recovered.values
-            .map { note -> note.copy(isSpent = note.isSpent || note.nullifier in spent) }
+        val notes = refreshNullifierStatuses(recovered.values.toList())
             .sortedWith(compareBy<ClairveilEvmRecoveredNote> { it.heightOrBlock ?: 0L }.thenBy { it.txHash.orEmpty() })
+        val spent = notes.filter { it.isSpent }.map { it.nullifier }.toSet()
         return ClairveilEvmScanResult(
             eventCount = eventCount,
             notes = notes,
@@ -267,7 +268,7 @@ public class ClairveilEvmWalletClient(
         if (!config.evm.depositProofAbiEnabled) {
             throw ClairveilException(
                 ClairveilErrorCode.UNSUPPORTED_OPERATION,
-                "EVM deposit proof is enabled in the wallet flow, but the Maroo privacy precompile deposit ABI has not been upgraded yet"
+                "EVM deposit proof is enabled in the wallet flow, but the configured privacy precompile deposit ABI does not accept proof bytes yet"
             )
         }
     }
@@ -411,9 +412,9 @@ public class ClairveilEvmWalletClient(
         )
     }
 
-    public suspend fun submitPreparedWithdrawAsRelayer(payload: PreparedWithdrawPayload): TxResult {
+    public suspend fun submitPreparedWithdrawAsRelayer(payload: PreparedWithdrawPayload, chainNowUnix: Long): TxResult {
         ensurePrivacyDeployed("relay withdraw")
-        return evmClient.submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
+        return evmClient.submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload, chainNowUnix))
     }
 
     public suspend fun executeTransferPlanStep(
@@ -633,6 +634,7 @@ public class ClairveilEvmWalletClient(
     }
 
     private suspend fun ensurePrivacyDeployed(operation: String) {
+        requirePrecompileCapability(operation)
         if (!config.evm.requirePrivacyDeploymentSignal) return
         val capabilities = loadCapabilities()
         if (!capabilities.privacyPrecompileDeployed) {
@@ -640,6 +642,22 @@ public class ClairveilEvmWalletClient(
                 ClairveilErrorCode.UNSUPPORTED_OPERATION,
                 "Clairveil EVM privacy $operation is not deployed on this endpoint. " +
                     "No Clairveil module was found in node_info and /clairveil/privacy/v1 queries are unavailable; refusing to use ${config.evm.privacyPrecompileAddress}."
+            )
+        }
+    }
+
+    private fun requirePrecompileCapability(operation: String) {
+        val normalized = operation.lowercase()
+        val unsupported = when {
+            "relay withdraw" in normalized -> !config.evm.precompileCapabilities.relayedWithdrawEnabled
+            "withdraw" in normalized -> !config.evm.precompileCapabilities.withdrawEnabled
+            "transfer" in normalized -> !config.evm.precompileCapabilities.transferEnabled
+            else -> false
+        }
+        if (unsupported) {
+            throw ClairveilException(
+                ClairveilErrorCode.UNSUPPORTED_OPERATION,
+                "Configured Clairveil EVM privacy precompile does not support $operation"
             )
         }
     }
@@ -658,13 +676,45 @@ public class ClairveilEvmWalletClient(
     }
 
     private suspend fun refreshSpentStates(scannedNotes: List<ClairveilEvmRecoveredNote>): List<ClairveilEvmRecoveredNote> {
-        val spentNullifiers = linkedSetOf<Bytes32>()
-        scannedNotes.forEach { note ->
-            if (note.isSpent || api.isNullifierUsed(note.nullifier)) {
-                spentNullifiers += note.nullifier
+        return refreshNullifierStatuses(scannedNotes)
+    }
+
+    private suspend fun refreshNullifierStatuses(
+        notes: List<ClairveilEvmRecoveredNote>
+    ): List<ClairveilEvmRecoveredNote> {
+        val nullifiers = notes.map { it.nullifier }.distinct()
+        if (nullifiers.isEmpty()) return notes
+        val eventSpent = notes
+            .filter { it.isSpent || it.nullifierStatus == NullifierUsage.SPENT }
+            .map { it.nullifier }
+            .toSet()
+        val queried = queryNullifierStatuses(nullifiers).associateBy { it.nullifier }
+        return notes.map { note ->
+            val usage = when {
+                note.nullifier in eventSpent -> NullifierUsage.SPENT
+                else -> queried[note.nullifier]?.usage ?: NullifierUsage.UNKNOWN
             }
+            note.copy(
+                isSpent = usage == NullifierUsage.SPENT,
+                nullifierStatus = usage
+            )
         }
-        return ClairveilEvmNotes.applySpentNullifiers(scannedNotes, spentNullifiers)
+    }
+
+    private suspend fun queryNullifierStatuses(nullifiers: List<Bytes32>): List<NullifierStatus> {
+        val batch = runCatching { api.checkNullifiers(nullifiers) }.getOrNull()
+        if (batch != null) return batch
+        return nullifiers.map { nullifier ->
+            runCatching { api.isNullifierUsed(nullifier) }
+                .map { used ->
+                    if (used) {
+                        NullifierStatus.spent(nullifier)
+                    } else {
+                        NullifierStatus.verifiedUnspent(nullifier)
+                    }
+                }
+                .getOrElse { NullifierStatus.unknown(nullifier) }
+        }
     }
 
     private fun requireAutoSign(
