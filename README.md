@@ -52,8 +52,9 @@ The current Clairveil EVM adapter follows the `private/introduce-privacy` precom
 - prover payload hash compatibility
 - auto-plan step APIs for manual transaction approval flows
 
-For the Maroo-compatible EVM path, state-changing privacy calls are expected to be direct EOA
-transactions and the configured SDK denom must match the chain's native privacy coin denom.
+For EVM-facing chains, state-changing privacy calls are expected to be direct EOA transactions
+unless the configured precompile explicitly supports another sender model. The configured SDK denom
+must match the chain's native privacy coin denom.
 
 ## Documents
 
@@ -92,7 +93,7 @@ clairveil/src/main/java/io/clairveil/evm
 Local verification:
 
 ```bash
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:test
+ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:testDebugUnitTest :clairveil:ktlintCheck
 ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:assembleRelease
 ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
@@ -102,6 +103,16 @@ The `:clairveil` module publishes the single artifact `io.clairveil:clairveil-an
 The Cosmos transaction path is wired through `CosmosTxEncoder` so generated
 `clairveil.privacy.v1` protobuf bindings can be added without leaking chain-specific encoding into
 `io.clairveil.core`.
+
+Current runtime contracts covered by the SDK:
+
+- `privacy_scan` v2 cursor storage and event/output accumulation.
+- fail-closed nullifier status refresh through batch `checkNullifiers`.
+- atomic note-store scan commits for notes, spent states, and cursors.
+- note reservation lifecycle for concurrent transfer, withdraw, relayed withdraw, and batch transfer planning.
+- Cosmos `MsgBatchTransfer` payload/prover/submit flow.
+- relayed withdraw submission validation against chain block time via `chainNowUnix`.
+- EVM precompile capability flags for feature-specific ABI support.
 
 There is no BOM in the first release line. Keep package boundaries strict internally so a future
 release can split `core`, `cosmos`, `prover`, and `evm` into separate artifacts without redesigning
@@ -115,9 +126,9 @@ val client = ClairveilCosmosClient.create(
     signer = CosmosSignerAdapter(...)
 )
 
-val account = client.deriveAccount()
-val scan = client.scanNotes()
-val txHash = client.deposit(amount = "1.0")
+val material = client.deriveAccount(rootSeed)
+val scan = client.scanNotes(material)
+val tx = client.deposit(amount = "1.0", material = material)
 ```
 
 Advanced apps can inject their own RPC, signer, storage, and prover implementations.
@@ -126,4 +137,4 @@ For EVM-facing chains, `ClairveilEvmClient` and `ClairveilEvmWalletClient` mirro
 high-level flow while submitting state-changing privacy operations through the Clairveil EVM
 precompile ABI. The SDK owns privacy payloads, proof requests, precompile calldata, auto-planning,
 and prepared relayed-withdraw payloads; host apps still own wallet key custody, signing UX,
-endpoint selection, and any production relayer service.
+endpoint selection, persistent note/reservation storage, and any production relayer service.

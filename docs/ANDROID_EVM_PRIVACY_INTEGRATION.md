@@ -397,7 +397,7 @@ client.transfer(
 )
 ```
 
-Supported policies map to the current Maroo/Clairveil `v0.0.0` wire values: `ALL_PRIVATE`,
+Supported policies map to the current Clairveil wire values: `ALL_PRIVATE`,
 `AMOUNT`, `TO`, `AMOUNT_TO`, `FROM`, `AMOUNT_FROM`, `FROM_TO`, and `AMOUNT_FROM_TO`.
 Supported user disclosure modes are `NONE`, `PUBLIC`, and `RECIPIENT_ENCRYPTED`. Planner helper
 transactions such as zero-note preparation and self-merge stay all-private; the requested user
@@ -475,7 +475,10 @@ val prepared = client.prepareWithdrawForRelay(
     scannedNotes = notes,
 )
 
-val tx = relayerClient.submitPreparedWithdrawAsRelayer(prepared.preparedPayload)
+val tx = relayerClient.submitPreparedWithdrawAsRelayer(
+    payload = prepared.preparedPayload,
+    chainNowUnix = latestChainBlockTimeUnix,
+)
 ```
 
 SDK responsibilities:
@@ -490,6 +493,7 @@ SDK responsibilities:
 Host app or relayer service responsibilities:
 
 - decide how the prepared payload is handed to the relayer
+- fetch latest chain block time and pass it as `chainNowUnix` immediately before relay submit
 - authenticate, rate limit, and policy-check relay requests
 - keep the relayer private key outside the user wallet
 - pay gas with the relayer account
@@ -609,9 +613,11 @@ Recommended production storage behavior:
 Transparent balance display may fall back from EVM RPC to bank REST when the RPC balance query is
 unavailable. Deposit preflight is stricter: the SDK only trusts the EVM RPC balance as the spendable
 native balance for an EVM precompile transaction. Shielded balance is the sum of spendable notes.
+For `ClairveilEvmRecoveredNote`, a note is spendable only when `isSpent=false` and
+`nullifierStatus=VERIFIED_UNSPENT`. Unknown nullifier status is not spendable.
 
 ```text
-shielded balance = sum(notes recovered by scan where isSpent=false)
+shielded balance = sum(notes recovered by scan where isSpent=false and nullifierStatus=VERIFIED_UNSPENT)
 ```
 
 Do not increase shielded balance from local deposit success alone.
@@ -653,7 +659,7 @@ chain configuration changes. The following requirements must still be satisfied.
 - Merkle tree state and Merkle path queries work.
 - Nullifier query works.
 - Deposit/transfer/withdraw events are indexed.
-- State-changing precompile transactions are sent from a direct EOA. The current Maroo-compatible
+- State-changing precompile transactions are sent from a direct EOA. The current configured
   precompile rejects forwarding contracts and EIP-7702 delegated EOA code.
 - The configured SDK denom matches the chain's native privacy coin denom. Deposit and withdraw
   amounts are native-denom coin strings, for example `100aokrw`.
@@ -784,5 +790,5 @@ increase only after scan recovers the note from chain events.
 9. Relayer support requires a product/backend contract; the SDK supplies payload and submit helpers.
 10. Gas limit should be based on per-transaction estimation.
 11. Endpoint, chain id, denom, and cache must be separated across local/testnet/mainnet.
-12. Maroo-compatible state-changing EVM privacy calls require a direct EOA signer.
+12. Configured EVM privacy precompile calls require a direct EOA signer unless the chain explicitly supports another sender model.
 ```

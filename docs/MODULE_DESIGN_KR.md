@@ -111,9 +111,14 @@ Core는 아래에 의존하면 안 됩니다.
 interface ClairveilNoteStore {
     suspend fun upsert(notes: List<StoredNote>)
     suspend fun markSpent(nullifiers: List<Bytes32>)
+    suspend fun setNullifierStatuses(statuses: List<NullifierStatus>)
+    suspend fun listTracked(assetId: AssetId? = null): List<StoredNote>
     suspend fun listSpendable(assetId: AssetId): List<StoredNote>
     suspend fun getCursor(chainId: String): ScanCursor?
     suspend fun setCursor(chainId: String, cursor: ScanCursor)
+    suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1?
+    suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1)
+    suspend fun commitScan(update: ClairveilNoteStoreScanCommit)
     suspend fun rollbackTo(heightOrBlock: Long)
 }
 ```
@@ -125,9 +130,12 @@ interface ClairveilNoteStore {
 - scan result merge helper.
 - spent-state helper.
 - rollback/rescan helper.
+- recovered note, nullifier status, spent marker, scan cursor를 함께 저장하는 atomic `commitScan` helper.
 
 Room을 강제하지 않습니다. Production wallet은 자체 encrypted storage policy로 interface를 구현해야 합니다.
 Room implementation은 필요하다면 optional integration test app에 둘 수 있습니다.
+선택 method의 기본 구현은 fail-closed입니다. `privacy_scan` cursor나 nullifier status를 저장하지 못한
+store가 stale local value를 spendable로 취급하면 안 되기 때문입니다.
 
 ## Prover Package
 
@@ -144,16 +152,20 @@ Public interface:
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
+    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
 }
 ```
 
 Reference HTTP contract:
 
 ```text
+POST /v1/prover/deposit
 POST /v1/prover/transfer
 POST /v1/prover/withdraw
+POST /v1/proofs/batch-transfer
 request_version: v1
 response_version: v1
 ```
@@ -170,9 +182,13 @@ log하면 안 됩니다.
 
 - Cosmos Clairveil LCD/gRPC-gateway queries.
 - Cosmos privacy event parsing.
+- `privacy_scan` v2 typed scan parsing과 cursor persistence.
 - Cosmos Merkle path query.
-- Cosmos nullifier query.
+- Cosmos nullifier query와 batch `checkNullifiers` refresh.
+- multi-input payload construction을 위한 `CommitmentPathsAtRoot` snapshot query.
+- asset registry query.
 - `MsgDeposit`, `MsgTransfer`, `MsgWithdraw` creation.
+- `MsgBatchTransfer` creation.
 - prepared/relayed withdraw payload submission using `MsgWithdraw`.
 - Cosmos transaction signing or signed tx broadcast adapter.
 - generated proto bindings for `clairveil.privacy.v1`.
@@ -194,7 +210,8 @@ log하면 안 됩니다.
 - Cosmos REST query reuse for tree, Merkle, nullifier, and event scanning.
 - config model.
 - `ClairveilEvmClient` high-level deposit, transfer, withdraw, relayed withdraw, and scan flows.
-- Maroo-compatible direct EOA and native-denom precompile constraints documented at the adapter edge.
+- feature-specific ABI support를 표현하는 precompile capability model.
+- direct EOA와 native-denom precompile constraints를 adapter edge에 문서화.
 
 Relayer policy, relay HTTP API, request authentication, rate limit, relayer key custody는 host app/backend
 책임입니다. SDK는 production relay service가 아니라 canonical payload model과 submit helper를 제공해야 합니다.
