@@ -94,7 +94,7 @@ public data class PreparedWithdrawPayload(
                 "Prepared withdraw recipient prefix mismatch: expected $normalizedExpected, got ${recipientPrefix()}"
             }
         }
-        clairveilRequire(nowUnix <= expiresAtUnix, ClairveilErrorCode.INVALID_PAYLOAD) {
+        clairveilRequire(nowUnix < expiresAtUnix, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Prepared withdraw payload expired"
         }
         clairveilRequire(payloadHash == expectedPayloadHash(), ClairveilErrorCode.INVALID_PAYLOAD) {

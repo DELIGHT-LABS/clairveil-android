@@ -24,7 +24,10 @@ class ClairveilRelayedWithdrawFlowTest {
             expiresAtUnix = 4_102_448_400L
         )
 
-        val result = ClairveilRelayedWithdrawFlow(userGateway, relayerGateway).prepareAndSubmit(request)
+        val result = ClairveilRelayedWithdrawFlow(userGateway, relayerGateway).prepareAndSubmit(
+            request = request,
+            chainNowUnix = 1_000L
+        )
 
         assertSame(payload, result.preparedPayload)
         assertEquals("relayed-tx", result.tx.txHash)
@@ -33,6 +36,7 @@ class ClairveilRelayedWithdrawFlowTest {
         assertSame(request.material, userGateway.preparedMaterial)
         assertEquals(request.expiresAtUnix, userGateway.preparedExpiresAtUnix)
         assertSame(payload, relayerGateway.submittedPayload)
+        assertEquals(1_000L, relayerGateway.submittedChainNowUnix)
     }
 
     private class FakeRelayedWithdrawGateway(
@@ -48,6 +52,8 @@ class ClairveilRelayedWithdrawFlowTest {
             private set
         var submittedPayload: PreparedWithdrawPayload? = null
             private set
+        var submittedChainNowUnix: Long? = null
+            private set
 
         override suspend fun prepareWithdrawForRelay(
             amount: BaseUnits,
@@ -62,8 +68,9 @@ class ClairveilRelayedWithdrawFlowTest {
             return preparedPayload ?: error("No prepared payload configured")
         }
 
-        override suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult {
-            submittedPayload = payload
+        override suspend fun submitPreparedWithdraw(request: PreparedWithdrawSubmitRequest): TxResult {
+            submittedPayload = request.payload
+            submittedChainNowUnix = request.chainNowUnix
             return TxResult(txHash = "relayed-tx")
         }
 

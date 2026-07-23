@@ -45,8 +45,33 @@ public data class WithdrawSubmitRequest(
 )
 
 public data class PreparedWithdrawSubmitRequest(
-    public val payload: PreparedWithdrawPayload
-)
+    public val payload: PreparedWithdrawPayload,
+    public val chainNowUnix: Long? = null
+) {
+    init {
+        chainNowUnix?.let {
+            clairveilRequire(it >= 0L, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "chainNowUnix must be non-negative"
+            }
+        }
+    }
+}
+
+public data class ChainTime(
+    public val unixSeconds: Long
+) {
+    init {
+        clairveilRequire(unixSeconds >= 0L, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "chain time must be non-negative"
+        }
+    }
+}
+
+public fun requireRelayChainNowUnix(chainNowUnix: Long?): Long =
+    chainNowUnix ?: throw ClairveilException(
+        ClairveilErrorCode.INVALID_PAYLOAD,
+        "Relayed withdraw submission requires chainNowUnix from the latest chain block time."
+    )
 
 public interface ClairveilChainGateway {
     public suspend fun getConfig(): ClairveilChainConfig

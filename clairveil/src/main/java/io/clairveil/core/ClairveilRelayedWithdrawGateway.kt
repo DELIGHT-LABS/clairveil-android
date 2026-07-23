@@ -16,6 +16,15 @@ public interface ClairveilRelayedWithdrawGateway : ClairveilChainGateway {
         expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
     ): PreparedWithdrawPayload
 
+    public suspend fun submitPreparedWithdraw(
+        payload: PreparedWithdrawPayload,
+        chainNowUnix: Long
+    ): TxResult =
+        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload, chainNowUnix))
+
     public suspend fun submitPreparedWithdraw(payload: PreparedWithdrawPayload): TxResult =
-        submitPreparedWithdraw(PreparedWithdrawSubmitRequest(payload))
+        throw ClairveilException(
+            ClairveilErrorCode.INVALID_PAYLOAD,
+            "Relayed withdraw submission requires chainNowUnix from the latest chain block time."
+        )
 }

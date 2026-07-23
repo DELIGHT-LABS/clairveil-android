@@ -7,12 +7,15 @@ public class ClairveilRelayedWithdrawFlow(
     public suspend fun prepare(request: RelayedWithdrawPrepareRequest): PreparedWithdrawPayload =
         preparer.prepareWithdrawForRelay(request)
 
-    public suspend fun submit(payload: PreparedWithdrawPayload): TxResult =
-        relayer.submitPreparedWithdraw(payload)
+    public suspend fun submit(payload: PreparedWithdrawPayload, chainNowUnix: Long): TxResult =
+        relayer.submitPreparedWithdraw(payload, chainNowUnix)
 
-    public suspend fun prepareAndSubmit(request: RelayedWithdrawPrepareRequest): RelayedWithdrawResult {
+    public suspend fun prepareAndSubmit(
+        request: RelayedWithdrawPrepareRequest,
+        chainNowUnix: Long
+    ): RelayedWithdrawResult {
         val payload = prepare(request)
-        val tx = submit(payload)
+        val tx = submit(payload, chainNowUnix)
         return RelayedWithdrawResult(preparedPayload = payload, tx = tx)
     }
 }
