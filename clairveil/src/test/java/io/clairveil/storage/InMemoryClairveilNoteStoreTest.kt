@@ -2,11 +2,11 @@ package io.clairveil.storage
 
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
-import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.NullifierStatus
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.RootSeed
+import io.clairveil.core.ScanCursor
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.coroutines.Continuation
@@ -101,8 +101,49 @@ class InMemoryClairveilNoteStoreTest {
         assertEquals(null, store.getCursor("test-chain"))
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun unused(bytes32: Bytes32) = Unit
+    @Test
+    fun commitScanPersistsNotesStatusesSpentSetAndCursorTogether() = runSuspend {
+        val material = core.derivePrivacyMaterial(
+            RootSeed.fromBytes(ByteArray(32) { (it + 2).toByte() }),
+            context = "test-chain"
+        )
+        val note = core.createNote(AssetId("uclair"), BaseUnits.of(12), material.shieldedAddress)
+        val commitment = core.noteCommitment(note)
+        val nullifier = core.nullifier(note, material)
+        val cursor = PrivacyScanCursorV1(
+            chainId = "test-chain",
+            height = 22,
+            globalSequence = 9,
+            outputIndex = 1,
+            outputLimit = 32,
+            eventLimit = 16
+        )
+        val legacyCursor = ScanCursor(chainId = "test-chain", heightOrBlock = 22, sequence = 9)
+        val store = InMemoryClairveilNoteStore()
+
+        store.commitScan(
+            ClairveilNoteStoreScanCommit(
+                chainId = "test-chain",
+                notes = listOf(
+                    StoredNote(
+                        chainId = "test-chain",
+                        commitment = commitment,
+                        note = note,
+                        nullifier = nullifier
+                    )
+                ),
+                nullifierStatuses = listOf(NullifierStatus.verifiedUnspent(nullifier)),
+                spentNullifiers = listOf(nullifier),
+                legacyCursor = legacyCursor,
+                privacyScanCursor = cursor
+            )
+        )
+
+        assertEquals(0, store.listSpendable(AssetId("uclair")).size)
+        assertEquals(NoteSpendState.SPENT, store.listTracked(AssetId("uclair")).single().state)
+        assertEquals(legacyCursor, store.getCursor("test-chain"))
+        assertEquals(cursor, store.getPrivacyScanCursor("test-chain"))
+    }
 }
 
 private fun runSuspend(block: suspend () -> Unit) {

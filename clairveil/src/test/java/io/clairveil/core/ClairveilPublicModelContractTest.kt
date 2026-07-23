@@ -142,6 +142,71 @@ class ClairveilPublicModelContractTest {
     }
 
     @Test
+    fun privacyScanAccumulatorWaitsForAllEventOutputsBeforeEmitting() {
+        val accumulator = PrivacyScanPageAccumulator()
+        val summary = PrivacyScanSummaryV2(
+            globalSequence = 10,
+            height = 14,
+            eventType = ClairveilProtocol.EVENT_BATCH_TRANSFER,
+            nullifiers = listOf(Bytes32.from(ByteArray(Bytes32.SIZE) { 9 })),
+            outputCount = 2
+        )
+        val first = privacyScanBatchOutput(globalSequence = 10, height = 14, outputIndex = 0, seed = 1)
+        val second = privacyScanBatchOutput(globalSequence = 10, height = 14, outputIndex = 1, seed = 2)
+
+        val firstPage = accumulator.accept(
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(first),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 14, globalSequence = 10),
+                hasMore = true
+            )
+        )
+        val secondPage = accumulator.accept(
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(second),
+                nextCursor = PrivacyScanCursorV1(
+                    chainId = "clairveil-local-1",
+                    height = 14,
+                    globalSequence = 10,
+                    outputIndex = 1
+                ),
+                hasMore = false
+            )
+        )
+
+        assertEquals(0, firstPage.events.size)
+        val event = secondPage.events.single() as NormalizedPrivacyEvent.BatchTransfer
+        assertEquals(2, event.outputs.size)
+        assertEquals(0, event.outputs[0].outputIndex)
+        assertEquals(1, event.outputs[1].outputIndex)
+    }
+
+    @Test
+    fun privacyScanAccumulatorRejectsIncompleteFinalPage() {
+        val accumulator = PrivacyScanPageAccumulator()
+
+        assertThrows(ClairveilException::class.java) {
+            accumulator.accept(
+                PrivacyScanPageV2(
+                    summaries = listOf(
+                        PrivacyScanSummaryV2(
+                            globalSequence = 11,
+                            height = 15,
+                            eventType = ClairveilProtocol.EVENT_BATCH_TRANSFER,
+                            outputCount = 2
+                        )
+                    ),
+                    outputs = listOf(privacyScanBatchOutput(globalSequence = 11, height = 15, outputIndex = 0, seed = 3)),
+                    nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 15, globalSequence = 11),
+                    hasMore = false
+                )
+            )
+        }
+    }
+
+    @Test
     fun disclosureV4AmountFieldsMustTravelTogether() {
         assertThrows(ClairveilException::class.java) {
             DisclosureV4Payload(
@@ -165,5 +230,24 @@ class ClairveilPublicModelContractTest {
             header[18] = kind.toByte()
             return header + ByteArray(ciphertextSize) { 7 }
         }
+
+        fun privacyScanBatchOutput(
+            globalSequence: Long,
+            height: Long,
+            outputIndex: Int,
+            seed: Int
+        ): PrivacyScanOutputV2 =
+            PrivacyScanOutputV2(
+                globalSequence = globalSequence,
+                height = height,
+                outputIndex = outputIndex,
+                commitment = Bytes32.from(ByteArray(Bytes32.SIZE) { seed.toByte() }),
+                ciphertext = encryptedEnvelope(kind = 2, ciphertextSize = 410),
+                viewTag = byteArrayOf(1, seed.toByte()),
+                userDisclosureMode = UserDisclosureMode.NONE.wireValue.toString(),
+                fullDisclosureDigest = ByteArray(Bytes32.SIZE) { (seed + 10).toByte() },
+                auditDisclosurePayload = encryptedEnvelope(kind = 4, ciphertextSize = 452),
+                eventType = ClairveilProtocol.EVENT_BATCH_TRANSFER
+            )
     }
 }

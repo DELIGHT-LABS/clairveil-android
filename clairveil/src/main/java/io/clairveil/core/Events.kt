@@ -437,6 +437,58 @@ public fun PrivacyScanPageV2.toScanPage(): ScanPage {
     )
 }
 
+public class PrivacyScanPageAccumulator {
+    private val summariesByEvent = LinkedHashMap<PrivacyScanEventKey, PrivacyScanSummaryV2>()
+    private val outputsByEvent = LinkedHashMap<PrivacyScanEventKey, LinkedHashMap<Int, PrivacyScanOutputV2>>()
+
+    public fun accept(page: PrivacyScanPageV2): ScanPage {
+        page.summaries.forEach { summary ->
+            summariesByEvent[keyOf(summary)] = summary
+        }
+        page.outputs.forEach { output ->
+            outputsByEvent
+                .getOrPut(keyOf(output)) { LinkedHashMap() }[output.outputIndex] = output
+        }
+
+        val events = mutableListOf<NormalizedPrivacyEvent>()
+        val completedKeys = mutableListOf<PrivacyScanEventKey>()
+        summariesByEvent.forEach { (key, summary) ->
+            val eventOutputs = outputsByEvent[key].orEmpty().values.sortedBy { it.outputIndex }
+            val complete = summary.outputCount == 0 || eventOutputs.size >= summary.outputCount
+            if (complete) {
+                summary.toNormalizedPrivacyEvent(eventOutputs)?.let(events::add)
+                completedKeys += key
+            }
+        }
+        completedKeys.forEach { key ->
+            summariesByEvent.remove(key)
+            outputsByEvent.remove(key)
+        }
+        if (!page.hasMore && (summariesByEvent.isNotEmpty() || outputsByEvent.isNotEmpty())) {
+            throw ClairveilException(
+                ClairveilErrorCode.MALFORMED_RESPONSE,
+                "Privacy scan v2 ended with incomplete event outputs"
+            )
+        }
+        return ScanPage(
+            events = events,
+            nextCursor = page.nextCursor.toLegacyScanCursor(),
+            hasMore = page.hasMore
+        )
+    }
+}
+
+private data class PrivacyScanEventKey(
+    val height: Long,
+    val globalSequence: Long
+)
+
+private fun keyOf(summary: PrivacyScanSummaryV2): PrivacyScanEventKey =
+    PrivacyScanEventKey(summary.height, summary.globalSequence)
+
+private fun keyOf(output: PrivacyScanOutputV2): PrivacyScanEventKey =
+    PrivacyScanEventKey(output.height, output.globalSequence)
+
 public fun PrivacyScanCursorV1.toLegacyScanCursor(): ScanCursor =
     ScanCursor(
         chainId = chainId,
