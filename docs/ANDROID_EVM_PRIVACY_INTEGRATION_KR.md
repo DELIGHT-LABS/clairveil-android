@@ -394,7 +394,7 @@ client.transfer(
 )
 ```
 
-지원 policy는 현재 Maroo/Clairveil `v0.0.0` wire value와 맞습니다. `ALL_PRIVATE`, `AMOUNT`,
+지원 policy는 현재 Clairveil wire value와 맞습니다. `ALL_PRIVATE`, `AMOUNT`,
 `TO`, `AMOUNT_TO`, `FROM`, `AMOUNT_FROM`, `FROM_TO`, `AMOUNT_FROM_TO`를 사용할 수 있습니다.
 지원 user disclosure mode는 `NONE`, `PUBLIC`, `RECIPIENT_ENCRYPTED`입니다. Zero-note 준비나
 self-merge 같은 planner helper tx는 all-private로 유지되고, 사용자가 요청한 disclosure는 최종
@@ -472,7 +472,10 @@ val prepared = client.prepareWithdrawForRelay(
     scannedNotes = notes,
 )
 
-val tx = relayerClient.submitPreparedWithdrawAsRelayer(prepared.preparedPayload)
+val tx = relayerClient.submitPreparedWithdrawAsRelayer(
+    payload = prepared.preparedPayload,
+    chainNowUnix = latestChainBlockTimeUnix,
+)
 ```
 
 SDK 책임:
@@ -487,6 +490,7 @@ SDK 책임:
 앱 또는 relayer service 책임:
 
 - prepared payload를 relayer에게 어떻게 전달할지 결정
+- relay submit 직전에 최신 chain block time을 가져와 `chainNowUnix`로 전달
 - relay request 인증, rate limit, policy check
 - relayer private key를 사용자 wallet 밖에서 관리
 - relayer account로 gas 지불
@@ -595,9 +599,12 @@ gas policy
 Transparent balance 표시값은 EVM RPC 조회가 실패하면 bank REST로 fallback할 수 있습니다. 하지만
 deposit preflight는 더 엄격합니다. EVM precompile tx에서 실제 지불 가능한 native balance는 EVM RPC
 balance만 신뢰합니다. Shielded balance는 spendable note들의 합입니다.
+`ClairveilEvmRecoveredNote` 기준으로는 `isSpent=false`이면서
+`nullifierStatus=VERIFIED_UNSPENT`인 note만 spendable입니다. Unknown nullifier status는 spendable이
+아닙니다.
 
 ```text
-shielded balance = scan으로 복구된 notes 중 isSpent=false인 note 합
+shielded balance = scan으로 복구된 notes 중 isSpent=false이고 nullifierStatus=VERIFIED_UNSPENT인 note 합
 ```
 
 로컬 deposit 성공만 보고 shielded balance를 올리면 안 됩니다.
@@ -653,7 +660,7 @@ EVM testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint 설
 - Merkle tree state와 merkle path query가 정상이어야 합니다.
 - Nullifier query가 정상이어야 합니다.
 - Deposit/transfer/withdraw event가 index되어야 합니다.
-- State-changing precompile tx는 direct EOA에서 보내야 합니다. 현재 Maroo-compatible precompile은
+- State-changing precompile tx는 direct EOA에서 보내야 합니다. 현재 설정된 precompile은
   forwarding contract와 EIP-7702 delegated EOA code를 거부합니다.
 - SDK에 설정한 denom은 chain의 native privacy coin denom과 같아야 합니다. Deposit/withdraw amount는
   예를 들어 `100aokrw` 같은 native-denom coin string입니다.
@@ -784,5 +791,5 @@ tx log에만 노출합니다. `JavaNetEvmRpcClient`는 선택적으로 `EvmTrans
 9. relayer 지원은 제품/backend 계약이 필요하고, SDK는 payload와 submit helper를 제공한다.
 10. gasLimit은 tx별 estimate 기반으로 잡는 것이 맞다.
 11. mainnet/testnet 전환 시 endpoint/chain id/denom/cache를 반드시 분리한다.
-12. Maroo-compatible state-changing EVM privacy call은 direct EOA signer가 필요하다.
+12. 설정된 EVM privacy precompile call은 chain이 다른 sender model을 명시적으로 지원하지 않는 한 direct EOA signer가 필요하다.
 ```

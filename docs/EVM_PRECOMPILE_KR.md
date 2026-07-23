@@ -12,10 +12,9 @@ Clairveil EVM Android path에서는 Cosmos `MsgDeposit`, `MsgTransfer`, `MsgWith
 구현되어 있습니다. State-changing privacy operation은 EVM calldata로 제출하고, tree, Merkle,
 nullifier, audit-config, normalized event scanning은 Cosmos REST query surface를 사용합니다.
 
-Compatibility baseline: Android 구현은 Maroo `private/introduce-privacy`에 연결된 Clairveil module
-version(`github.com/DELIGHT-LABS/clairveil v0.0.0`)과 Maroo `IPrivacy` precompile ABI를 기준으로
-cross-check합니다. 해당 Maroo ABI에 없는 field나 flow는 newer local Clairveil work에 존재하더라도
-Maroo-compatible EVM path에서는 아직 encode하지 않습니다.
+Compatibility baseline: Android 구현은 설정된 Clairveil EVM privacy precompile ABI를 기준으로 합니다.
+chain-id, denom, precompile address, deployment block, feature support 같은 chain-specific deployment
+detail은 hard-coded chain name이 아니라 `ClairveilEvmConfig`에서 와야 합니다.
 
 ## Clairveil EVM Flow
 
@@ -57,7 +56,7 @@ interface ClairveilPrivacyAbiAdapter {
 
 Clairveil EVM ABI adapter는 현재 precompile contract의 selector와 event topic을 고정합니다.
 
-Maroo-compatible precompile call에는 중요한 operational constraint가 있습니다.
+설정된 precompile call에는 중요한 operational constraint가 있습니다.
 
 - State-changing call은 direct EOA transaction이어야 합니다. 현재 precompile은 forwarding contract와
   EIP-7702 delegated EOA code를 거부합니다.
@@ -107,6 +106,23 @@ Android EVM package는 이 ABI를 named adapter 뒤에서 지원합니다.
 class ClairveilEvmPrecompileAbiAdapter : ClairveilPrivacyAbiAdapter
 ```
 
+`ClairveilEvmConfig.precompileCapabilities`는 설정된 ABI surface가 어떤 state-changing method를
+지원하는지 표현합니다.
+
+```kotlin
+data class ClairveilEvmPrecompileCapabilities(
+    val depositProofAbiEnabled: Boolean = false,
+    val transferEnabled: Boolean = true,
+    val withdrawEnabled: Boolean = true,
+    val relayedWithdrawEnabled: Boolean = true,
+    val batchTransferEnabled: Boolean = false,
+    val selfViewDisclosureEnabled: Boolean = false
+)
+```
+
+SDK는 precompile 제출 전에 이 flag를 확인합니다. 지원하지 않는 operation은 opaque EVM revert가 아니라
+`UNSUPPORTED_OPERATION`으로 실패합니다.
+
 `ClairveilEvmPrivacyCallDecoder.decode`는 EVM transaction input에서 이 field들을 복구할 수 있습니다.
 앱은 `userPrivacyPolicy`, `userDisclosureMode`, `preparedUserDisclosure`를
 `ClairveilCore.decodeUserDisclosure`에 넘겨 user disclosure를 복호화할 수 있습니다.
@@ -125,12 +141,14 @@ user client
   -> hands payload to relayer
 
 relayer
-  -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix
+  -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix against chainNowUnix
   -> ABI-encodes withdraw(...)
   -> signs and broadcasts with relayer EVM account
 ```
 
 Withdraw recipient는 payload의 `recipient`입니다. Relayer address로 대체되지 않습니다.
+`chainNowUnix`는 relay submit 직전에 최신 chain block time에서 가져와야 합니다. Relay expiry check에
+device local time을 쓰면 안 됩니다.
 `ClairveilEvmPrecompileAbiAdapter.encodePreparedWithdraw`는 현재 Solidity-facing request struct에 남아 있는
 legacy tuple placeholder field를 zero bytes로 채웁니다. Cosmos `MsgWithdraw` 자체에는 해당 field가
 reserved되어 있고 output note를 만들지 않습니다.

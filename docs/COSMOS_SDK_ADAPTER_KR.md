@@ -17,17 +17,21 @@ Query:
   circuit_config
   events
   scan_events
+  privacy_scan
   commitment
   nullifier
   nullifiers
   merkle_path
+  commitment_paths_at_root
   reserve
+  asset registry
   transparent bank balance
   account_number / sequence
 
 Submit:
   MsgDeposit
   MsgTransfer
+  MsgBatchTransfer
   MsgWithdraw
   TxBody
   AuthInfo
@@ -55,11 +59,15 @@ Adapter는 아래 endpoint를 기대합니다.
 /clairveil/privacy/v1/circuit_config
 /clairveil/privacy/v1/events
 /clairveil/privacy/v1/scan_events
+/clairveil/privacy/v1/privacy_scan
 /clairveil/privacy/v1/commitment/{commitment}
 /clairveil/privacy/v1/nullifier/{nullifier}
 /clairveil/privacy/v1/nullifiers
 /clairveil/privacy/v1/merkle_path/{commitment}
+/clairveil/privacy/v1/commitment_paths_at_root
 /clairveil/privacy/v1/reserve/{denom}
+/clairveil/privacy/v1/assets/by_denom/{denom}
+/clairveil/privacy/v1/assets/by_id/{asset_id}
 /cosmos/bank/v1beta1/balances/{address}
 /cosmos/base/tendermint/v1beta1/node_info
 /cosmos/auth/v1beta1/account_info/{address}
@@ -84,6 +92,14 @@ interface ClairveilCosmosApi {
     suspend fun getDisclosureConfig(): DisclosureConfig
     suspend fun getCircuitConfig(): CircuitConfig
     suspend fun getReserve(denom: String): ReserveState
+    suspend fun getAssetByDenom(canonicalDenom: String): AssetRegistryLookup
+    suspend fun getAssetById(assetId: Bytes32): AssetRegistryLookup
+    suspend fun getCommitmentPathsAtRoot(
+        commitments: List<Bytes32>,
+        root: Bytes32,
+        snapshotHeight: Long
+    ): CommitmentPathsAtRoot
+    suspend fun getPrivacyScan(cursor: PrivacyScanCursorV1): PrivacyScanPageV2
     suspend fun getAccountInfo(address: String): CosmosAccountInfo
     suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult
 }
@@ -136,6 +152,14 @@ MsgTransfer:
   optional sender self-view disclosure fields
   2 view tags aligned with outputs
 
+MsgBatchTransfer:
+  1..16 input notes
+  1..32 output notes
+  one BatchJoinSplit16x32 proof
+  payload digest and effect roots must match the fixed batch-transfer contract
+  input Merkle paths must be refreshed against one `CommitmentPathsAtRoot` snapshot
+  batch proving uses POST /v1/proofs/batch-transfer
+
 MsgWithdraw:
   exact-match note only
   no output note fields
@@ -148,6 +172,7 @@ Prepared/relayed withdraw:
   relayer address becomes creator
   payload recipient stays the transparent withdraw recipient
   payload_hash, chain_id, denom, recipient prefix, and expiration must validate before submit
+  expiration은 local wall-clock time이 아니라 latest chain block time(`chainNowUnix`) 기준으로 검사
 ```
 
 ## Address Model
@@ -195,26 +220,34 @@ broadcast가 signer/pubkey mismatch error로 실패합니다.
 
 ## Event Scanning
 
-현재 Clairveil note scan은 privacy event feed를 REST로 읽습니다.
+현재 Clairveil note scan은 typed privacy scan endpoint를 우선 사용하고, 해당 endpoint가 없을 때만
+legacy event feed로 fallback합니다.
 
 ```text
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
+GET  /clairveil/privacy/v1/scan_events
+GET  /clairveil/privacy/v1/events
 ```
 
 Scan logic:
 
 ```text
-1. Fetch privacy events with pagination.
-2. For deposit events, read encrypted_note.
-3. For shielded_transfer events, read cipher_text_1 and cipher_text_2.
-4. Try to decrypt with the wallet root seed/viewing material.
-5. Store only successfully decrypted notes.
-6. Query nullifier status to mark spent notes.
-7. Persist height/tx hash/cursor for rescan and rollback.
+1. height, global_sequence, output_index를 포함한 `privacy_scan` v2 cursor로 page를 조회.
+2. event summary와 output을 output_count가 채워질 때까지 누적.
+3. complete deposit, transfer, batch-transfer output만 복호화.
+4. 복호화에 성공한 note만 저장.
+5. batch `checkNullifiers`로 nullifier status를 refresh하며, unknown은 spendable이 아님.
+6. scan evidence의 spent nullifier를 반영.
+7. note, nullifier status, spent marker, cursor를 `commitScan`으로 함께 저장.
+8. 갱신된 note store 기준으로 spent reservation을 reconcile.
 ```
 
 Event fetching은 `io.clairveil.cosmos` 책임입니다. Note decryption과 merge helper는
 `io.clairveil.core`, `io.clairveil.storage` 책임입니다.
+
+Production note-store 구현은 `PrivacyScanCursorV1`을 그대로 저장해야 합니다. typed cursor를 legacy
+height/sequence cursor로 변환하면 `output_index`가 사라져 event 하나가 page boundary에서 쪼개질 때
+output을 중복 처리하거나 건너뛸 수 있습니다.
 
 ## Local Development
 

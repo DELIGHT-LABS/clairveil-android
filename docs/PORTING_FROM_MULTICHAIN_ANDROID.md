@@ -115,7 +115,7 @@ ABI calldata
 ```
 
 The EVM replacement stays behind `ClairveilPrivacyAbiAdapter` so the SDK can keep the current
-Maroo-compatible tuple ABI separate from any future chain ABI revision.
+configured tuple ABI separate from any future chain ABI revision.
 
 ## Keep In Core
 

@@ -11,11 +11,10 @@ Status: implemented under `io.clairveil.evm` for the Clairveil EVM `private/intr
 precompile ABI. State-changing privacy operations are submitted through EVM calldata; tree,
 Merkle, nullifier, audit-config, and normalized event scanning use the Cosmos REST query surface.
 
-Compatibility baseline: this Android implementation is cross-checked against the Clairveil module
-version currently wired into Maroo `private/introduce-privacy` (`github.com/DELIGHT-LABS/clairveil
-v0.0.0`) and the Maroo `IPrivacy` precompile ABI. Fields or flows that are not present in that
-Maroo ABI are intentionally not encoded in the Maroo-compatible EVM path yet, even if they exist in
-newer local Clairveil work.
+Compatibility baseline: this Android implementation targets the configured Clairveil EVM privacy
+precompile ABI. Chain-specific deployment details such as chain-id, denom, precompile address,
+deployment block, and feature support must come from `ClairveilEvmConfig`, not from hard-coded chain
+names.
 
 ## Clairveil EVM Flow
 
@@ -57,7 +56,7 @@ interface ClairveilPrivacyAbiAdapter {
 
 The Clairveil EVM ABI adapter now locks selectors and event topics for the current precompile contract.
 
-Maroo-compatible precompile calls have two important operational constraints:
+Configured precompile calls have two important operational constraints:
 
 - State-changing calls must be direct EOA transactions. The current precompile rejects forwarding
   contracts and EIP-7702 delegated EOA code.
@@ -107,6 +106,23 @@ The Android EVM package supports that ABI behind a named adapter:
 class ClairveilEvmPrecompileAbiAdapter : ClairveilPrivacyAbiAdapter
 ```
 
+`ClairveilEvmConfig.precompileCapabilities` describes which state-changing methods the configured
+ABI surface supports:
+
+```kotlin
+data class ClairveilEvmPrecompileCapabilities(
+    val depositProofAbiEnabled: Boolean = false,
+    val transferEnabled: Boolean = true,
+    val withdrawEnabled: Boolean = true,
+    val relayedWithdrawEnabled: Boolean = true,
+    val batchTransferEnabled: Boolean = false,
+    val selfViewDisclosureEnabled: Boolean = false
+)
+```
+
+The SDK checks these flags before precompile submission so unsupported operations fail with
+`UNSUPPORTED_OPERATION` instead of surfacing as opaque EVM reverts.
+
 `ClairveilEvmPrivacyCallDecoder.decode` can recover those fields from EVM transaction input.
 Apps can then pass `userPrivacyPolicy`, `userDisclosureMode`, and `preparedUserDisclosure` to
 `ClairveilCore.decodeUserDisclosure`.
@@ -125,12 +141,14 @@ user client
   -> hands payload to relayer
 
 relayer
-  -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix
+  -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix against chainNowUnix
   -> ABI-encodes withdraw(...)
   -> signs and broadcasts with relayer EVM account
 ```
 
 The withdraw recipient is the payload `recipient`. It is not replaced with the relayer address.
+`chainNowUnix` must come from the latest chain block time immediately before relay submission. Do
+not use local device time for relay expiry checks.
 `ClairveilEvmPrecompileAbiAdapter.encodePreparedWithdraw` fills the legacy tuple placeholder fields
 with zero bytes because the current Solidity-facing request struct still contains them, while
 Cosmos `MsgWithdraw` itself has those fields reserved and does not create an output note.

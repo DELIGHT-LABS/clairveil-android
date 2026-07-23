@@ -111,9 +111,14 @@ Core must not depend on:
 interface ClairveilNoteStore {
     suspend fun upsert(notes: List<StoredNote>)
     suspend fun markSpent(nullifiers: List<Bytes32>)
+    suspend fun setNullifierStatuses(statuses: List<NullifierStatus>)
+    suspend fun listTracked(assetId: AssetId? = null): List<StoredNote>
     suspend fun listSpendable(assetId: AssetId): List<StoredNote>
     suspend fun getCursor(chainId: String): ScanCursor?
     suspend fun setCursor(chainId: String, cursor: ScanCursor)
+    suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1?
+    suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1)
+    suspend fun commitScan(update: ClairveilNoteStoreScanCommit)
     suspend fun rollbackTo(heightOrBlock: Long)
 }
 ```
@@ -125,9 +130,13 @@ Allowed here:
 - scan result merge helper.
 - spent-state helper.
 - rollback/rescan helper.
+- atomic `commitScan` helper that persists recovered notes, nullifier statuses, spent markers, and
+  scan cursors together.
 
 Do not force Room. Production wallets should implement the interface using their own encrypted
 storage policy. A Room implementation can live in an optional integration test app if needed.
+The default optional methods fail closed because a stale local note store must not mark notes
+spendable when `privacy_scan` cursors or nullifier statuses cannot be persisted.
 
 ## Prover Package
 
@@ -144,16 +153,20 @@ Public interface:
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
+    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
 }
 ```
 
 The reference HTTP contract is:
 
 ```text
+POST /v1/prover/deposit
 POST /v1/prover/transfer
 POST /v1/prover/withdraw
+POST /v1/proofs/batch-transfer
 request_version: v1
 response_version: v1
 ```
@@ -170,9 +183,13 @@ Responsibilities:
 
 - Cosmos Clairveil LCD/gRPC-gateway queries.
 - Cosmos privacy event parsing.
+- `privacy_scan` v2 typed scan parsing and cursor persistence.
 - Cosmos Merkle path query.
-- Cosmos nullifier query.
+- Cosmos nullifier query and batch `checkNullifiers` refresh.
+- `CommitmentPathsAtRoot` snapshot query for multi-input payload construction.
+- asset registry query.
 - `MsgDeposit`, `MsgTransfer`, `MsgWithdraw` creation.
+- `MsgBatchTransfer` creation.
 - prepared/relayed withdraw payload submission using `MsgWithdraw`.
 - Cosmos transaction signing or signed tx broadcast adapter.
 - generated proto bindings for `clairveil.privacy.v1`.
@@ -194,7 +211,8 @@ Responsibilities:
 - Cosmos REST query reuse for tree, Merkle, nullifier, and event scanning.
 - config model.
 - `ClairveilEvmClient` high-level deposit, transfer, withdraw, relayed withdraw, and scan flows.
-- Maroo-compatible direct EOA and native-denom precompile constraints documented at the adapter edge.
+- precompile capability model for feature-specific ABI support.
+- direct EOA and native-denom precompile constraints documented at the adapter edge.
 
 Relayer policy, relay HTTP APIs, request authentication, rate limits, and relayer key custody are
 host app/backend responsibilities. The SDK should expose canonical payload models and submit

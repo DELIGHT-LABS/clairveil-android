@@ -114,8 +114,8 @@ ClairveilEvmPrivacyCall decoded from historical transaction input
 ABI calldata
 ```
 
-EVM replacement는 `ClairveilPrivacyAbiAdapter` 뒤에 유지합니다. 이렇게 하면 SDK가 현재 Maroo-compatible
-tuple ABI와 future chain ABI revision을 분리할 수 있습니다.
+EVM replacement는 `ClairveilPrivacyAbiAdapter` 뒤에 유지합니다. 이렇게 하면 SDK가 configured tuple ABI와
+future chain ABI revision을 분리할 수 있습니다.
 
 ## Core에 유지할 것
 
