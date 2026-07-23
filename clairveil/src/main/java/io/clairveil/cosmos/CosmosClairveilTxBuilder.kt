@@ -1,7 +1,6 @@
 package io.clairveil.cosmos
 
 import io.clairveil.core.BaseUnits
-import io.clairveil.core.Bytes32
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.PreparedBatchTransferPayload
 import io.clairveil.core.PreparedBatchTransferProof
@@ -93,8 +92,3 @@ public class CosmosClairveilTxBuilder(
         )
     }
 }
-
-public fun CosmosClairveilMsg.Deposit.assertWithdrawFieldsAbsent(): CosmosClairveilMsg.Deposit = this
-
-@Suppress("UNUSED_PARAMETER")
-private fun unused(bytes32: Bytes32) = Unit
