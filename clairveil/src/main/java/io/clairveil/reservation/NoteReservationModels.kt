@@ -26,6 +26,7 @@ public data class NoteReservationRecord(
     public val expectedDenom: String = "",
     public val batchItemIndex: Int = 0,
     public val batchItemIndexKnown: Boolean = false,
+    public val operationSuccessEvidenceRequired: Boolean = false,
     public val signDocHash: String = "",
     public val txBytesHash: String = "",
     public val submittedTxHash: String = "",
@@ -76,6 +77,7 @@ public data class NoteReservationPatch(
     public val expectedDenom: String? = null,
     public val batchItemIndex: Int? = null,
     public val batchItemIndexKnown: Boolean? = null,
+    public val operationSuccessEvidenceRequired: Boolean? = null,
     public val signDocHash: String? = null,
     public val txBytesHash: String? = null,
     public val submittedTxHash: String? = null,
@@ -107,6 +109,82 @@ public data class NoteReservationBatch(
     public val reservations: List<NoteReservationRecord>
 )
 
+public data class NoteReservationProofReadyEvidence(
+    public val expectedOutputCommitment: String = "",
+    public val expectedDisclosureDigest: String = "",
+    public val expectedRecipientHash: String = "",
+    public val expectedAmount: String = "",
+    public val expectedAmountHash: String = "",
+    public val expectedDenom: String = "",
+    public val batchItemIndex: Int = 0,
+    public val batchItemIndexKnown: Boolean = false,
+    public val operationSuccessEvidenceRequired: Boolean = false
+) {
+    init {
+        require(batchItemIndex >= 0) { "batchItemIndex must be non-negative" }
+        if (operationSuccessEvidenceRequired) {
+            require(expectedOutputCommitment.isNotBlank()) { "expectedOutputCommitment is required" }
+            require(expectedDisclosureDigest.isNotBlank()) { "expectedDisclosureDigest is required" }
+            require(expectedRecipientHash.isNotBlank()) { "expectedRecipientHash is required" }
+            require(expectedAmountHash.isNotBlank()) { "expectedAmountHash is required" }
+            require(expectedDenom.isNotBlank()) { "expectedDenom is required" }
+        }
+    }
+}
+
+public data class NoteReservationProofReadyBatchEntry(
+    public val batch: NoteReservationBatch,
+    public val payloadHash: String,
+    public val signDocHash: String = "",
+    public val txBytesHash: String = "",
+    public val metadata: Map<String, String> = emptyMap(),
+    public val successEvidence: NoteReservationProofReadyEvidence = NoteReservationProofReadyEvidence()
+)
+
+public data class NoteReservationReplanEvidence(
+    public val nullifierUnspentConfirmed: Boolean = false,
+    public val txAbsentOrFailedConfirmed: Boolean = false,
+    public val proofDiscarded: Boolean = false,
+    public val authoritativeExpiryConfirmed: Boolean = false,
+    public val checkedHeight: Long? = null,
+    public val txHashChecked: String = ""
+)
+
+public data class NoteReservationManualReviewResolution(
+    public val target: NoteReservationStatus,
+    public val operatorId: String,
+    public val approvalReference: String,
+    public val reason: String = "",
+    public val metadata: Map<String, String> = emptyMap()
+) {
+    init {
+        require(target in setOf(NoteReservationStatus.RELEASED, NoteReservationStatus.REPLAN_REQUIRED, NoteReservationStatus.FAILED)) {
+            "ManualReview resolution target must be Released, ReplanRequired, or Failed"
+        }
+        require(operatorId.isNotBlank()) { "operatorId must not be blank" }
+        require(approvalReference.isNotBlank()) { "approvalReference must not be blank" }
+    }
+}
+
+public data class NoteReservationOperationSuccessEvidence(
+    public val txHash: String = "",
+    public val txBytesHash: String = "",
+    public val signDocHash: String = "",
+    public val outputCommitment: String = "",
+    public val disclosureDigest: String = "",
+    public val recipientHash: String = "",
+    public val amount: String = "",
+    public val amountHash: String = "",
+    public val denom: String = "",
+    public val batchItemIndex: Int = 0,
+    public val batchItemIndexKnown: Boolean = false,
+    public val txSucceeded: Boolean? = null
+) {
+    init {
+        require(batchItemIndex >= 0) { "batchItemIndex must be non-negative" }
+    }
+}
+
 public data class SubmittedReservationRef(
     public val reservationId: String,
     public val leaseOwner: String,
@@ -118,5 +196,6 @@ public data class SpentReservationEvidence(
     public val txHash: String = "",
     public val height: Long = 0L,
     public val sequence: Long = 0L,
+    public val operationSuccessEvidence: NoteReservationOperationSuccessEvidence? = null,
     public val metadata: Map<String, String> = emptyMap()
 )

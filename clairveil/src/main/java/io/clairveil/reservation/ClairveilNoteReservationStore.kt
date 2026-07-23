@@ -110,6 +110,7 @@ public class InMemoryClairveilNoteReservationStore(
                     "Invalid reservation transition: ${transition.from.wireValue} -> ${transition.to.wireValue}"
                 }
                 requireLeaseIfNeeded(record, transition)
+                requireTransitionEvidence(record, transition)
                 record
             }
             val updated = current.zip(transitions).map { (record, transition) ->
@@ -190,26 +191,38 @@ public class InMemoryClairveilNoteReservationStore(
         return synchronized(this) {
             val now = clockMillis()
             val spentByLookup = spentNotes.associateBy { it.lookupKey }
-            val updated = recordsById.values
+            val relevant = recordsById.values
                 .filter { record ->
                     record.ownerKeyId == ownerKeyId &&
-                        record.nullifierLookupKey in spentByLookup.keys &&
-                        NoteReservationPolicy.canTransition(
-                            record.status,
-                            NoteReservationStatus.CONFIRMED_SPENT
-                        )
+                        (
+                            record.nullifierLookupKey in spentByLookup.keys ||
+                                record.operationSuccessEvidenceRequired
+                            ) &&
+                        NoteReservationPolicy.isActive(record.status)
                 }
-                .map { record ->
-                    val evidence = checkNotNull(spentByLookup[record.nullifierLookupKey])
-                    applyPatch(
-                        record = record,
-                        status = NoteReservationStatus.CONFIRMED_SPENT,
-                        patch = NoteReservationPatch(
-                            metadata = record.metadata + evidence.metadata + mapOf("nullifier_spent" to "true")
-                        ),
-                        now = now
-                    )
+                .groupBy { it.operationId }
+
+            val updated = relevant.values.flatMap { operationRecords ->
+                val requiresOperationEvidence = operationRecords.any { it.operationSuccessEvidenceRequired }
+                if (!requiresOperationEvidence) {
+                    operationRecords
+                        .filter { record -> record.nullifierLookupKey in spentByLookup.keys }
+                        .filter { record -> NoteReservationPolicy.canTransition(record.status, NoteReservationStatus.CONFIRMED_SPENT) }
+                        .map { record ->
+                            val evidence = checkNotNull(spentByLookup[record.nullifierLookupKey])
+                            applyPatch(
+                                record = record,
+                                status = NoteReservationStatus.CONFIRMED_SPENT,
+                                patch = NoteReservationPatch(
+                                    metadata = record.metadata + evidence.metadata + mapOf("nullifier_spent" to "true")
+                                ),
+                                now = now
+                            )
+                        }
+                } else {
+                    reconcileOperationRecords(operationRecords, spentByLookup, now)
                 }
+            }
             updated.forEach { record -> recordsById[record.reservationId] = record }
             updated
         }
@@ -233,7 +246,84 @@ public class InMemoryClairveilNoteReservationStore(
             require((patch.leaseUntilMillis ?: 0L) > now) { "Reservation lease must be active" }
             return
         }
+        if (
+            record.leaseUntilMillis <= now &&
+            NoteReservationPolicy.canRecoverAfterLeaseExpiry(transition.from, transition.to)
+        ) {
+            return
+        }
         requireLease(record, patch.leaseOwner.orEmpty(), patch.leaseToken.orEmpty(), now)
+    }
+
+    private fun requireTransitionEvidence(record: NoteReservationRecord, transition: NoteReservationTransition) {
+        if (record.status == NoteReservationStatus.PROOF_READY && transition.to == NoteReservationStatus.SUBMITTED) {
+            require(record.broadcastInFlight && record.broadcastAttemptCount > 0) {
+                "ProofReady -> Submitted requires a durable broadcast attempt"
+            }
+            require(
+                transition.patch.submittedTxHash?.isNotBlank() == true ||
+                    transition.patch.txBytesHash?.isNotBlank() == true ||
+                    record.submittedTxHash.isNotBlank() ||
+                    record.txBytesHash.isNotBlank()
+            ) {
+                "ProofReady -> Submitted requires submitted tx hash or tx bytes hash"
+            }
+        }
+        if (record.status == NoteReservationStatus.PROOF_READY && transition.to == NoteReservationStatus.UNKNOWN) {
+            require(record.broadcastInFlight && record.broadcastAttemptCount > 0) {
+                "ProofReady -> Unknown requires a durable broadcast attempt"
+            }
+            require(
+                transition.patch.submittedTxHash?.isNotBlank() == true ||
+                    transition.patch.txBytesHash?.isNotBlank() == true ||
+                    transition.patch.signDocHash?.isNotBlank() == true ||
+                    record.submittedTxHash.isNotBlank() ||
+                    record.txBytesHash.isNotBlank() ||
+                    record.signDocHash.isNotBlank()
+            ) {
+                "ProofReady -> Unknown without tx identity must go to ManualReview"
+            }
+        }
+        if (record.status == NoteReservationStatus.PROOF_READY && transition.to == NoteReservationStatus.REPLAN_REQUIRED) {
+            require(
+                record.metadata["no_broadcast_attempt"] == "true" &&
+                    record.metadata["relay_handed_off"] != "true"
+            ) {
+                "ProofReady -> ReplanRequired is not allowed after relay handoff or any broadcast boundary"
+            }
+            require(record.broadcastAttemptCount == 0 && !record.broadcastInFlight) {
+                "ProofReady -> ReplanRequired requires proof-discard evidence before any broadcast attempt"
+            }
+            require(
+                transition.patch.metadata["no_broadcast_attempt"] == "true" &&
+                    transition.patch.metadata["proof_discarded"] == "true"
+            ) {
+                "ProofReady -> ReplanRequired requires no_broadcast_attempt and proof_discarded evidence"
+            }
+        }
+        if (
+            record.status in setOf(NoteReservationStatus.SUBMITTED, NoteReservationStatus.UNKNOWN) &&
+            transition.to in setOf(NoteReservationStatus.REPLAN_REQUIRED, NoteReservationStatus.FAILED)
+        ) {
+            require(
+                transition.patch.metadata["nullifier_unspent_confirmed"] == "true" &&
+                    transition.patch.metadata["tx_absent_or_failed_confirmed"] == "true"
+            ) {
+                "${record.status.wireValue} -> ${transition.to.wireValue} requires nullifier_unspent_confirmed and tx_absent_or_failed_confirmed"
+            }
+        }
+        if (
+            record.status == NoteReservationStatus.MANUAL_REVIEW &&
+            transition.to in setOf(NoteReservationStatus.RELEASED, NoteReservationStatus.REPLAN_REQUIRED, NoteReservationStatus.FAILED)
+        ) {
+            require(
+                transition.patch.metadata["operator_approved"] == "true" &&
+                    transition.patch.metadata["operator_id"].orEmpty().isNotBlank() &&
+                    transition.patch.metadata["operator_approval_reference"].orEmpty().isNotBlank()
+            ) {
+                "ManualReview resolution requires operator approval evidence"
+            }
+        }
     }
 
     private fun requireLease(
@@ -283,6 +373,8 @@ public class InMemoryClairveilNoteReservationStore(
             expectedDenom = patch.expectedDenom ?: record.expectedDenom,
             batchItemIndex = patch.batchItemIndex ?: record.batchItemIndex,
             batchItemIndexKnown = patch.batchItemIndexKnown ?: record.batchItemIndexKnown,
+            operationSuccessEvidenceRequired = patch.operationSuccessEvidenceRequired
+                ?: record.operationSuccessEvidenceRequired,
             signDocHash = patch.signDocHash ?: record.signDocHash,
             txBytesHash = patch.txBytesHash ?: record.txBytesHash,
             submittedTxHash = patch.submittedTxHash ?: record.submittedTxHash,
@@ -298,4 +390,126 @@ public class InMemoryClairveilNoteReservationStore(
         if (next == null || next.isBlank() || current.isBlank() || current == next) return
         error("Reservation evidence field is write-once: $field")
     }
+
+    private fun reconcileOperationRecords(
+        records: List<NoteReservationRecord>,
+        spentByLookup: Map<String, SpentReservationEvidence>,
+        now: Long
+    ): List<NoteReservationRecord> {
+        val evidenceByReservation = records.associateWith { record -> spentByLookup[record.nullifierLookupKey] }
+        val missingInputEvidence = evidenceByReservation.any { (_, evidence) -> evidence == null }
+        val evidenceErrors = if (missingInputEvidence) {
+            listOf("operation input evidence incomplete")
+        } else {
+            evidenceByReservation.flatMap { (record, evidence) ->
+                evaluateOperationSuccess(record, checkNotNull(evidence).operationSuccessEvidence)
+            }.distinct()
+        }
+        val operationStatus = when {
+            missingInputEvidence -> NoteOperationStatus.MANUAL_REVIEW
+            evidenceErrors.isEmpty() -> NoteOperationStatus.SUCCEEDED
+            else -> NoteOperationStatus.CONFLICT_SPENT
+        }
+        val operationMetadata = mapOf(
+            "operation_status" to operationStatus.wireValue,
+            "operation_success_evidence_matches" to (operationStatus == NoteOperationStatus.SUCCEEDED).toString(),
+            "operation_success_evidence_errors" to evidenceErrors.joinToString(";")
+        )
+        return records.mapNotNull { record ->
+            val evidence = spentByLookup[record.nullifierLookupKey]
+            val nextStatus = when {
+                evidence != null && NoteReservationPolicy.canTransition(record.status, NoteReservationStatus.CONFIRMED_SPENT) ->
+                    NoteReservationStatus.CONFIRMED_SPENT
+                evidence == null && NoteReservationPolicy.canTransition(record.status, NoteReservationStatus.MANUAL_REVIEW) ->
+                    NoteReservationStatus.MANUAL_REVIEW
+                else -> null
+            } ?: return@mapNotNull null
+            applyPatch(
+                record = record,
+                status = nextStatus,
+                patch = NoteReservationPatch(
+                    metadata = record.metadata + evidence?.metadata.orEmpty() + operationMetadata + mapOf(
+                        "nullifier_spent" to (evidence != null).toString()
+                    )
+                ),
+                now = now
+            )
+        }
+    }
+
+    private fun evaluateOperationSuccess(
+        record: NoteReservationRecord,
+        evidence: NoteReservationOperationSuccessEvidence?
+    ): List<String> {
+        if (evidence == null) return listOf("operation success evidence missing")
+        val errors = mutableListOf<String>()
+        val actualTxHash = normalizeIdentity(evidence.txHash)
+        val actualTxBytesHash = normalizeIdentity(evidence.txBytesHash)
+        val expectedTxHash = normalizeIdentity(record.submittedTxHash)
+        val expectedTxBytesHash = normalizeIdentity(record.txBytesHash)
+        val identityMatches =
+            actualTxHash.isNotBlank() && expectedTxHash.isNotBlank() && actualTxHash == expectedTxHash ||
+                actualTxBytesHash.isNotBlank() &&
+                expectedTxBytesHash.isNotBlank() &&
+                actualTxBytesHash == expectedTxBytesHash
+        if (actualTxHash.isBlank() && actualTxBytesHash.isBlank()) {
+            errors += "tx_hash_or_tx_bytes identity missing"
+        }
+        if (expectedTxHash.isBlank() && expectedTxBytesHash.isBlank()) {
+            errors += "persisted tx_hash_or_tx_bytes identity missing"
+        }
+        if (
+            (actualTxHash.isNotBlank() || actualTxBytesHash.isNotBlank()) &&
+            (expectedTxHash.isNotBlank() || expectedTxBytesHash.isNotBlank()) &&
+            !identityMatches
+        ) {
+            errors += "tx_hash_or_tx_bytes mismatch"
+        }
+        if (record.signDocHash.isNotBlank() && evidence.signDocHash.isNotBlank() &&
+            normalizeIdentity(record.signDocHash) != normalizeIdentity(evidence.signDocHash)
+        ) {
+            errors += "sign_doc_hash mismatch"
+        }
+        if (evidence.txSucceeded == false) errors += "tx_result indicates failure"
+        compareEvidence("expected_output_commitment", record.expectedOutputCommitment, evidence.outputCommitment, errors)
+        compareEvidence("expected_disclosure_digest", record.expectedDisclosureDigest, evidence.disclosureDigest, errors)
+        compareEvidence("expected_recipient_hash", record.expectedRecipientHash, evidence.recipientHash, errors)
+        if (record.expectedAmount.isNotBlank()) {
+            compareEvidence("expected_amount", record.expectedAmount, evidence.amount, errors, caseInsensitive = false)
+        }
+        compareEvidence("expected_amount_hash", record.expectedAmountHash, evidence.amountHash, errors)
+        compareEvidence("expected_denom", record.expectedDenom, evidence.denom, errors, caseInsensitive = false)
+        if (record.batchItemIndexKnown) {
+            if (!evidence.batchItemIndexKnown) {
+                errors += "batch_item_index missing"
+            } else if (record.batchItemIndex != evidence.batchItemIndex) {
+                errors += "batch_item_index mismatch"
+            }
+        }
+        return errors.distinct()
+    }
+
+    private fun compareEvidence(
+        field: String,
+        expected: String,
+        actual: String,
+        errors: MutableList<String>,
+        caseInsensitive: Boolean = true
+    ) {
+        if (expected.isBlank()) {
+            errors += "$field expected value missing"
+            return
+        }
+        if (actual.isBlank()) {
+            errors += "$field missing"
+            return
+        }
+        val left = expected.trim()
+        val right = actual.trim()
+        val matches = if (caseInsensitive) left.equals(right, ignoreCase = true) else left == right
+        if (!matches) errors += "$field mismatch"
+    }
+
+    private fun normalizeIdentity(value: String): String =
+        value.trim().lowercase().removePrefix("0x")
 }

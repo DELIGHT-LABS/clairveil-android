@@ -146,7 +146,8 @@ public class ClairveilNoteReservationManager(
         payloadHash: String,
         signDocHash: String = "",
         txBytesHash: String = "",
-        metadata: Map<String, String> = emptyMap()
+        metadata: Map<String, String> = emptyMap(),
+        successEvidence: NoteReservationProofReadyEvidence = NoteReservationProofReadyEvidence()
     ): NoteReservationBatch {
         require(payloadHash.isNotBlank()) { "payloadHash must not be blank" }
         requireOwnedLease(batch)
@@ -165,12 +166,65 @@ public class ClairveilNoteReservationManager(
                         payloadHash = payloadHash,
                         signDocHash = signDocHash,
                         txBytesHash = txBytesHash,
-                        metadata = metadata
+                        expectedOutputCommitment = successEvidence.expectedOutputCommitment,
+                        expectedDisclosureDigest = successEvidence.expectedDisclosureDigest,
+                        expectedRecipientHash = successEvidence.expectedRecipientHash,
+                        expectedAmount = successEvidence.expectedAmount,
+                        expectedAmountHash = successEvidence.expectedAmountHash,
+                        expectedDenom = successEvidence.expectedDenom,
+                        batchItemIndex = successEvidence.batchItemIndex,
+                        batchItemIndexKnown = successEvidence.batchItemIndexKnown,
+                        operationSuccessEvidenceRequired = successEvidence.operationSuccessEvidenceRequired,
+                        metadata = metadata + mapOf(
+                            "no_broadcast_attempt" to "true",
+                            "operation_success_evidence_required" to
+                                successEvidence.operationSuccessEvidenceRequired.toString()
+                        )
                     )
                 )
             }
         )
         return batch.copy(leaseUntilMillis = now + leaseDurationMillis, reservations = reservations)
+    }
+
+    public suspend fun markProofReadyBatch(entries: List<NoteReservationProofReadyBatchEntry>): List<NoteReservationRecord> {
+        if (entries.isEmpty()) return emptyList()
+        val transitions = entries.flatMap { entry ->
+            require(entry.payloadHash.isNotBlank()) { "payloadHash must not be blank" }
+            requireOwnedLease(entry.batch)
+            val now = clockMillis()
+            entry.batch.reservationIds.map { reservationId ->
+                NoteReservationTransition(
+                    reservationId = reservationId,
+                    from = NoteReservationStatus.PROVING,
+                    to = NoteReservationStatus.PROOF_READY,
+                    patch = NoteReservationPatch(
+                        leaseOwner = leaseOwner,
+                        leaseToken = entry.batch.leaseToken,
+                        leaseUntilMillis = now + leaseDurationMillis,
+                        lastHeartbeatAtMillis = now,
+                        payloadHash = entry.payloadHash,
+                        signDocHash = entry.signDocHash,
+                        txBytesHash = entry.txBytesHash,
+                        expectedOutputCommitment = entry.successEvidence.expectedOutputCommitment,
+                        expectedDisclosureDigest = entry.successEvidence.expectedDisclosureDigest,
+                        expectedRecipientHash = entry.successEvidence.expectedRecipientHash,
+                        expectedAmount = entry.successEvidence.expectedAmount,
+                        expectedAmountHash = entry.successEvidence.expectedAmountHash,
+                        expectedDenom = entry.successEvidence.expectedDenom,
+                        batchItemIndex = entry.successEvidence.batchItemIndex,
+                        batchItemIndexKnown = entry.successEvidence.batchItemIndexKnown,
+                        operationSuccessEvidenceRequired = entry.successEvidence.operationSuccessEvidenceRequired,
+                        metadata = entry.metadata + mapOf(
+                            "no_broadcast_attempt" to "true",
+                            "operation_success_evidence_required" to
+                                entry.successEvidence.operationSuccessEvidenceRequired.toString()
+                        )
+                    )
+                )
+            }
+        }
+        return store.compareAndSetReservationStatusBatch(transitions)
     }
 
     public suspend fun recordRelayHandoff(
@@ -319,6 +373,9 @@ public class ClairveilNoteReservationManager(
         require(from == NoteReservationStatus.PROOF_READY || from == NoteReservationStatus.SUBMITTED) {
             "markUnknown requires ProofReady or Submitted status"
         }
+        require(txHash.isNotBlank() || txBytesHash.isNotBlank() || signDocHash.isNotBlank()) {
+            "markUnknown requires tx hash, tx bytes hash, or sign doc hash; use markManualReview for ambiguous broadcast results"
+        }
         requireOwnedLease(batch)
         val reservations = store.compareAndSetReservationStatusBatch(
             batch.reservationIds.map { reservationId ->
@@ -363,6 +420,93 @@ public class ClairveilNoteReservationManager(
                             "no_broadcast_attempt" to "true",
                             "proof_discarded" to "true",
                             "reconcile_reason" to "wallet_rejected_before_broadcast"
+                        )
+                    )
+                )
+            }
+        )
+        return batch.copy(reservations = reservations)
+    }
+
+    public suspend fun markReplanRequired(
+        batch: NoteReservationBatch,
+        error: String = "",
+        from: NoteReservationStatus? = null,
+        evidence: NoteReservationReplanEvidence = NoteReservationReplanEvidence(),
+        metadata: Map<String, String> = emptyMap()
+    ): NoteReservationBatch {
+        val current = batch.reservationIds.map { reservationId -> store.getReservation(reservationId) }
+        val now = clockMillis()
+        val reservations = store.compareAndSetReservationStatusBatch(
+            current.map { record ->
+                val sourceStatus = from ?: record.status
+                require(record.status == sourceStatus) {
+                    "Reservation compare-and-set failed for ${record.reservationId}: expected $sourceStatus, got ${record.status}"
+                }
+                NoteReservationTransition(
+                    reservationId = record.reservationId,
+                    from = sourceStatus,
+                    to = NoteReservationStatus.REPLAN_REQUIRED,
+                    patch = NoteReservationPatch(
+                        leaseOwner = leaseOwner,
+                        leaseToken = batch.leaseToken,
+                        lastHeartbeatAtMillis = now,
+                        lastBroadcastError = error,
+                        metadata = metadata + replanEvidenceMetadata(evidence)
+                    )
+                )
+            }
+        )
+        return batch.copy(reservations = reservations)
+    }
+
+    public suspend fun markManualReview(
+        batch: NoteReservationBatch,
+        error: String = "",
+        metadata: Map<String, String> = emptyMap()
+    ): NoteReservationBatch {
+        val current = batch.reservationIds.map { reservationId -> store.getReservation(reservationId) }
+        val now = clockMillis()
+        val reservations = store.compareAndSetReservationStatusBatch(
+            current.map { record ->
+                NoteReservationTransition(
+                    reservationId = record.reservationId,
+                    from = record.status,
+                    to = NoteReservationStatus.MANUAL_REVIEW,
+                    patch = NoteReservationPatch(
+                        leaseOwner = leaseOwner,
+                        leaseToken = batch.leaseToken,
+                        lastHeartbeatAtMillis = now,
+                        broadcastInFlight = false,
+                        lastBroadcastError = error,
+                        metadata = metadata + mapOf("reconcile_reason" to "manual_review_required")
+                    )
+                )
+            }
+        )
+        return batch.copy(reservations = reservations)
+    }
+
+    public suspend fun resolveManualReview(
+        batch: NoteReservationBatch,
+        resolution: NoteReservationManualReviewResolution
+    ): NoteReservationBatch {
+        val reservations = store.compareAndSetReservationStatusBatch(
+            batch.reservationIds.map { reservationId ->
+                NoteReservationTransition(
+                    reservationId = reservationId,
+                    from = NoteReservationStatus.MANUAL_REVIEW,
+                    to = resolution.target,
+                    patch = NoteReservationPatch(
+                        leaseOwner = "",
+                        leaseToken = "",
+                        leaseUntilMillis = 0L,
+                        broadcastInFlight = false,
+                        metadata = resolution.metadata + mapOf(
+                            "operator_approved" to "true",
+                            "operator_id" to resolution.operatorId,
+                            "operator_approval_reference" to resolution.approvalReference,
+                            "manual_review_resolution_reason" to resolution.reason
                         )
                     )
                 )
@@ -436,6 +580,13 @@ public class ClairveilNoteReservationManager(
             markProving(batch)
         } catch (error: Throwable) {
             runCatching { releaseReservedOrProving(batch) }
+                .recoverCatching {
+                    markManualReview(
+                        batch = batch,
+                        error = it.message.orEmpty(),
+                        metadata = mapOf("reconcile_reason" to "rollback_failed")
+                    )
+                }
             throw error
         }
     }
@@ -485,6 +636,7 @@ public class ClairveilNoteReservationManager(
         public const val DEFAULT_HEARTBEAT_INTERVAL_MILLIS: Long = 60L * 1_000L
         public const val DEFAULT_LOOKUP_KEY_ID: String = "hmac-sha256:v1"
         public const val KIND_TRANSFER: String = "transfer"
+        public const val KIND_BATCH_TRANSFER: String = "batch-transfer"
         public const val KIND_WITHDRAW: String = "withdraw"
         public const val KIND_RELAY_WITHDRAW: String = "relay-withdraw"
         public const val CLAIM_TOKEN_HASH_FIELD: String = "reservation_claim_token_hash"
@@ -512,6 +664,17 @@ public class ClairveilNoteReservationManager(
         }
     }
 }
+
+private fun replanEvidenceMetadata(evidence: NoteReservationReplanEvidence): Map<String, String> =
+    buildMap {
+        if (evidence.nullifierUnspentConfirmed) put("nullifier_unspent_confirmed", "true")
+        if (evidence.txAbsentOrFailedConfirmed) put("tx_absent_or_failed_confirmed", "true")
+        if (evidence.proofDiscarded) put("proof_discarded", "true")
+        if (evidence.authoritativeExpiryConfirmed) put("authoritative_expiry_confirmed", "true")
+        evidence.checkedHeight?.let { put("checked_height", it.toString()) }
+        if (evidence.txHashChecked.isNotBlank()) put("tx_hash_checked", evidence.txHashChecked)
+        if (evidence.proofDiscarded) put("no_broadcast_attempt", "true")
+    }
 
 public fun isActiveReservationStatus(status: NoteReservationStatus): Boolean =
     NoteReservationPolicy.isActive(status)
