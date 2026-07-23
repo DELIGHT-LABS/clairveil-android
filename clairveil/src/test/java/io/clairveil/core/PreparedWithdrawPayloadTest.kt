@@ -52,6 +52,19 @@ class PreparedWithdrawPayloadTest {
     }
 
     @Test(expected = ClairveilException::class)
+    fun rejectsPayloadAtExactExpiryBoundary() {
+        PreparedWithdrawPayload(
+            proofHex = RELAY_PROOF_HEX,
+            rootHex = "000000000000000000000000000000000000000000000000000000000000038d",
+            nullifierHex = "0d2d3f51155ccf6e297e19c7d0ec2cb730a8b4613ba80182776ff94c6dd94213",
+            amount = "10uclair",
+            recipient = "clair1qgpqyqszqgpqyqszqgpqyqszqgpqyqsz378u48",
+            chainId = "clairveil-local-1",
+            expiresAtUnix = 4_102_448_400L
+        ).validate(nowUnix = 4_102_448_400L)
+    }
+
+    @Test(expected = ClairveilException::class)
     fun rejectsTamperedPayloadHash() {
         val payload = PreparedWithdrawPayload(
             proofHex = RELAY_PROOF_HEX,
@@ -76,7 +89,7 @@ class PreparedWithdrawPayloadTest {
             recipient = "clair1qgpqyqszqgpqyqszqgpqyqszqgpqyqsz378u48",
             chainId = "clairveil-local-1",
             expiresAtUnix = 4_102_448_400L
-        ).validate(nowUnix = 1_000L, expectedRecipientPrefix = "maroo")
+        ).validate(nowUnix = 1_000L, expectedRecipientPrefix = "test")
     }
 
     @Test(expected = ClairveilException::class)
