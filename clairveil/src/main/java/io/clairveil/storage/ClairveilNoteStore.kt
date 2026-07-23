@@ -12,8 +12,6 @@ import io.clairveil.core.NullifierStatus
 import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.ScanCursor
-import io.clairveil.core.toLegacyScanCursor
-import io.clairveil.core.toPrivacyScanCursorV1
 
 public enum class NoteSpendState {
     UNVERIFIED,
@@ -37,21 +35,59 @@ public data class StoredNote(
     }
 }
 
+public data class ClairveilNoteStoreScanCommit(
+    public val chainId: String,
+    public val notes: List<StoredNote> = emptyList(),
+    public val nullifierStatuses: List<NullifierStatus> = emptyList(),
+    public val spentNullifiers: List<Bytes32> = emptyList(),
+    public val legacyCursor: ScanCursor? = null,
+    public val privacyScanCursor: PrivacyScanCursorV1? = null
+) {
+    init {
+        require(chainId.isNotBlank()) { "chainId must not be blank" }
+        require(legacyCursor == null || legacyCursor.chainId == chainId) {
+            "legacyCursor chainId must match commit chainId"
+        }
+        require(privacyScanCursor == null || privacyScanCursor.chainId == chainId) {
+            "privacyScanCursor chainId must match commit chainId"
+        }
+        require(notes.all { it.chainId == chainId }) {
+            "all stored notes must match commit chainId"
+        }
+    }
+}
+
 public interface ClairveilNoteStore {
     public suspend fun upsert(notes: List<StoredNote>)
     public suspend fun markSpent(nullifiers: List<Bytes32>)
     public suspend fun setNullifierStatuses(statuses: List<NullifierStatus>) {
-        markSpent(statuses.filter { it.used }.map { it.nullifier })
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.setNullifierStatuses must be implemented so verified-unspent, spent, and unknown " +
+                "statuses are persisted fail-closed."
+        )
     }
     public suspend fun listTracked(assetId: AssetId? = null): List<StoredNote> =
-        assetId?.let { listSpendable(it) } ?: emptyList()
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.listTracked must be implemented so all tracked notes can be refreshed before planning."
+        )
     public suspend fun listSpendable(assetId: AssetId): List<StoredNote>
     public suspend fun getCursor(chainId: String): ScanCursor?
     public suspend fun setCursor(chainId: String, cursor: ScanCursor)
     public suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1? =
-        getCursor(chainId)?.toPrivacyScanCursorV1()
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.getPrivacyScanCursor must preserve the full privacy_scan v2 cursor."
+        )
     public suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1) {
-        setCursor(chainId, cursor.toLegacyScanCursor())
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.setPrivacyScanCursor must preserve the full privacy_scan v2 cursor."
+        )
+    }
+    public suspend fun commitScan(update: ClairveilNoteStoreScanCommit) {
+        if (update.notes.isNotEmpty()) upsert(update.notes)
+        if (update.nullifierStatuses.isNotEmpty()) setNullifierStatuses(update.nullifierStatuses)
+        if (update.spentNullifiers.isNotEmpty()) markSpent(update.spentNullifiers)
+        update.legacyCursor?.let { setCursor(update.chainId, it) }
+        update.privacyScanCursor?.let { setPrivacyScanCursor(update.chainId, it) }
     }
     public suspend fun rollbackTo(heightOrBlock: Long)
 }
@@ -198,6 +234,34 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
     override suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1) {
         synchronized(this) {
             privacyScanCursorsByChain[chainId] = cursor
+        }
+    }
+
+    override suspend fun commitScan(update: ClairveilNoteStoreScanCommit) {
+        synchronized(this) {
+            if (update.notes.isNotEmpty()) {
+                NoteMergeHelper.merge(notesByCommitment.values.toList(), update.notes)
+                    .also {
+                        notesByCommitment.clear()
+                        it.forEach { note -> notesByCommitment[note.commitment] = note }
+                    }
+            }
+            if (update.nullifierStatuses.isNotEmpty()) {
+                NoteMergeHelper.setNullifierStatuses(notesByCommitment.values.toList(), update.nullifierStatuses)
+                    .also {
+                        notesByCommitment.clear()
+                        it.forEach { note -> notesByCommitment[note.commitment] = note }
+                    }
+            }
+            if (update.spentNullifiers.isNotEmpty()) {
+                NoteMergeHelper.markSpent(notesByCommitment.values.toList(), update.spentNullifiers)
+                    .also {
+                        notesByCommitment.clear()
+                        it.forEach { note -> notesByCommitment[note.commitment] = note }
+                    }
+            }
+            update.legacyCursor?.let { cursor -> cursorsByChain[update.chainId] = cursor }
+            update.privacyScanCursor?.let { cursor -> privacyScanCursorsByChain[update.chainId] = cursor }
         }
     }
 
