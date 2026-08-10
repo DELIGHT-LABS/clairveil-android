@@ -148,10 +148,10 @@ public class DefaultEvmPrivacyEventScanner(
                 val message = messages.optJSONObject(messageIndex) ?: continue
                 val raw = message.optString("raw", "").takeIf { it.isNotBlank() } ?: continue
                 val rawBytes = runCatching { Hex.decode(raw) }.getOrNull() ?: continue
-                decodePrivacyCallFromRawTx(rawBytes)?.toNormalizedEvent(
+                decodePrivacyCallFromRawTx(rawBytes)?.toNormalizedEvents(
                     height = height,
                     txHash = txHash
-                )?.let(events::add)
+                )?.let(events::addAll)
             }
         }
 
@@ -213,8 +213,18 @@ public class DefaultEvmPrivacyEventScanner(
     private fun decodePrivacyCallFromRawTx(rawTx: ByteArray): ClairveilEvmPrivacyCall? {
         val candidates = listOf(
             rawTx.indexOf(ClairveilEvmPrecompileAbi.depositSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.legacyDepositSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.depositWithProofSelector),
             rawTx.indexOf(ClairveilEvmPrecompileAbi.transferSelector),
-            rawTx.indexOf(ClairveilEvmPrecompileAbi.withdrawSelector)
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.transferWithAuthorizationSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.legacyTransferSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.withdrawSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.withdrawWithAuthorizationSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.legacyWithdrawSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.batchTransferSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.batchTransferWithAuthorizationSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.singleProofBatchTransferSelector),
+            rawTx.indexOf(ClairveilEvmPrecompileAbi.singleProofBatchTransferWithAuthorizationSelector)
         )
             .filter { it >= 0 }
             .sorted()
@@ -226,34 +236,60 @@ public class DefaultEvmPrivacyEventScanner(
         return null
     }
 
-    private fun ClairveilEvmPrivacyCall.toNormalizedEvent(height: Long, txHash: String): NormalizedPrivacyEvent =
+    private fun ClairveilEvmPrivacyCall.toNormalizedEvents(height: Long, txHash: String): List<NormalizedPrivacyEvent> =
         when (this) {
-            is ClairveilEvmPrivacyCall.Deposit -> NormalizedPrivacyEvent.Deposit(
-                heightOrBlock = height,
-                txHash = txHash,
-                commitment = noteCommitment,
-                encryptedNote = encryptedNote
+            is ClairveilEvmPrivacyCall.Deposit -> listOf(
+                NormalizedPrivacyEvent.Deposit(
+                    heightOrBlock = height,
+                    txHash = txHash,
+                    commitment = noteCommitment,
+                    encryptedNote = encryptedNote
+                )
             )
-            is ClairveilEvmPrivacyCall.Transfer -> NormalizedPrivacyEvent.ShieldedTransfer(
-                heightOrBlock = height,
-                txHash = txHash,
-                commitments = commitments,
-                encryptedNotes = encryptedNotes,
-                nullifiers = nullifiers,
-                userPrivacyPolicy = userPrivacyPolicy,
-                userDisclosureMode = userDisclosureMode,
-                preparedUserDisclosure = preparedUserDisclosure,
-                preparedAuditDisclosure = preparedAuditDisclosure,
-                preparedSelfViewDisclosure = preparedSelfViewDisclosure
+            is ClairveilEvmPrivacyCall.Transfer -> listOf(toNormalizedTransfer(height, txHash))
+            is ClairveilEvmPrivacyCall.Withdraw -> listOf(
+                NormalizedPrivacyEvent.ShieldedTransfer(
+                    heightOrBlock = height,
+                    txHash = txHash,
+                    commitments = emptyList(),
+                    encryptedNotes = emptyList(),
+                    nullifiers = listOf(nullifier)
+                )
             )
-            is ClairveilEvmPrivacyCall.Withdraw -> NormalizedPrivacyEvent.ShieldedTransfer(
-                heightOrBlock = height,
-                txHash = txHash,
-                commitments = emptyList(),
-                encryptedNotes = emptyList(),
-                nullifiers = listOf(nullifier)
+            is ClairveilEvmPrivacyCall.SingleProofBatchTransfer -> listOf(
+                NormalizedPrivacyEvent.BatchTransfer(
+                    heightOrBlock = height,
+                    txHash = txHash,
+                    nullifiers = nullifiers,
+                    outputs = outputs.mapIndexed { index, output ->
+                        io.clairveil.core.BatchTransferScanOutput(
+                            outputIndex = index,
+                            messageOutput = output
+                        )
+                    },
+                    auditKeyId = auditKeyId,
+                    auditKeyEpoch = auditKeyEpoch,
+                    auditTargetPubKey = auditDisclosureTargetPubKey
+                )
             )
+            is ClairveilEvmPrivacyCall.BatchTransfer -> transfers.map { it.toNormalizedTransfer(height, txHash) }
         }
+
+    private fun ClairveilEvmPrivacyCall.Transfer.toNormalizedTransfer(
+        height: Long,
+        txHash: String
+    ): NormalizedPrivacyEvent.ShieldedTransfer = NormalizedPrivacyEvent.ShieldedTransfer(
+        heightOrBlock = height,
+        txHash = txHash,
+        commitments = commitments,
+        encryptedNotes = encryptedNotes,
+        nullifiers = nullifiers,
+        userPrivacyPolicy = userPrivacyPolicy,
+        userDisclosureMode = userDisclosureMode,
+        preparedUserDisclosure = preparedUserDisclosure,
+        preparedAuditDisclosure = preparedAuditDisclosure,
+        preparedSelfViewDisclosure = preparedSelfViewDisclosure
+    )
 
     private fun JSONObject.evmMessages(): JSONArray? =
         optJSONObject("tx")
@@ -341,6 +377,53 @@ public class DefaultEvmPrivacyEventScanner(
                     encryptedNotes = emptyList(),
                     nullifiers = listOf(withdraw.nullifier)
                 )
+            }
+            is ClairveilEvmPrivacyEvent.SingleProofBatchTransfer -> {
+                val batch = call as? ClairveilEvmPrivacyCall.SingleProofBatchTransfer
+                    ?: throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Batch transfer log did not come from a singleProofBatchTransfer call")
+                NormalizedPrivacyEvent.BatchTransfer(
+                    heightOrBlock = height,
+                    txHash = txHash,
+                    nullifiers = batch.nullifiers,
+                    outputs = batch.outputs.mapIndexed { index, output ->
+                        io.clairveil.core.BatchTransferScanOutput(
+                            outputIndex = index,
+                            messageOutput = output
+                        )
+                    },
+                    auditKeyId = batch.auditKeyId,
+                    auditKeyEpoch = batch.auditKeyEpoch,
+                    auditTargetPubKey = batch.auditDisclosureTargetPubKey,
+                    effectId = event.requestHash.toByteArray()
+                )
+            }
+            is ClairveilEvmPrivacyEvent.BatchTransferItem -> {
+                val batch = call as? ClairveilEvmPrivacyCall.BatchTransfer
+                    ?: throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "Batch transfer item log did not come from a direct batchTransfer call"
+                    )
+                if (event.batchId != batch.batchId) {
+                    throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "Batch transfer item log batchId does not match transaction input"
+                    )
+                }
+                val itemIndex = event.itemIndex.takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt()
+                if (itemIndex == null || itemIndex !in batch.transfers.indices) {
+                    throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "Batch transfer item log index ${event.itemIndex} is outside transaction input"
+                    )
+                }
+                val transfer = batch.transfers[itemIndex]
+                if (event.root.isNotEmpty() && !event.root.contentEquals(transfer.root.toByteArray())) {
+                    throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "Batch transfer item log root does not match transaction input"
+                    )
+                }
+                transfer.toNormalizedTransfer(height, txHash)
             }
         }
     }

@@ -66,6 +66,49 @@ public object ClairveilEvmReceiptVerifier {
         }
     }
 
+    public fun requireSingleProofBatchTransfer(
+        tx: TxResult,
+        precompileAddress: String,
+        expectedRoot: Bytes32,
+        expectedInputCount: Int,
+        expectedOutputCount: Int
+    ) {
+        val event = decodedEvents(tx, precompileAddress)
+            .filterIsInstance<ClairveilEvmPrivacyEvent.SingleProofBatchTransfer>()
+            .firstOrNull {
+                Bytes32.from(it.root) == expectedRoot &&
+                    it.inputCount == expectedInputCount &&
+                    it.outputCount == expectedOutputCount
+            }
+        if (event == null) {
+            throw ClairveilException(
+                ClairveilErrorCode.MALFORMED_RESPONSE,
+                "Batch transfer receipt did not contain the expected PrivacySingleProofBatchTransfer event"
+            )
+        }
+    }
+
+    public fun requireDirectBatchTransfer(
+        tx: TxResult,
+        precompileAddress: String,
+        expectedBatchId: Bytes32,
+        expectedRoots: List<Bytes32>
+    ) {
+        val events = decodedEvents(tx, precompileAddress)
+            .filterIsInstance<ClairveilEvmPrivacyEvent.BatchTransferItem>()
+            .filter { it.batchId == expectedBatchId }
+            .associateBy { it.itemIndex }
+        val complete = expectedRoots.indices.all { index ->
+            events[index.toLong()]?.root?.let(Bytes32::from) == expectedRoots[index]
+        }
+        if (!complete || events.size != expectedRoots.size) {
+            throw ClairveilException(
+                ClairveilErrorCode.MALFORMED_RESPONSE,
+                "Direct batch transfer receipt did not contain exactly one matching item event per request"
+            )
+        }
+    }
+
     private fun decodedEvents(tx: TxResult, precompileAddress: String): List<ClairveilEvmPrivacyEvent> =
         receiptLogs(tx.rawResponse, precompileAddress).mapNotNull(ClairveilEvmPrivacyEventDecoder::decode)
 
