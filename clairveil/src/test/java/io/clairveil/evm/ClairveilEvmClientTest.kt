@@ -1,16 +1,31 @@
 package io.clairveil.evm
 
 import io.clairveil.core.AssetId
+import io.clairveil.core.AuditConfig
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferPayment
 import io.clairveil.core.Bytes32
+import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilException
+import io.clairveil.core.ClairveilNote
 import io.clairveil.core.ClairveilProtocol
+import io.clairveil.core.CommitmentPathAtRoot
+import io.clairveil.core.CommitmentPathsAtRoot
 import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.Hex
 import io.clairveil.core.MerklePath
 import io.clairveil.core.NormalizedPrivacyEvent
+import io.clairveil.core.NullifierStatus
+import io.clairveil.core.PreparedBatchTransferProof
+import io.clairveil.core.PrivacyMaterial
+import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
+import io.clairveil.core.ShieldedAddressCodec
+import io.clairveil.core.TransferInput
+import io.clairveil.core.TransferOutput
+import io.clairveil.core.TransferPayload
+import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.CosmosAccountInfo
@@ -18,6 +33,21 @@ import io.clairveil.cosmos.CosmosChainReport
 import io.clairveil.cosmos.CosmosEventPage
 import io.clairveil.cosmos.CosmosScanCursor
 import io.clairveil.cosmos.CosmosTxResult
+import io.clairveil.prover.BatchTransferProverRequest
+import io.clairveil.prover.ClairveilProverClient
+import io.clairveil.prover.DepositProof
+import io.clairveil.prover.DepositProverRequest
+import io.clairveil.prover.TransferProof
+import io.clairveil.prover.TransferProverRequest
+import io.clairveil.prover.WithdrawProof
+import io.clairveil.prover.WithdrawProverRequest
+import io.clairveil.reservation.ClairveilNoteReservationManager
+import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
+import io.clairveil.reservation.NoteReservationStatus
+import io.clairveil.storage.InMemoryClairveilNoteStore
+import io.clairveil.storage.NoteSpendState
+import io.clairveil.storage.StoredNote
+import io.clairveil.testing.canonicalDepositProofBytes
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
@@ -114,7 +144,8 @@ class ClairveilEvmClientTest {
                 assetId = AssetId("utest"),
                 amount = BaseUnits.of(7),
                 commitment = commitment,
-                encryptedNote = encryptedNote
+                encryptedNote = encryptedNote,
+                proofBytes = byteArrayOf(0x01)
             )
         )
         val txHash = "0xabc"
@@ -126,6 +157,7 @@ class ClairveilEvmClientTest {
                     address = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
                     topics = listOf(
                         ClairveilEvmPrecompileAbi.depositEventTopic,
+                        ByteArray(12) + Hex.decode(caller),
                         ByteArray(12) + Hex.decode(caller)
                     ),
                     data = encodeStringAndBytes("7utest", commitment.toByteArray()),
@@ -180,7 +212,8 @@ class ClairveilEvmClientTest {
                 assetId = AssetId("utest"),
                 amount = BaseUnits.of(9),
                 commitment = commitment,
-                encryptedNote = encryptedNote
+                encryptedNote = encryptedNote,
+                proofBytes = byteArrayOf(0x01)
             )
         )
         val embeddedRaw = byteArrayOf(0x02, 0x7f) + call.data + byteArrayOf(0x01, 0x02, 0x03)
@@ -259,6 +292,130 @@ class ClairveilEvmClientTest {
         }
     }
 
+    @Test
+    fun scanEventsRecoversDirectBatchTransferItemByIndex() = runSuspend {
+        val batchId = bytes32(0x11)
+        val payload = transferPayload()
+        val call = ClairveilEvmPrecompileAbiAdapter().encodeDirectBatchTransfer(
+            batchId = batchId,
+            requests = listOf(EvmBatchTransferRequest(payload, byteArrayOf(0x01)))
+        )
+        val txHash = "0xbatch"
+        val caller = "0x1000000000000000000000000000000000000101"
+        val eventData = word(0) + bytes32(0x77).toByteArray() + word(EvmAbi.WORD_SIZE * 3) +
+            dynamicBytes(payload.root.toByteArray())
+        val rpc = RecordingRpc(
+            latestBlock = 20,
+            logs = listOf(
+                EvmLogEntry(
+                    address = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
+                    topics = listOf(
+                        ClairveilEvmPrecompileAbi.batchTransferItemEventTopic,
+                        ByteArray(12) + Hex.decode(caller),
+                        ByteArray(12) + Hex.decode(caller),
+                        batchId.toByteArray()
+                    ),
+                    data = eventData,
+                    blockNumber = 12,
+                    transactionHash = txHash,
+                    logIndex = 0
+                )
+            ),
+            txInputs = mapOf(txHash to call.data)
+        )
+        val client = ClairveilEvmClient.create(
+            config = ClairveilEvmConfig(
+                rpcUrl = "https://rpc.example",
+                restEndpoint = "https://rest.example",
+                chainId = "test-chain",
+                accountPrefix = "test",
+                shieldedAddressPrefix = "clairs",
+                denom = "utest",
+                displayExponent = 6,
+                deploymentBlock = 10,
+                requirePrivacyDeploymentSignal = false
+            ),
+            rpc = rpc,
+            signer = NoopSigner,
+            api = ThrowingCosmosApi
+        )
+
+        val page = client.scanEvents(ScanCursor(chainId = "test-chain"))
+
+        val event = page.events.single() as NormalizedPrivacyEvent.ShieldedTransfer
+        assertEquals(payload.inputs.map { it.nullifier }, event.nullifiers)
+        assertEquals(payload.outputs.map { it.commitment }, event.commitments)
+        assertEquals(txHash, event.txHash)
+    }
+
+    @Test
+    fun batchTransferSubmitsSingleProofAndAdvancesReservationLifecycle() = runSuspend {
+        val core = ClairveilCore()
+        val material = core.derivePrivacyMaterial(
+            RootSeed.fromBytes(ByteArray(Bytes32.SIZE) { (it + 1).toByte() }),
+            addressPrefix = "clairs"
+        )
+        val note = core.createNote(AssetId("utest"), BaseUnits.of(11), material.shieldedAddress)
+        val commitment = core.noteCommitment(note)
+        val nullifier = core.nullifier(note, material)
+        val api = BatchCosmosApi(material, commitment)
+        val noteStore = InMemoryClairveilNoteStore()
+        noteStore.upsert(
+            listOf(
+                StoredNote(
+                    chainId = "test-chain",
+                    commitment = commitment,
+                    note = note,
+                    state = NoteSpendState.VERIFIED_UNSPENT,
+                    merklePath = api.path,
+                    nullifier = nullifier
+                )
+            )
+        )
+        val reservationStore = InMemoryClairveilNoteReservationStore()
+        val reservationManager = ClairveilNoteReservationManager(
+            ownerKeyId = "wallet-test",
+            nullifierLookupIndexKey = ByteArray(32) { 7 },
+            store = reservationStore
+        )
+        val signer = RecordingBatchSigner()
+        val client = ClairveilEvmClient.create(
+            config = ClairveilEvmConfig(
+                rpcUrl = "https://rpc.example",
+                restEndpoint = "https://rest.example",
+                chainId = "test-chain",
+                accountPrefix = "test",
+                shieldedAddressPrefix = "clairs",
+                denom = "utest",
+                displayExponent = 6,
+                requirePrivacyDeploymentSignal = false,
+                requirePrivacyReceiptVerification = false
+            ),
+            rpc = RecordingRpc(latestBlock = 1, logs = emptyList(), txInputs = emptyMap()),
+            signer = signer,
+            api = api,
+            prover = BatchProver,
+            noteStore = noteStore,
+            reservationManager = reservationManager
+        )
+
+        val tx = client.batchTransfer(
+            material = material,
+            payments = listOf(
+                BatchTransferPayment(material.shieldedAddress, AssetId("utest"), BaseUnits.of(7))
+            ),
+            expiresAtUnix = 2_000_000_000L
+        )
+
+        assertEquals("0xsent", tx.txHash)
+        assertTrue(ClairveilEvmPrivacyCallDecoder.decode(signer.lastCall!!.data) is ClairveilEvmPrivacyCall.SingleProofBatchTransfer)
+        val reservation = reservationStore.listReservations().single()
+        assertEquals(NoteReservationStatus.SUBMITTED, reservation.status)
+        assertEquals(1, reservation.broadcastAttemptCount)
+        assertEquals("0xsent", reservation.submittedTxHash)
+        assertTrue(reservation.payloadHash.isNotBlank())
+    }
+
     private class RecordingRpc(
         private val latestBlock: Long,
         private val logs: List<EvmLogEntry>,
@@ -286,6 +443,96 @@ class ClairveilEvmClientTest {
         override suspend fun signTransaction(call: EvmCall): ByteArray = error("unused")
 
         override suspend fun signRootMessage(message: ByteArray): ByteArray = error("unused")
+    }
+
+    private class RecordingBatchSigner : EvmSigner {
+        var lastCall: EvmCall? = null
+
+        override suspend fun address(): String = "0x1000000000000000000000000000000000000101"
+
+        override suspend fun signTransaction(call: EvmCall): ByteArray {
+            lastCall = call
+            return byteArrayOf(1, 2, 3)
+        }
+
+        override suspend fun signRootMessage(message: ByteArray): ByteArray = error("unused")
+    }
+
+    private class BatchCosmosApi(
+        material: PrivacyMaterial,
+        private val commitment: Bytes32
+    ) : ClairveilCosmosApi {
+        private val root = bytes32(0x15)
+        val path: MerklePath = MerklePath(
+            root = root,
+            siblings = List(32) { Bytes32.from(ByteArray(Bytes32.SIZE)) },
+            leafIndex = 0,
+            pathHelper = List(32) { 0 }
+        )
+        private val auditKeyHex = material.viewPublicKey
+            ?.let {
+                io.clairveil.core.GoClairveilCompat.encodePointHex(
+                    io.clairveil.core.EdwardsPoint(it.x, it.y)
+                )
+            }
+            ?: error("missing view public key")
+
+        override suspend fun getChainReport(): CosmosChainReport = CosmosChainReport(
+            chainId = "test-chain",
+            treeState = TreeState(root = root, height = 10, size = 1),
+            auditConfigJson = null,
+            disclosureConfigJson = null,
+            circuitConfigJson = null,
+            nodeInfoJson = null
+        )
+
+        override suspend fun getEvents(cursor: CosmosScanCursor): CosmosEventPage = error("unused")
+
+        override suspend fun isNullifierUsed(nullifier: Bytes32): Boolean = false
+
+        override suspend fun checkNullifiers(nullifiers: List<Bytes32>): List<NullifierStatus> =
+            nullifiers.map(NullifierStatus::verifiedUnspent)
+
+        override suspend fun getMerklePath(commitment: Bytes32): MerklePath = path
+
+        override suspend fun getAuditConfig(): AuditConfig = AuditConfig(auditKeyHex, "audit-test", 1)
+
+        override suspend fun getCommitmentPathsAtRoot(
+            commitments: List<Bytes32>,
+            root: Bytes32,
+            snapshotHeight: Long
+        ): CommitmentPathsAtRoot {
+            require(commitments == listOf(commitment))
+            return CommitmentPathsAtRoot(
+                root = root,
+                snapshotHeight = snapshotHeight,
+                leafCount = 1,
+                paths = listOf(
+                    CommitmentPathAtRoot(commitment, path.leafIndex, path.siblings, path.pathHelper)
+                )
+            )
+        }
+
+        override suspend fun getAccountInfo(address: String): CosmosAccountInfo = error("unused")
+
+        override suspend fun broadcastTx(txRaw: ByteArray): CosmosTxResult = error("unused")
+
+        private fun bytes32(seed: Int): Bytes32 =
+            Bytes32.from(ByteArray(Bytes32.SIZE) { (seed + it).toByte() })
+    }
+
+    private object BatchProver : ClairveilProverClient {
+        override suspend fun proveDeposit(request: DepositProverRequest): DepositProof = error("unused")
+
+        override suspend fun proveTransfer(request: TransferProverRequest): TransferProof = error("unused")
+
+        override suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof = error("unused")
+
+        override suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof =
+            PreparedBatchTransferProof(
+                requestPayloadHash = request.payload.payloadHash,
+                proofBytes = canonicalDepositProofBytes()
+            )
     }
 
     private object ThrowingCosmosApi : ClairveilCosmosApi {
@@ -340,6 +587,44 @@ class ClairveilEvmClientTest {
         if (size > 1 && first() == 0.toByte()) copyOfRange(1, size) else this
 
     private fun bytes32(seed: Int): Bytes32 = Bytes32.from(ByteArray(Bytes32.SIZE) { (seed + it).toByte() })
+
+    private fun transferPayload(): TransferPayload = TransferPayload(
+        root = bytes32(0x21),
+        assetId = AssetId("utest"),
+        inputs = listOf(
+            TransferInput(
+                assetId = AssetId("utest"),
+                amount = BaseUnits.of(7),
+                commitment = bytes32(0x31),
+                nullifier = bytes32(0x41),
+                merklePath = MerklePath(root = bytes32(0x21), siblings = emptyList(), leafIndex = 0)
+            ),
+            TransferInput(
+                assetId = AssetId("utest"),
+                amount = BaseUnits.of(3),
+                commitment = bytes32(0x32),
+                nullifier = bytes32(0x42),
+                merklePath = MerklePath(root = bytes32(0x21), siblings = emptyList(), leafIndex = 1)
+            )
+        ),
+        outputs = listOf(
+            TransferOutput(note(7), bytes32(0x51), encryptedNote(0x61), viewTag = byteArrayOf(1, 2)),
+            TransferOutput(note(3), bytes32(0x52), encryptedNote(0x62), viewTag = byteArrayOf(3, 4))
+        )
+    )
+
+    private fun note(amount: Long): ClairveilNote = ClairveilNote(
+        assetId = AssetId("utest"),
+        amount = BaseUnits.of(amount),
+        recipient = ShieldedAddressCodec.encode(
+            prefix = "clairs",
+            encryptionPublicKey = bytes32(0x71),
+            spendTag = ByteArray(16) { (0x21 + it).toByte() },
+            viewTag = ByteArray(16) { (0x31 + it).toByte() }
+        ),
+        rho = bytes32(0x81),
+        blinding = bytes32(0x91)
+    )
 
     private fun encryptedNote(seed: Int): EncryptedNote = EncryptedNote(
         version = ClairveilProtocol.NOTE_VERSION,
