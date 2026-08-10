@@ -14,15 +14,154 @@ import io.clairveil.core.SpendableNote
 import io.clairveil.core.TransferDisclosureOptions
 import io.clairveil.core.TransferDisclosurePolicy
 import io.clairveil.core.TransferPayload
+import io.clairveil.testing.canonicalDepositProofBytes
+import io.clairveil.testing.canonicalNonzeroDepositProofBytes
 import org.bouncycastle.util.encoders.Base64
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProverJsonTest {
     private val core = ClairveilCore()
+
+    @Test
+    fun encodeAndDecodeDepositRequestUsesCanonicalV1Contract() {
+        val request = DepositProverRequest(
+            commitment = Bytes32.fromHex("13e2b840379164d2409f74121551dd22a5952e1a29857898939de91c7997118d"),
+            amount = BaseUnits.of(4242),
+            assetId = AssetId("uclair"),
+            randomness = Bytes32.fromHex("0000000000000000000000000000000000000000000000000000000000000017"),
+            receiverSpendPubKey = Hex.decode("3153c1da87e13085b53a042a4255416a3db2355fa64cadc79c757275eb04942a"),
+            receiverViewPubKey = Hex.decode("23e3b289fbe895815104c3a97bc2e205da0bdef460f5ad7297444d30a4bc1821")
+        )
+
+        val requestJson = JSONObject(ProverJson.encodeDepositRequest(request))
+        val payloadJson = requestJson.getJSONObject("payload")
+
+        assertEquals("v1", requestJson.getString("version"))
+        assertEquals("v1", payloadJson.getString("version"))
+        assertFalse(requestJson.has("assignment"))
+        assertFalse(payloadJson.has("asset_denom"))
+        assertEquals(request.commitment.toHex(), payloadJson.getString("note_commitment_hex"))
+        assertEquals(request.amount.value.toString(), payloadJson.getString("amount"))
+        assertEquals(Hex.encode(request.receiverSpendPubKey), payloadJson.getString("receiver_spend_pubkey_hex"))
+        assertEquals(Hex.encode(request.receiverViewPubKey), payloadJson.getString("receiver_view_pubkey_hex"))
+
+        val proofBytes = canonicalDepositProofBytes()
+        val proof = ProverJson.decodeDepositProof(
+            """
+            {
+              "version": "v1",
+              "proof": {
+                "version": "v1",
+                "note_commitment_hex": "${request.commitment.toHex()}",
+                "proof_hex": "${Hex.encode(proofBytes)}"
+              }
+            }
+            """.trimIndent()
+        )
+
+        assertEquals("v1", proof.responseVersion)
+        assertEquals(request.commitment, proof.noteCommitment)
+        assertArrayEquals(proofBytes, proof.proofBytes)
+    }
+
+    @Test
+    fun depositResponseRejectsNonCanonicalProofAndJsonFraming() {
+        val commitment = "13e2b840379164d2409f74121551dd22a5952e1a29857898939de91c7997118d"
+        val invalidProof = Hex.encode(ByteArray(DepositProof.DEPOSIT_PROOF_WIRE_SIZE))
+        val invalidFrame = """
+            {"version":"v1","proof":{"version":"v1","note_commitment_hex":"$commitment","proof_hex":"$invalidProof"}}
+        """.trimIndent()
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeDepositProof(invalidFrame)
+        }
+
+        val proofHex = Hex.encode(canonicalDepositProofBytes())
+        val unknownField = """
+            {"version":"v1","proof":{"version":"v1","note_commitment_hex":"$commitment","proof_hex":"$proofHex","extra":true}}
+        """.trimIndent()
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeDepositProof(unknownField)
+        }
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeDepositProof(
+                """{"version":"v1","version":"v1","proof":{"version":"v1","note_commitment_hex":"$commitment","proof_hex":"$proofHex"}}"""
+            )
+        }
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeDepositProof(
+                """{"version":"v1","proof":{"version":"v1","note_commitment_hex":"$commitment","proof_hex":"$proofHex"}} {}"""
+            )
+        }
+    }
+
+    @Test
+    fun depositProofAcceptsGoCanonicalNonzeroBn254Frame() {
+        DepositProof(
+            responseVersion = "v1",
+            noteCommitment = Bytes32.fromHex(
+                "13e2b840379164d2409f74121551dd22a5952e1a29857898939de91c7997118d"
+            ),
+            proofBytes = canonicalNonzeroDepositProofBytes()
+        )
+    }
+
+    @Test
+    fun depositRequestRejectsCommitmentMutation() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DepositProverRequest(
+                commitment = Bytes32.fromHex("13e2b840379164d2409f74121551dd22a5952e1a29857898939de91c7997118d"),
+                amount = BaseUnits.of(4243),
+                assetId = AssetId("uclair"),
+                randomness = Bytes32.fromHex("0000000000000000000000000000000000000000000000000000000000000017"),
+                receiverSpendPubKey = Hex.decode("3153c1da87e13085b53a042a4255416a3db2355fa64cadc79c757275eb04942a"),
+                receiverViewPubKey = Hex.decode("23e3b289fbe895815104c3a97bc2e205da0bdef460f5ad7297444d30a4bc1821")
+            )
+        }
+    }
+
+    @Test
+    fun proverErrorResponsePreservesStatusCodeAndRetryPolicy() {
+        val busy = ProverJson.decodeHttpError(
+            """{"version":"v1","code":"busy","message":"capacity unavailable","retryable":true}""",
+            statusCode = 429
+        )
+        assertEquals(ClairveilProverHttpErrorCode.BUSY, busy.code)
+        assertTrue(busy.retryable)
+
+        val proofFailed = ProverJson.decodeHttpError(
+            """{"version":"v1","code":"proof_failed","message":"proof generation failed"}""",
+            statusCode = 500
+        )
+        assertEquals(ClairveilProverHttpErrorCode.PROOF_FAILED, proofFailed.code)
+        assertFalse(proofFailed.retryable)
+
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeHttpError(
+                """{"version":"v1","code":"proof_failed","message":"wrong status"}""",
+                statusCode = 400
+            )
+        }
+    }
+
+    @Test
+    fun runtimeStatusRejectsUnknownFieldsAndInvalidService() {
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeRuntimeStatus(
+                """{"version":"v1","status":"ok","service":"clairveil-proverd","extra":true}"""
+            )
+        }
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeRuntimeStatus(
+                """{"version":"v1","status":"ok","service":"other-prover"}"""
+            )
+        }
+    }
 
     @Test
     fun encodeTransferRequestIncludesV3ViewTagsAndSelfViewDisclosure() {
@@ -74,10 +213,11 @@ class ProverJsonTest {
         assertEquals(payload.auditKeyId, payloadJson.getString("audit_key_id"))
         assertEquals(payload.auditKeyEpoch, payloadJson.getLong("audit_key_epoch"))
 
-        val proofBytes = byteArrayOf(1, 2, 3)
+        val proofBytes = canonicalDepositProofBytes()
         val proof = ProverJson.decodeBatchTransferProof(
             """
             {
+              "version": "${ClairveilProtocol.BATCH_TRANSFER_PROVER_RESPONSE_VERSION}",
               "proof": {
                 "version": "${ClairveilProtocol.BATCH_TRANSFER_PROOF_VERSION}",
                 "request_payload_hash": "${payload.payloadHash}",
@@ -92,6 +232,28 @@ class ProverJsonTest {
         assertEquals(payload.payloadHash, proof.requestPayloadHash)
         assertArrayEquals(proofBytes, proof.proofBytes)
         assertEquals(ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID, proof.circuitSetId)
+    }
+
+    @Test
+    fun proofResponsesRejectLegacyShapesAndNonCanonicalFrames() {
+        val payloadHash = "01".repeat(Bytes32.SIZE)
+        val proofHex = Hex.encode(canonicalDepositProofBytes())
+
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeTransferProof(
+                """{"version":"v2","proof":{"response_version":"v2","payload_hash":"$payloadHash","proof_hex":"$proofHex"}}"""
+            )
+        }
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeWithdrawProof(
+                """{"version":"v2","proof":{"version":"v2","payload_hash":"$payloadHash","proof_hex":"01"}}"""
+            )
+        }
+        assertThrows(io.clairveil.core.ClairveilException::class.java) {
+            ProverJson.decodeBatchTransferProof(
+                """{"proof":{"version":"batch-transfer-proof-v1","request_payload_hash":"$payloadHash","proof_hex":"$proofHex"}}"""
+            )
+        }
     }
 
     private fun transferPayload(material: PrivacyMaterial): TransferPayload {

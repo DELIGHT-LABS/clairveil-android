@@ -12,6 +12,12 @@ public class HttpClairveilProverClient(
 ) : ClairveilProverClient {
     private val endpoint = baseUrl.trimEnd('/')
 
+    override suspend fun health(): ClairveilProverRuntimeStatus =
+        getRuntimeStatus(path = "/healthz", acceptedStatusCodes = setOf(200))
+
+    override suspend fun readiness(): ClairveilProverRuntimeStatus =
+        getRuntimeStatus(path = "/readyz", acceptedStatusCodes = setOf(200, 503))
+
     override suspend fun proveDeposit(request: DepositProverRequest): DepositProof {
         val body = ProverJson.encodeDepositRequest(request)
         val response = transport.postJson(
@@ -20,7 +26,9 @@ public class HttpClairveilProverClient(
             headers = authHeaders(),
             timeoutMillis = timeoutMillis
         )
-        return ProverJson.decodeDepositProof(response)
+        return ProverJson.decodeDepositProof(response).also { proof ->
+            validateDepositCommitment(expected = request.commitment, actual = proof.noteCommitment)
+        }
     }
 
     override suspend fun proveTransfer(request: TransferProverRequest): TransferProof {
@@ -69,14 +77,41 @@ public class HttpClairveilProverClient(
 
     private fun authHeaders(): Map<String, String> {
         val token = authTokenProvider?.invoke()?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        if (token.contains('\r') || token.contains('\n')) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Prover bearer token contains invalid characters"
+            )
+        }
         return mapOf("Authorization" to "Bearer $token")
     }
+
+    private suspend fun getRuntimeStatus(
+        path: String,
+        acceptedStatusCodes: Set<Int>
+    ): ClairveilProverRuntimeStatus = ProverJson.decodeRuntimeStatus(
+        transport.getJson(
+            url = "$endpoint$path",
+            headers = authHeaders(),
+            timeoutMillis = timeoutMillis,
+            acceptedStatusCodes = acceptedStatusCodes
+        )
+    )
 
     private fun validateHash(expected: Bytes32, actual: Bytes32) {
         if (expected != actual) {
             throw ClairveilException(
                 ClairveilErrorCode.PROVER_PAYLOAD_HASH_MISMATCH,
                 "Prover response payload hash does not match request"
+            )
+        }
+    }
+
+    private fun validateDepositCommitment(expected: Bytes32, actual: Bytes32) {
+        if (expected != actual) {
+            throw ClairveilException(
+                ClairveilErrorCode.PROVER_PAYLOAD_HASH_MISMATCH,
+                "Deposit prover response commitment does not match request"
             )
         }
     }
