@@ -1,6 +1,7 @@
 package io.clairveil.conformance
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferPayment
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.ClairveilEventDecryptor
@@ -22,13 +23,17 @@ import io.clairveil.core.TransferPayload
 import io.clairveil.core.WithdrawPayload
 import io.clairveil.cosmos.ClairveilCosmosConfig
 import io.clairveil.cosmos.CosmosClairveilTxBuilder
+import io.clairveil.prover.BatchTransferProverRequest
+import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.HttpClairveilProverClient
 import io.clairveil.prover.ProverHttpTransport
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.WithdrawProverRequest
+import io.clairveil.testing.canonicalDepositProofBytes
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -275,8 +280,19 @@ class ClairveilConformanceTest {
     @Test
     fun proverHttpContractMatchesAndroidClientRoutesAndHeaders() = runSuspend {
         val fixture = fixtureJson("conformance/privacy_prover_http_api_contract.json")
+        val depositFixture = fixtureJson("conformance/privacy_deposit_prover_contract.json")
         val transferPayload = transferPayload()
         val withdrawPayload = withdrawPayload()
+        val batchPayload = batchTransferPayload()
+        val depositPayload = depositFixture.getJSONObject("canonical_positive_request").getJSONObject("payload")
+        val depositRequest = DepositProverRequest(
+            commitment = Bytes32.fromHex(depositPayload.getString("note_commitment_hex")),
+            amount = BaseUnits.parse(depositPayload.getString("amount")),
+            assetId = AssetId("uclair"),
+            randomness = Bytes32.fromHex(depositPayload.getString("randomness_hex")),
+            receiverSpendPubKey = Hex.decode(depositPayload.getString("receiver_spend_pubkey_hex")),
+            receiverViewPubKey = Hex.decode(depositPayload.getString("receiver_view_pubkey_hex"))
+        )
         val captures = mutableListOf<TransportCapture>()
         val transport = object : ProverHttpTransport {
             override suspend fun postJson(
@@ -286,23 +302,62 @@ class ClairveilConformanceTest {
                 timeoutMillis: Long
             ): String {
                 captures += TransportCapture(url = url, body = body, headers = headers, timeoutMillis = timeoutMillis)
-                val payloadHash = JSONObject(body).getJSONObject("payload").getString("payload_hash")
-                val proofHex = if (url.endsWith("/transfer")) "01" else "02"
-                val route = if (url.endsWith("/transfer")) {
-                    fixture.getJSONObject("transfer_route")
-                } else {
-                    fixture.getJSONObject("withdraw_route")
-                }
-                return """
-                    {
-                      "version": "${route.getString("response_version")}",
-                      "proof": {
-                        "response_version": "${route.getString("response_version")}",
-                        "payload_hash": "$payloadHash",
-                        "proof_hex": "$proofHex"
-                      }
+                val path = URI(url).path
+                val payloadJson = JSONObject(body).getJSONObject("payload")
+                return when (path) {
+                    fixture.getJSONObject("deposit_route").getString("path") -> {
+                        val proofHex = Hex.encode(canonicalDepositProofBytes())
+                        val commitmentHex = payloadJson.getString("note_commitment_hex")
+                        """
+                        {
+                          "version": "v1",
+                          "proof": {
+                            "version": "v1",
+                            "note_commitment_hex": "$commitmentHex",
+                            "proof_hex": "$proofHex"
+                          }
+                        }
+                        """.trimIndent()
                     }
-                """.trimIndent()
+                    fixture.getJSONObject("batch_transfer_route").getString("path") -> {
+                        val payloadHash = payloadJson.getString("payload_hash")
+                        val proof = String(
+                            org.bouncycastle.util.encoders.Base64.encode(canonicalDepositProofBytes()),
+                            Charsets.US_ASCII
+                        )
+                        """
+                        {
+                          "version": "v1",
+                          "proof": {
+                            "version": "${ClairveilProtocol.BATCH_TRANSFER_PROOF_VERSION}",
+                            "request_payload_hash": "$payloadHash",
+                            "proof": "$proof",
+                            "circuit_set_id": "${ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID}",
+                            "artifact_checksum": "sha256:abc"
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                    else -> {
+                        val payloadHash = payloadJson.getString("payload_hash")
+                        val proofHex = Hex.encode(canonicalDepositProofBytes())
+                        val route = if (path.endsWith("/transfer")) {
+                            fixture.getJSONObject("transfer_route")
+                        } else {
+                            fixture.getJSONObject("withdraw_route")
+                        }
+                        """
+                        {
+                          "version": "${route.getString("response_version")}",
+                          "proof": {
+                            "version": "${route.getString("response_version")}",
+                            "payload_hash": "$payloadHash",
+                            "proof_hex": "$proofHex"
+                          }
+                        }
+                        """.trimIndent()
+                    }
+                }
             }
         }
 
@@ -312,11 +367,15 @@ class ClairveilConformanceTest {
         )
         val transferProof = client.proveTransfer(TransferProverRequest(payload = transferPayload))
         val withdrawProof = client.proveWithdraw(WithdrawProverRequest(payload = withdrawPayload))
+        val depositProof = client.proveDeposit(depositRequest)
+        val batchProof = client.proveBatchTransfer(BatchTransferProverRequest(payload = batchPayload))
 
         assertEquals("application/json", fixture.getString("content_type"))
         assertEquals(fixture.getJSONObject("transfer_route").getString("response_version"), transferProof.responseVersion)
         assertEquals(fixture.getJSONObject("withdraw_route").getString("response_version"), withdrawProof.responseVersion)
-        assertEquals(2, captures.size)
+        assertEquals(depositRequest.commitment, depositProof.noteCommitment)
+        assertEquals(batchPayload.payloadHash, batchProof.requestPayloadHash)
+        assertEquals(4, captures.size)
 
         val transferCapture = captures[0]
         assertEquals(fixture.getJSONObject("transfer_route").getString("path"), URI(transferCapture.url).path)
@@ -334,6 +393,28 @@ class ClairveilConformanceTest {
         )
         assertTrue(withdrawCapture.headers.isEmpty())
 
+        val depositCapture = captures[2]
+        val depositCapturePayload = JSONObject(depositCapture.body).getJSONObject("payload")
+        assertEquals(fixture.getJSONObject("deposit_route").getString("path"), URI(depositCapture.url).path)
+        assertEquals(
+            fixture.getJSONObject("deposit_route").getString("request_version"),
+            JSONObject(depositCapture.body).getString("version")
+        )
+        assertEquals(depositPayload.getString("version"), depositCapturePayload.getString("version"))
+        assertEquals(depositPayload.getString("asset_id_hex"), depositCapturePayload.getString("asset_id_hex"))
+        assertEquals(depositPayload.getString("note_commitment_hex"), depositCapturePayload.getString("note_commitment_hex"))
+        assertFalse(depositCapture.body.contains("assignment"))
+        assertFalse(depositCapture.body.contains("asset_denom"))
+        assertTrue(depositCapture.headers.isEmpty())
+
+        val batchCapture = captures[3]
+        assertEquals(fixture.getJSONObject("batch_transfer_route").getString("path"), URI(batchCapture.url).path)
+        assertEquals(
+            fixture.getJSONObject("batch_transfer_route").getString("request_version"),
+            JSONObject(batchCapture.body).getString("version")
+        )
+        assertTrue(batchCapture.headers.isEmpty())
+
         assertEquals(
             listOf(
                 "invalid_request",
@@ -344,9 +425,22 @@ class ClairveilConformanceTest {
                 "proof_failed",
                 "busy"
             ),
-            jsonStringList(fixture.getJSONObject("error_response").getJSONArray("codes"))
+            fixture
+                .getJSONObject("common_policy")
+                .getJSONObject("error_response")
+                .getJSONArray("mappings")
+                .let { mappings -> List(mappings.length()) { index -> mappings.getJSONObject(index).getString("code") } }
         )
-        assertEquals("v1", fixture.getJSONObject("error_response").getString("version"))
+        assertEquals("v1", fixture.getJSONObject("common_policy").getJSONObject("error_response").getString("version"))
+
+        val mutation = depositFixture
+            .getJSONObject("negative_vectors")
+            .getJSONObject("field_mutation_commitment_mismatch")
+        assertEquals("payload.amount", mutation.getString("field"))
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            depositRequest.copy(amount = BaseUnits.parse(mutation.getString("mutated_value")))
+        }
+        assertTrue(error.message.orEmpty().contains(mutation.getString("expected_error_contains"), ignoreCase = true))
     }
 
     private fun assertRootSeedAndIdentity(rootFixture: JSONObject, identityFixture: JSONObject): PrivacyMaterial {
@@ -432,6 +526,30 @@ class ClairveilConformanceTest {
         )
     }
 
+    private fun batchTransferPayload(): io.clairveil.core.PreparedBatchTransferPayload {
+        val material = core.derivePrivacyMaterial(seed(), context = "test-chain")
+        return core.buildBatchTransferPayload(
+            plan = core.planBatchTransfer(
+                spendableNotes = listOf(batchSpendableNote(material, 7)),
+                payments = listOf(
+                    BatchTransferPayment(
+                        recipient = material.shieldedAddress,
+                        assetId = AssetId("uclair"),
+                        amount = BaseUnits.of(7)
+                    )
+                ),
+                material = material
+            ),
+            material = material,
+            creator = "clair1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5l7lrmx",
+            chainId = "clairveil-local-1",
+            expiresAtUnix = 4_102_448_400L,
+            auditKeyId = "audit-key.production-1",
+            auditKeyEpoch = 9,
+            auditDisclosureTargetPubKey = material.disclosurePublicKey!!.compressed.toByteArray()
+        )
+    }
+
     private fun spendableNote(material: PrivacyMaterial, amount: Long): SpendableNote {
         val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
         val commitment = core.noteCommitment(note)
@@ -447,6 +565,21 @@ class ClairveilConformanceTest {
                 leafIndex = 2,
                 pathHelper = listOf(0, 1)
             )
+        )
+    }
+
+    private fun batchSpendableNote(material: PrivacyMaterial, amount: Long): SpendableNote {
+        val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
+        return SpendableNote(
+            note = note,
+            commitment = core.noteCommitment(note),
+            merklePath = MerklePath(
+                root = Bytes32.from(ByteArray(Bytes32.SIZE) { 9 }),
+                siblings = List(32) { Bytes32.from(ByteArray(Bytes32.SIZE) { (10 + it).toByte() }) },
+                leafIndex = 0,
+                pathHelper = List(32) { 0 }
+            ),
+            nullifier = core.nullifier(note, material)
         )
     }
 
