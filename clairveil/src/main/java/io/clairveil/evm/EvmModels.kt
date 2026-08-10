@@ -3,12 +3,12 @@ package io.clairveil.evm
 import io.clairveil.cosmos.ClairveilCosmosConfig
 
 public data class ClairveilEvmPrecompileCapabilities(
-    public val depositProofAbiEnabled: Boolean = false,
+    public val depositProofAbiEnabled: Boolean = true,
     public val transferEnabled: Boolean = true,
     public val withdrawEnabled: Boolean = true,
     public val relayedWithdrawEnabled: Boolean = true,
-    public val batchTransferEnabled: Boolean = false,
-    public val selfViewDisclosureEnabled: Boolean = false
+    public val batchTransferEnabled: Boolean = true,
+    public val selfViewDisclosureEnabled: Boolean = true
 )
 
 public data class ClairveilEvmConfig(
@@ -17,8 +17,8 @@ public data class ClairveilEvmConfig(
     public val chainId: String,
     public val evmChainId: Long? = null,
     public val accountPrefix: String,
-    public val requireDepositProof: Boolean = false,
-    public val depositProofAbiEnabled: Boolean = false,
+    public val requireDepositProof: Boolean = true,
+    public val depositProofAbiEnabled: Boolean = true,
     public val transferProverAccountPrefix: String? = null,
     public val withdrawProverAccountPrefix: String? = null,
     public val shieldedAddressPrefix: String,
