@@ -1,6 +1,7 @@
 package io.clairveil.core
 
 public object ClairveilProtocol {
+    public const val CLAIRVEIL_COMPATIBILITY_BASELINE: String = "v0.4.0"
     public const val NOTE_VERSION: String = "v1"
     public const val SHIELDED_ADDRESS_VERSION: Int = 1
     public const val TRANSFER_PAYLOAD_VERSION: String = "v5"
