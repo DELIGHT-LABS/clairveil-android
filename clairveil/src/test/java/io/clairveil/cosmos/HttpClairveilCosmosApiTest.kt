@@ -23,12 +23,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.MessageDigest
 import java.util.Base64
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.startCoroutine
 
 class HttpClairveilCosmosApiTest {
+    @Test
+    fun broadcastWaitsForCommittedTransactionResult() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"tx_response":{"txhash":"ABC123","height":"0","code":0}}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"tx_response":{"txhash":"ABC123","height":"12","code":0}}""")
+        )
+        server.start()
+        try {
+            val api =
+                HttpClairveilCosmosApi(
+                    ClairveilCosmosConfig(restEndpoint = server.url("/").toString()),
+                    timeoutMillis = 2_000
+                )
+
+            val result = api.broadcastTx(byteArrayOf(1, 2, 3))
+
+            assertEquals(12L, result.height)
+            val broadcast = server.takeRequest()
+            assertTrue(broadcast.body.readUtf8().contains("BROADCAST_MODE_SYNC"))
+            assertEquals("/cosmos/tx/v1beta1/txs/ABC123", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test
     fun merklePathPadsShortFieldElementsToBytes32() = runSuspend {
         val shortRoot = "4facc0b7a9aa8294d7f698b9bfaa804ab22c2127d406bb91224526bd567b23"
@@ -240,7 +273,7 @@ class HttpClairveilCosmosApiTest {
     fun privacyScanPostsCursorAndParsesTypedOutput() = runSuspend {
         val commitment = ByteArray(Bytes32.SIZE) { 0x11 }
         val txHash = ByteArray(Bytes32.SIZE) { 0x22 }
-        val encryptedNote = ByteArray(48) { 0x33 }
+        val encryptedNote = encryptedEnvelope(kind = 1, ciphertextSize = 378)
         val server = MockWebServer()
         server.enqueue(
             MockResponse()
@@ -269,6 +302,8 @@ class HttpClairveilCosmosApiTest {
                           "encrypted_note": "${b64(encryptedNote)}",
                           "leaf_index_found": true,
                           "leaf_index": "3",
+                          "circuit_set_id": "privacy-note-v1",
+                          "payload_version": "privacy-fixed-v1",
                           "tx_hash": "${b64(txHash)}",
                           "event_type": "deposit",
                           "scan_schema_version": "${ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION}"
@@ -351,6 +386,40 @@ class HttpClairveilCosmosApiTest {
             }
 
             assertEquals(ClairveilErrorCode.UNSUPPORTED_SCAN_FORMAT, error.code)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun privacyScanRejectsRegressedEmptyNextCursor() = runSuspend {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "summaries": [],
+                      "outputs": [],
+                      "next_cursor": {},
+                      "has_more": false,
+                      "scan_schema_version": "${ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION}"
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val error = assertThrows(ClairveilException::class.java) {
+                runSuspend {
+                    testApi(server).getPrivacyScan(
+                        PrivacyScanCursorV1(chainId = "test-chain", height = 12, globalSequence = 8)
+                    )
+                }
+            }
+
+            assertEquals(ClairveilErrorCode.MALFORMED_RESPONSE, error.code)
         } finally {
             server.shutdown()
         }
@@ -628,6 +697,16 @@ class HttpClairveilCosmosApiTest {
 
     private fun b64(bytes: ByteArray): String =
         Base64.getEncoder().encodeToString(bytes)
+
+    private fun encryptedEnvelope(kind: Int, ciphertextSize: Int): ByteArray {
+        val header = ByteArray(20)
+        MessageDigest.getInstance("SHA-256")
+            .digest("clairveil.encrypted-envelope.v1".encodeToByteArray())
+            .copyInto(header, endIndex = 16)
+        header[17] = 1
+        header[18] = kind.toByte()
+        return header + ByteArray(ciphertextSize) { 7 }
+    }
 
     private object FakeCosmosSigner : CosmosClairveilSigner {
         override suspend fun signDirect(signDocBytes: ByteArray): ByteArray = ByteArray(64)

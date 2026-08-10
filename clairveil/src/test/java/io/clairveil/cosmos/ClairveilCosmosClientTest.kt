@@ -18,6 +18,7 @@ import io.clairveil.prover.TransferProof
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.WithdrawProof
 import io.clairveil.prover.WithdrawProverRequest
+import io.clairveil.testing.canonicalDepositProofBytes
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -44,7 +45,7 @@ class ClairveilCosmosClientTest {
         val msg = txEncoder.lastUnsignedTx!!.messages.single() as CosmosClairveilMsg.Deposit
         assertEquals("0xtxhash", result.txHash)
         assertTrue(prover.lastDepositRequest != null)
-        assertArrayEquals(byteArrayOf(1, 2, 3), msg.proofBytes)
+        assertArrayEquals(canonicalDepositProofBytes(), msg.proofBytes)
     }
 
     @Test
@@ -158,7 +159,8 @@ class ClairveilCosmosClientTest {
             lastDepositRequest = request
             return DepositProof(
                 responseVersion = "v1",
-                proofBytes = byteArrayOf(1, 2, 3)
+                noteCommitment = request.commitment,
+                proofBytes = canonicalDepositProofBytes()
             )
         }
 

@@ -31,6 +31,7 @@ import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.PrivacyScanCursorV1
 import io.clairveil.core.PrivacyScanPageAccumulator
 import io.clairveil.core.PrivacyScanPageV2
+import io.clairveil.core.PrivacyScanValidationStateV2
 import io.clairveil.core.ReserveState
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
@@ -44,6 +45,7 @@ import io.clairveil.core.TransferSubmitRequest
 import io.clairveil.core.TreeState
 import io.clairveil.core.TxResult
 import io.clairveil.core.WithdrawSubmitRequest
+import io.clairveil.core.asValidatedAfter
 import io.clairveil.core.requireRelayChainNowUnix
 import io.clairveil.core.toScanPage
 import io.clairveil.core.withResolvedAssetId
@@ -78,6 +80,7 @@ public class ClairveilCosmosClient(
         private const val DEFAULT_SCAN_PAGE_LIMIT = 200
         private const val DEFAULT_SCAN_MAX_PAGES = 1_000
         private const val DEFAULT_PRIVACY_SCAN_MAX_BYTES = 4L * 1024L * 1024L
+        private const val MAX_AUTO_PLAN_STEPS = 6
         private val DEFAULT_SCAN_EVENT_TYPES = listOf("deposit", "shielded_transfer", "withdraw")
         private val DEFAULT_PRIVACY_SCAN_EVENT_TYPES = listOf("deposit", "shielded_transfer", "batch_transfer", "withdraw")
 
@@ -127,9 +130,12 @@ public class ClairveilCosmosClient(
         val spent = LinkedHashSet<Bytes32>()
         var latest = 0L
 
+        val validationState = noteStore.getPrivacyScanValidationState(config.chainId)
+            ?.let(PrivacyScanValidationStateV2::restore)
+            ?: PrivacyScanValidationStateV2()
         val scanAccumulator = PrivacyScanPageAccumulator()
         repeat(DEFAULT_SCAN_MAX_PAGES) {
-            val page = scanPrivacy(cursor)
+            val page = scanPrivacy(cursor).asValidatedAfter(cursor, validationState)
             val scanPage = scanAccumulator.accept(page)
             val scan = eventDecryptor.decrypt(scanPage.events, material)
             recovered += scan.recoveredNotes
@@ -147,7 +153,8 @@ public class ClairveilCosmosClient(
                     notes = stored,
                     nullifierStatuses = nullifierStatusesFor(stored, spent.toList()),
                     spentNullifiers = spent.toList(),
-                    privacyScanCursor = next
+                    privacyScanCursor = next,
+                    privacyScanValidationState = validationState.snapshot()
                 )
             )
             reconcileSpentReservations()
@@ -249,26 +256,66 @@ public class ClairveilCosmosClient(
     ): TxResult {
         val assetId = recipients.firstOrNull()?.assetId
             ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Transfer recipients must not be empty")
-        val spendable = listSpendableWithMerkle(assetId)
-        val plan = io.clairveil.core.ClairveilPlanner.planTransfer(
-            spendableNotes = spendable,
-            recipients = recipients,
-            changeAddress = changeAddress
+        if (recipients.size != 1) {
+            val plan = io.clairveil.core.ClairveilPlanner.planTransfer(
+                spendableNotes = listSpendableWithMerkle(assetId),
+                recipients = recipients,
+                changeAddress = changeAddress
+            )
+            return submitTransferPlan(material, plan, userDisclosureOptions)
+        }
+
+        val recipient = recipients.single()
+        repeat(MAX_AUTO_PLAN_STEPS) {
+            val spendable = listSpendableWithMerkle(assetId)
+            if (io.clairveil.core.ClairveilPlanner.needsZeroDummy(spendable, assetId, recipient.amount)) {
+                deposit(BaseUnits.ZERO, material, memo = "zero helper note")
+                scanNotes(material)
+                return@repeat
+            }
+            val plan = io.clairveil.core.ClairveilPlanner.planTransferStep(
+                spendableNotes = spendable,
+                recipient = recipient,
+                changeAddress = changeAddress
+            )
+            val tx = submitTransferPlan(
+                material = material,
+                plan = plan,
+                userDisclosureOptions = if (plan.action == io.clairveil.core.TransferPlanAction.FINAL_TRANSFER) {
+                    userDisclosureOptions
+                } else {
+                    TransferDisclosureOptions.allPrivate()
+                }
+            )
+            scanNotes(material)
+            if (plan.action == io.clairveil.core.TransferPlanAction.FINAL_TRANSFER) return tx
+        }
+        throw ClairveilException(
+            ClairveilErrorCode.INVALID_PAYLOAD,
+            "Transfer planner exceeded $MAX_AUTO_PLAN_STEPS steps. Scan notes and retry."
         )
+    }
+
+    private suspend fun submitTransferPlan(
+        material: PrivacyMaterial,
+        plan: io.clairveil.core.TransferPlan,
+        userDisclosureOptions: TransferDisclosureOptions
+    ): TxResult {
+        val currentPlan = plan.copy(inputs = inputsWithCurrentRoot(plan.inputs))
         var reservationBatch = prepareReservationBatch(
-            plan = plan,
+            plan = currentPlan,
             kind = ClairveilNoteReservationManager.KIND_TRANSFER
         )
         var proofReady = false
         var broadcastStarted = false
         try {
-            val outputNotes = (plan.recipients + listOfNotNull(plan.change)).map {
+            val outputNotes = (currentPlan.recipients + listOfNotNull(currentPlan.change)).map {
                 core.createNote(it.assetId, it.amount, it.address, it.memo)
             }
-            val root = plan.inputs.first().merklePath.root
+            val root = currentPlan.inputs.first().merklePath.root
             val creator = signer.address(config.accountPrefix)
             val payload = core.buildTransferPayload(
-                inputs = plan.inputs,
+                inputs = currentPlan.inputs,
                 outputNotes = outputNotes,
                 material = material,
                 root = root,
@@ -367,10 +414,43 @@ public class ClairveilCosmosClient(
         transparentRecipient: String,
         material: PrivacyMaterial
     ): TxResult {
-        val spendable = listSpendableWithMerkle(AssetId(config.denom))
-        val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
+        val assetId = AssetId(config.denom)
+        repeat(MAX_AUTO_PLAN_STEPS) {
+            val spendable = listSpendableWithMerkle(assetId)
+            val exact = io.clairveil.core.ClairveilPlanner.findExactWithdrawNote(spendable, assetId, amount)
+            if (exact != null) return submitWithdrawNote(exact, transparentRecipient, material)
+            if (io.clairveil.core.ClairveilPlanner.needsZeroDummy(spendable, assetId, amount)) {
+                deposit(BaseUnits.ZERO, material, memo = "zero helper note")
+                scanNotes(material)
+                return@repeat
+            }
+            val plan = io.clairveil.core.ClairveilPlanner.planTransferStep(
+                spendableNotes = spendable,
+                recipient = TransferRecipient(
+                    address = material.shieldedAddress,
+                    assetId = assetId,
+                    amount = amount,
+                    memo = "withdraw exact note"
+                ),
+                changeAddress = material.shieldedAddress
+            )
+            submitTransferPlan(material, plan, TransferDisclosureOptions.allPrivate())
+            scanNotes(material)
+        }
+        throw ClairveilException(
+            ClairveilErrorCode.INVALID_PAYLOAD,
+            "Withdraw planner exceeded $MAX_AUTO_PLAN_STEPS steps. Scan notes and retry."
+        )
+    }
+
+    private suspend fun submitWithdrawNote(
+        input: SpendableNote,
+        transparentRecipient: String,
+        material: PrivacyMaterial
+    ): TxResult {
+        val currentInput = inputsWithCurrentRoot(listOf(input)).single()
         var reservationBatch = prepareReservationBatch(
-            inputs = listOf(input),
+            inputs = listOf(currentInput),
             kind = ClairveilNoteReservationManager.KIND_WITHDRAW
         )
         var proofReady = false
@@ -378,9 +458,9 @@ public class ClairveilCosmosClient(
         try {
             val expiresAtUnix = (System.currentTimeMillis() / 1_000L) + 600L
             val payload = core.buildWithdrawPayload(
-                input = input,
+                input = currentInput,
                 material = material,
-                root = input.merklePath.root,
+                root = currentInput.merklePath.root,
                 transparentRecipient = transparentRecipient,
                 chainId = config.chainId,
                 expiresAtUnix = expiresAtUnix
@@ -421,7 +501,9 @@ public class ClairveilCosmosClient(
         expiresAtUnix: Long
     ): PreparedWithdrawPayload {
         val spendable = listSpendableWithMerkle(AssetId(config.denom))
-        val input = io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount)
+        val input = inputsWithCurrentRoot(
+            listOf(io.clairveil.core.ClairveilPlanner.planWithdraw(spendable, AssetId(config.denom), amount))
+        ).single()
         var reservationBatch = prepareReservationBatch(
             inputs = listOf(input),
             kind = ClairveilNoteReservationManager.KIND_RELAY_WITHDRAW

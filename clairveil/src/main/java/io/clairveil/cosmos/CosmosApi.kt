@@ -33,6 +33,7 @@ import io.clairveil.core.ScanOutput
 import io.clairveil.core.ScanPage
 import io.clairveil.core.TreeState
 import io.clairveil.core.UserDisclosureMode
+import io.clairveil.core.validateAfter
 import org.bouncycastle.util.encoders.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +41,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.CancellationException
 
 public interface ClairveilCosmosApi {
     public suspend fun getChainReport(): CosmosChainReport
@@ -304,6 +306,41 @@ public class HttpClairveilCosmosApi(
             .put("mode", "BROADCAST_MODE_SYNC")
             .toString()
         val response = transport.postJson("$base/cosmos/tx/v1beta1/txs", body, timeoutMillis)
+        val accepted = parseCosmosTxResult(response)
+        if (accepted.code != 0 || accepted.height.orZero() > 0 || accepted.txHash.isBlank()) return accepted
+
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        var lastError: Throwable? = null
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                val committed =
+                    transport.get(
+                        "$base/cosmos/tx/v1beta1/txs/${urlEncode(accepted.txHash)}",
+                        timeoutMillis = minOf(TX_CONFIRMATION_REQUEST_TIMEOUT_MILLIS, timeoutMillis)
+                    ).let(::parseCosmosTxResult)
+                if (committed.height.orZero() > 0 || committed.code != 0) return committed
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                lastError = error
+            }
+            try {
+                Thread.sleep(TX_CONFIRMATION_POLL_MILLIS)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("Cosmos transaction confirmation was cancelled").apply {
+                    initCause(interrupted)
+                }
+            }
+        }
+        throw ClairveilException(
+            ClairveilErrorCode.QUERY_UNAVAILABLE,
+            "Cosmos transaction confirmation timed out for ${accepted.txHash}",
+            lastError
+        )
+    }
+
+    private fun parseCosmosTxResult(response: String): CosmosTxResult {
         val json = JSONObject(response)
         val txResponse = json.optJSONObject("tx_response") ?: json
         return CosmosTxResult(
@@ -631,7 +668,10 @@ public class HttpClairveilCosmosApi(
         val outputsArray = json.optJSONArray("outputs") ?: JSONArray()
         val nextCursorJson = json.optJSONObject("next_cursor")
             ?: json.optJSONObject("nextCursor")
-            ?: JSONObject()
+            ?: throw ClairveilException(
+                ClairveilErrorCode.MALFORMED_RESPONSE,
+                "Privacy scan response is missing next_cursor"
+            )
         return PrivacyScanPageV2(
             summaries = List(summariesArray.length()) { index ->
                 parsePrivacyScanSummary(summariesArray.getJSONObject(index))
@@ -648,14 +688,14 @@ public class HttpClairveilCosmosApi(
             encodedBytes = json.optLongCompat("encoded_bytes", "encodedBytes") ?: 0L,
             scanSchemaVersion = json.optStringAny("scan_schema_version", "scanSchemaVersion")
                 .ifBlank { ClairveilProtocol.PRIVACY_SCAN_SCHEMA_VERSION }
-        )
+        ).validateAfter(cursor)
     }
 
     private fun parsePrivacyScanCursor(json: JSONObject, previous: PrivacyScanCursorV1): PrivacyScanCursorV1 =
         previous.copy(
-            height = json.optLongCompat("height") ?: previous.height,
-            globalSequence = json.optLongCompat("global_sequence", "globalSequence") ?: previous.globalSequence,
-            outputIndex = json.optLongCompat("output_index", "outputIndex")?.toInt() ?: previous.outputIndex
+            height = json.optLongCompat("height") ?: 0L,
+            globalSequence = json.optLongCompat("global_sequence", "globalSequence") ?: 0L,
+            outputIndex = json.optLongCompat("output_index", "outputIndex")?.toInt() ?: 0
         )
 
     private fun parsePrivacyScanSummary(json: JSONObject): PrivacyScanSummaryV2 =
@@ -1026,6 +1066,8 @@ public class HttpClairveilCosmosApi(
 
     private companion object {
         const val NULLIFIER_BATCH_LIMIT = 1_000
+        const val TX_CONFIRMATION_POLL_MILLIS = 500L
+        const val TX_CONFIRMATION_REQUEST_TIMEOUT_MILLIS = 5_000L
     }
 }
 
