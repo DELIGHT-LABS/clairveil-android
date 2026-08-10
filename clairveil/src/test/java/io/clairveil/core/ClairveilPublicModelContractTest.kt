@@ -3,10 +3,12 @@ package io.clairveil.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.math.BigInteger
 
 class ClairveilPublicModelContractTest {
     @Test
     fun exposesLatestProtocolVersions() {
+        assertEquals("v0.4.0", ClairveilProtocol.CLAIRVEIL_COMPATIBILITY_BASELINE)
         assertEquals("v5", ClairveilProtocol.TRANSFER_PAYLOAD_VERSION)
         assertEquals("v2", ClairveilProtocol.WITHDRAW_PAYLOAD_VERSION)
         assertEquals("batch-transfer-payload-v1", ClairveilProtocol.BATCH_TRANSFER_PAYLOAD_VERSION)
@@ -207,6 +209,209 @@ class ClairveilPublicModelContractTest {
     }
 
     @Test
+    fun privacyScanValidationRejectsOutputWithoutPageSummary() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = emptyList(),
+                outputs = listOf(validDepositOutput()),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 12, globalSequence = 8),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationRejectsSkippedIncompleteEvent() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(validDepositSummary()),
+                outputs = listOf(validDepositOutput()),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 13, globalSequence = 9),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationRejectsDepositDisclosureFields() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(validDepositSummary()),
+                outputs = listOf(validDepositOutput().copy(fullDisclosureDigest = ByteArray(Bytes32.SIZE) { 2 })),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 12, globalSequence = 8),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationRejectsWithdrawWithoutNullifier() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(
+                    PrivacyScanSummaryV2(
+                        globalSequence = 8,
+                        height = 12,
+                        eventType = ClairveilProtocol.EVENT_WITHDRAW,
+                        circuitSetId = ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID,
+                        payloadVersion = ClairveilProtocol.FIXED_PAYLOAD_VERSION
+                    )
+                ),
+                outputs = emptyList(),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = 12, globalSequence = 8),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationRejectsNonCanonicalFieldElements() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+        val summary = validStrictBatchSummary()
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary.copy(nullifiers = listOf(Bytes32.from(fieldBytes(GoClairveilCompat.fieldModulus))))),
+                outputs = listOf(validAllPrivateBatchOutput(summary)),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = summary.height, globalSequence = summary.globalSequence),
+                hasMore = false
+            ).validateAfter(after)
+        }
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(
+                    validAllPrivateBatchOutput(summary).copy(
+                        commitment = Bytes32.from(fieldBytes(GoClairveilCompat.fieldModulus))
+                    )
+                ),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = summary.height, globalSequence = summary.globalSequence),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationChecksPublicDisclosureMetadataAndDigest() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+        val summary = validStrictBatchSummary()
+        val output = validPublicBatchOutput(summary)
+
+        PrivacyScanPageV2(
+            summaries = listOf(summary),
+            outputs = listOf(output),
+            nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = summary.height, globalSequence = summary.globalSequence),
+            hasMore = false
+        ).validateAfter(after)
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(
+                    output.copy(
+                        userDisclosurePayload = publicBatchDisclosurePlaintext(
+                            outputIndex = 1,
+                            commitment = BigInteger.valueOf(31),
+                            policy = TransferDisclosurePolicy.AMOUNT,
+                            amount = BigInteger.valueOf(123),
+                            assetId = BigInteger.ONE,
+                            blinding = BigInteger.valueOf(77)
+                        )
+                    )
+                ),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = summary.height, globalSequence = summary.globalSequence),
+                hasMore = false
+            ).validateAfter(after)
+        }
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(output.copy(userDisclosureDigest = fieldBytes(BigInteger.valueOf(99)))),
+                nextCursor = PrivacyScanCursorV1(chainId = "clairveil-local-1", height = summary.height, globalSequence = summary.globalSequence),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationRejectsTerminalOutputPrefix() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+        val summary = validStrictBatchSummary(outputCount = 2)
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(validAllPrivateBatchOutput(summary, outputIndex = 0)),
+                nextCursor = PrivacyScanCursorV1(
+                    chainId = "clairveil-local-1",
+                    height = summary.height,
+                    globalSequence = summary.globalSequence,
+                    outputIndex = 0
+                ),
+                hasMore = false
+            ).validateAfter(after)
+        }
+    }
+
+    @Test
+    fun privacyScanValidationStateBindsBatchSelfViewAcrossPages() {
+        val after = PrivacyScanCursorV1(chainId = "clairveil-local-1")
+        val summary = validStrictBatchSummary(outputCount = 2)
+        val state = PrivacyScanValidationStateV2()
+        val firstCursor = PrivacyScanCursorV1(
+            chainId = "clairveil-local-1",
+            height = summary.height,
+            globalSequence = summary.globalSequence,
+            outputIndex = 0
+        )
+
+        PrivacyScanPageV2(
+            summaries = listOf(summary),
+            outputs = listOf(validAllPrivateBatchOutput(summary, outputIndex = 0, selfViewEnabled = true)),
+            nextCursor = firstCursor,
+            hasMore = true
+        ).validateAfter(after, state)
+        assertEquals(mapOf("${summary.height}/${summary.globalSequence}" to true), state.batchSelfViewByEvent)
+
+        assertThrows(ClairveilException::class.java) {
+            PrivacyScanPageV2(
+                summaries = listOf(summary),
+                outputs = listOf(validAllPrivateBatchOutput(summary, outputIndex = 1, selfViewEnabled = false)),
+                nextCursor = PrivacyScanCursorV1(
+                    chainId = "clairveil-local-1",
+                    height = summary.height,
+                    globalSequence = summary.globalSequence,
+                    outputIndex = 1
+                ),
+                hasMore = false
+            ).validateAfter(firstCursor, state)
+        }
+
+        PrivacyScanPageV2(
+            summaries = listOf(summary),
+            outputs = listOf(validAllPrivateBatchOutput(summary, outputIndex = 1, selfViewEnabled = true)),
+            nextCursor = PrivacyScanCursorV1(
+                chainId = "clairveil-local-1",
+                height = summary.height,
+                globalSequence = summary.globalSequence,
+                outputIndex = 1
+            ),
+            hasMore = false
+        ).validateAfter(firstCursor, state)
+        assertEquals(emptyMap<String, Boolean>(), state.batchSelfViewByEvent)
+    }
+
+    @Test
     fun disclosureV4AmountFieldsMustTravelTogether() {
         assertThrows(ClairveilException::class.java) {
             DisclosureV4Payload(
@@ -249,5 +454,153 @@ class ClairveilPublicModelContractTest {
                 auditDisclosurePayload = encryptedEnvelope(kind = 4, ciphertextSize = 452),
                 eventType = ClairveilProtocol.EVENT_BATCH_TRANSFER
             )
+
+        fun validDepositSummary(): PrivacyScanSummaryV2 =
+            PrivacyScanSummaryV2(
+                globalSequence = 8,
+                height = 12,
+                txHash = ByteArray(Bytes32.SIZE) { 4 },
+                eventType = ClairveilProtocol.EVENT_DEPOSIT,
+                outputCount = 1,
+                circuitSetId = ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID,
+                payloadVersion = ClairveilProtocol.FIXED_PAYLOAD_VERSION
+            )
+
+        fun validDepositOutput(): PrivacyScanOutputV2 =
+            PrivacyScanOutputV2(
+                globalSequence = 8,
+                height = 12,
+                outputIndex = 0,
+                commitment = Bytes32.from(ByteArray(Bytes32.SIZE) { 1 }),
+                encryptedNote = encryptedEnvelope(kind = 1, ciphertextSize = 378),
+                leafIndex = 3,
+                leafIndexFound = true,
+                circuitSetId = ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID,
+                payloadVersion = ClairveilProtocol.FIXED_PAYLOAD_VERSION,
+                txHash = ByteArray(Bytes32.SIZE) { 4 },
+                eventType = ClairveilProtocol.EVENT_DEPOSIT
+            )
+
+        fun validStrictBatchSummary(outputCount: Int = 1): PrivacyScanSummaryV2 =
+            PrivacyScanSummaryV2(
+                globalSequence = 12,
+                height = 17,
+                txHash = fieldBytes(BigInteger.valueOf(29)),
+                eventType = ClairveilProtocol.EVENT_BATCH_TRANSFER,
+                nullifiers = listOf(Bytes32.from(fieldBytes(BigInteger.valueOf(13)))),
+                outputCount = outputCount,
+                circuitSetId = ClairveilProtocol.ACTIVE_CIRCUIT_SET_ID,
+                payloadVersion = ClairveilProtocol.FIXED_PAYLOAD_VERSION,
+                auditKeyId = "audit-key-1",
+                auditKeyEpoch = 1,
+                auditTargetPubKey = canonicalPoint(23),
+                effectId = fieldBytes(BigInteger.valueOf(19))
+            )
+
+        fun validAllPrivateBatchOutput(
+            summary: PrivacyScanSummaryV2,
+            outputIndex: Int = 0,
+            selfViewEnabled: Boolean = false
+        ): PrivacyScanOutputV2 =
+            PrivacyScanOutputV2(
+                globalSequence = summary.globalSequence,
+                height = summary.height,
+                outputIndex = outputIndex,
+                effectId = summary.effectId,
+                commitment = Bytes32.from(fieldBytes(BigInteger.valueOf(31 + outputIndex.toLong()))),
+                ciphertext = encryptedEnvelope(kind = 2, ciphertextSize = 410),
+                viewTag = byteArrayOf(1, outputIndex.toByte()),
+                leafIndex = outputIndex.toLong(),
+                leafIndexFound = true,
+                userPrivacyPolicy = TransferDisclosurePolicy.ALL_PRIVATE.wireValue,
+                userDisclosureMode = "USER_DISCLOSURE_MODE_NONE",
+                fullDisclosureDigest = fieldBytes(BigInteger.valueOf(41 + outputIndex.toLong())),
+                auditDisclosurePayload = encryptedEnvelope(kind = 4, ciphertextSize = 452),
+                selfViewDisclosurePayload = if (selfViewEnabled) encryptedEnvelope(kind = 5, ciphertextSize = 452) else ByteArray(0),
+                circuitSetId = summary.circuitSetId,
+                payloadVersion = summary.payloadVersion,
+                auditKeyId = summary.auditKeyId,
+                auditKeyEpoch = summary.auditKeyEpoch,
+                auditTargetPubKey = summary.auditTargetPubKey,
+                txHash = summary.txHash,
+                eventType = summary.eventType
+            )
+
+        fun validPublicBatchOutput(summary: PrivacyScanSummaryV2): PrivacyScanOutputV2 {
+            val commitment = BigInteger.valueOf(31)
+            val policy = TransferDisclosurePolicy.AMOUNT
+            val amount = BigInteger.valueOf(123)
+            val assetId = BigInteger.ONE
+            val blinding = BigInteger.valueOf(77)
+            val digest = BatchTransferContractsV1.userDisclosureDigest(
+                outputIndex = 0,
+                commitment = commitment,
+                policy = policy,
+                selectedAmount = amount,
+                selectedFromSpendX = BigInteger.ZERO,
+                selectedFromSpendY = BigInteger.ZERO,
+                selectedFromViewX = BigInteger.ZERO,
+                selectedFromViewY = BigInteger.ZERO,
+                selectedToSpendX = BigInteger.ZERO,
+                selectedToSpendY = BigInteger.ZERO,
+                selectedToViewX = BigInteger.ZERO,
+                selectedToViewY = BigInteger.ZERO,
+                assetId = assetId,
+                blinding = blinding
+            )
+            return validAllPrivateBatchOutput(summary).copy(
+                userPrivacyPolicy = policy.wireValue,
+                userDisclosureMode = "USER_DISCLOSURE_MODE_PUBLIC",
+                userDisclosureDigest = GoClairveilCompat.canonicalBytes(digest),
+                userDisclosurePayload = publicBatchDisclosurePlaintext(
+                    outputIndex = 0,
+                    commitment = commitment,
+                    policy = policy,
+                    amount = amount,
+                    assetId = assetId,
+                    blinding = blinding
+                )
+            )
+        }
+
+        fun publicBatchDisclosurePlaintext(
+            outputIndex: Int,
+            commitment: BigInteger,
+            policy: TransferDisclosurePolicy,
+            amount: BigInteger,
+            assetId: BigInteger,
+            blinding: BigInteger
+        ): ByteArray =
+            FixedPayloadV1.encodeDisclosurePlaintextV1(
+                DisclosurePlaintextV1(
+                    plane = DisclosurePlaintextPlane.USER,
+                    outputIndex = outputIndex,
+                    policy = policy.wireValue.toLong(),
+                    disclosedFieldBitmap = policy.wireValue.toLong(),
+                    commitment = commitment,
+                    amount = amount,
+                    assetId = assetId,
+                    senderSpendKeyX = BigInteger.ZERO,
+                    senderSpendKeyY = BigInteger.ZERO,
+                    senderViewKeyX = BigInteger.ZERO,
+                    senderViewKeyY = BigInteger.ZERO,
+                    recipientSpendKeyX = BigInteger.ZERO,
+                    recipientSpendKeyY = BigInteger.ZERO,
+                    recipientViewKeyX = BigInteger.ZERO,
+                    recipientViewKeyY = BigInteger.ZERO,
+                    disclosureBlinding = blinding
+                )
+            )
+
+        fun canonicalPoint(seed: Long): ByteArray =
+            GoClairveilCompat.encodePoint(GoClairveilCompat.derivePublicKey(BigInteger.valueOf(seed)))
+
+        fun fieldBytes(value: BigInteger): ByteArray {
+            val raw = value.toByteArray()
+            val trimmed = raw.dropWhile { it.toInt() == 0 }.toByteArray()
+            return ByteArray(Bytes32.SIZE).also {
+                trimmed.copyInto(it, destinationOffset = Bytes32.SIZE - trimmed.size)
+            }
+        }
     }
 }

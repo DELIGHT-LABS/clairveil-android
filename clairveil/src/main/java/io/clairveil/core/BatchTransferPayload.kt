@@ -368,6 +368,13 @@ public data class PreparedBatchTransferProof(
             "Unsupported batch transfer proof version $version"
         }
         requireCanonicalBatchHex("request_payload_hash", requestPayloadHash, Bytes32.SIZE)
+        clairveilRequire(proofBytes.size == BATCH_TRANSFER_PROOF_SIZE, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Batch transfer proof must be exactly $BATCH_TRANSFER_PROOF_SIZE bytes"
+        }
+    }
+
+    public companion object {
+        public const val BATCH_TRANSFER_PROOF_SIZE: Int = 164
     }
 }
 

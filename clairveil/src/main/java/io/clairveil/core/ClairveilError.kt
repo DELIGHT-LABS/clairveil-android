@@ -23,7 +23,7 @@ public enum class ClairveilErrorCode {
     SCHEMA_VALIDATION_FAILED
 }
 
-public class ClairveilException(
+public open class ClairveilException(
     public val code: ClairveilErrorCode,
     message: String,
     cause: Throwable? = null

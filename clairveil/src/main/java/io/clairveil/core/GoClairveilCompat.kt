@@ -94,16 +94,32 @@ internal object GoClairveilCompat {
         val bigEndian = bytes.reversedArray()
         val negative = (bigEndian[0].toInt() and 0x80) != 0
         bigEndian[0] = (bigEndian[0].toInt() and 0x7f).toByte()
-        val y = fr(BigInteger(1, bigEndian))
+        val y = BigInteger(1, bigEndian)
+        clairveilRequire(y < fieldModulus, ClairveilErrorCode.INVALID_ADDRESS) {
+            "Compressed shielded public key is not canonically encoded"
+        }
         val y2 = mul(y, y)
         val numerator = sub(BigInteger.ONE, y2)
         val denominator = sub(fieldModulus.subtract(BigInteger.ONE), mul(curveD, y2))
+        clairveilRequire(denominator.signum() != 0, ClairveilErrorCode.INVALID_ADDRESS) {
+            "Invalid shielded public key point"
+        }
         var x = modSqrt(mul(numerator, denominator.modInverse(fieldModulus)))
             ?: clairveilError(ClairveilErrorCode.INVALID_ADDRESS, "Invalid shielded public key point")
         if (isLexicographicallyLargest(x) != negative) {
             x = neg(x)
         }
-        return EdwardsPoint(x, y)
+        val point = EdwardsPoint(x, y)
+        clairveilRequire(point != identityPoint, ClairveilErrorCode.INVALID_ADDRESS) {
+            "Shielded public key identity point is not allowed"
+        }
+        clairveilRequire(encodePoint(point).contentEquals(bytes), ClairveilErrorCode.INVALID_ADDRESS) {
+            "Compressed shielded public key is not canonical"
+        }
+        clairveilRequire(scalarMultiply(point, curveOrder) == identityPoint, ClairveilErrorCode.INVALID_ADDRESS) {
+            "Shielded public key is outside the prime-order subgroup"
+        }
+        return point
     }
 
     fun hashString(value: String): BigInteger =
