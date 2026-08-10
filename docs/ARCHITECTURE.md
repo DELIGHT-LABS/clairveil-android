@@ -101,7 +101,7 @@ For EVM:
 
 ```text
 proof + payload
-  -> ABI calldata, once final precompile ABI is known
+  -> current Clairveil-compatible privacy precompile ABI calldata
   -> tx.to = privacy precompile
   -> EVM signed transaction
   -> eth_sendRawTransaction
@@ -109,16 +109,16 @@ proof + payload
 
 ## Event Scan Model
 
-Current Clairveil/Cosmos event scanning uses the REST/gRPC-gateway query:
+Current Clairveil/Cosmos note sync prefers the typed REST/gRPC-gateway query:
 
 ```text
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
 ```
 
-The scanner reads deposit `encrypted_note` values and transfer ciphertext values, then tries to
-decrypt them with the wallet viewing material. Only successfully decrypted notes are stored.
+The SDK persists the full typed cursor and cross-page validation state atomically with recovered
+notes and nullifier statuses. Legacy event pages are used only when typed scan is unavailable.
 
-For Clairveil EVM, this should not be assumed to exist. The EVM package should scan either:
+For Clairveil EVM, the SDK can use the same typed projection or scan the precompile through:
 
 ```text
 eth_getLogs
@@ -126,7 +126,8 @@ or
 Blockscout or a custom indexer
 ```
 
-depending on the final chain product.
+The current scanner also recovers payload details from EVM transaction calldata because the compact
+events do not contain complete encrypted notes and nullifiers.
 
 ## Recommended Runtime Shape
 

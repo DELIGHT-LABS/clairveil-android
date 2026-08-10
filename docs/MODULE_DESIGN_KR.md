@@ -118,6 +118,8 @@ interface ClairveilNoteStore {
     suspend fun setCursor(chainId: String, cursor: ScanCursor)
     suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1?
     suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1)
+    suspend fun getPrivacyScanValidationState(chainId: String): PrivacyScanValidationStateSnapshotV2?
+    suspend fun setPrivacyScanValidationState(chainId: String, state: PrivacyScanValidationStateSnapshotV2)
     suspend fun commitScan(update: ClairveilNoteStoreScanCommit)
     suspend fun rollbackTo(heightOrBlock: Long)
 }
@@ -152,6 +154,8 @@ Public interface:
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun health(): ClairveilProverRuntimeStatus
+    suspend fun readiness(): ClairveilProverRuntimeStatus
     suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
@@ -162,17 +166,21 @@ interface ClairveilProverClient {
 Reference HTTP contract:
 
 ```text
-POST /v1/prover/deposit
-POST /v1/prover/transfer
-POST /v1/prover/withdraw
-POST /v1/proofs/batch-transfer
-request_version: v1
-response_version: v1
+POST /v1/prover/deposit        request v1, response v1
+POST /v1/prover/transfer       request v2, response v2
+POST /v1/prover/withdraw       request v2, response v2
+POST /v1/proofs/batch-transfer request v1, response v1
 ```
 
-Default implementation은 내부적으로 OkHttp를 사용할 수 있지만, public API는 host app이 자체 client를 주입할
-수 있게 해야 합니다. Remote prover request/response body는 privacy-sensitive합니다. 라이브러리는 이를
-log하면 안 됩니다.
+`health()`와 `readiness()`는 v0.4 runtime route/circuit inventory를 파싱합니다. 모든 proof response는
+strict versioned envelope를 사용하며 duplicate key, unknown field, trailing JSON, legacy shape를 거부합니다.
+Deposit은 response/request/recomputed commitment 일치도 추가로 검증합니다. Deposit, transfer, withdraw는
+lowercase canonical hex와 canonical 164-byte BN254 Groth16 framing을 요구하며, batch proof는 canonical
+base64와 동결된 164-byte 길이를 요구합니다. Structured HTTP error는 status, error code, retryability를
+보존하며 `429 busy`만 retryable입니다.
+
+Default implementation은 platform HTTP transport를 사용하며 public API는 host app이 자체 transport를 주입할
+수 있습니다. Remote prover request/response body는 privacy-sensitive합니다. 라이브러리는 이를 log하면 안 됩니다.
 
 ## Cosmos Package
 
@@ -182,7 +190,7 @@ log하면 안 됩니다.
 
 - Cosmos Clairveil LCD/gRPC-gateway queries.
 - Cosmos privacy event parsing.
-- `privacy_scan` v2 typed scan parsing과 cursor persistence.
+- `privacy_scan` v2 typed scan parsing, cursor persistence, validation-state persistence.
 - Cosmos Merkle path query.
 - Cosmos nullifier query와 batch `checkNullifiers` refresh.
 - multi-input payload construction을 위한 `CommitmentPathsAtRoot` snapshot query.
