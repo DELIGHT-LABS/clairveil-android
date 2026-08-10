@@ -183,12 +183,14 @@ The stable Cosmos adapter should keep:
 
 ```text
 REST/gRPC-gateway privacy queries
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
+POST /clairveil/privacy/v1/nullifiers
+POST /clairveil/privacy/v1/commitment_paths_at_root
 GET /clairveil/privacy/v1/tree_state
 GET /clairveil/privacy/v1/merkle_path/{commitment}
-GET /clairveil/privacy/v1/nullifier/{nullifier}
 MsgDeposit
 MsgTransfer
+MsgBatchTransfer
 MsgWithdraw
 Cosmos SignDoc / TxRaw / broadcast
 ```
