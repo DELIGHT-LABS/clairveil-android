@@ -7,6 +7,8 @@
 It should support the current local Clairveil prototype and any future Cosmos-facing deployments.
 This is the first stable chain adapter package inside `io.clairveil:clairveil-android`.
 
+Compatibility baseline: Clairveil `v0.4.0`.
+
 ## Responsibilities
 
 ```text
@@ -140,9 +142,9 @@ MsgDeposit:
   encrypted_note
   proof
 
-Cosmos deposit requires `DepositCircuit` proof bytes. The Android SDK accepts proof-ready
-`DepositSubmitRequest` values through `submitDeposit`; local/WASM/CLI deposit proving remains an app
-or adapter concern until the deposit prover contract is finalized.
+Cosmos deposit requires `DepositCircuit` proof bytes. `ClairveilCosmosClient.deposit` requests the
+canonical v0.4 proof through `ClairveilProverClient`; lower-level callers may still submit a
+proof-ready `DepositSubmitRequest` through `submitDeposit`.
 
 MsgTransfer:
   2 input notes
@@ -174,6 +176,30 @@ Prepared/relayed withdraw:
   payload_hash, chain_id, denom, recipient prefix, and expiration must validate before submit
   expiration must be checked against latest chain block time (`chainNowUnix`), not local wall-clock time
 ```
+
+## Clairveil v0.4.0 Notes
+
+Clairveil `v0.4.0` keeps the public protobuf transaction/query wire contract compatible with
+`v0.3.1`, but it adds the canonical language-neutral `POST /v1/prover/deposit` HTTP contract.
+Android deposit flows must send the versioned `payload` object, validate the response envelope,
+verify `proof.note_commitment_hex` equals the submitted commitment, and require the 164-byte proof
+before building `MsgDeposit` or EVM deposit calldata.
+
+Typed note sync should prefer `POST /clairveil/privacy/v1/privacy_scan`. The SDK validates each page
+against the requested `(height, global_sequence, output_index)` cursor, requested limits, summary and
+output ordering, event/output identity, fixed payload versions, encrypted envelope kinds, and
+batch-transfer disclosure framing before it advances the stored cursor. Validation also rejects
+non-canonical BN254 field elements, mismatched public disclosure plaintext/digests, incomplete
+terminal output prefixes, and mixed batch self-view disclosure state across cursor pages. If typed
+scan is available but malformed, the client must fail closed instead of silently falling back to
+legacy events.
+
+`DepositWithFunder` is a trusted in-process keeper API for downstream EVM precompile or policy
+adapters. It is not a public protobuf `Msg`, gRPC method, REST method, or Android client transaction.
+The Android SDK should therefore keep normal public `MsgDeposit` encoding unchanged. Chain adapters
+that expose EVM deposit funding must enforce authenticated caller-to-Cosmos creator mapping,
+fixed escrow/funder policy, exact `msg.value` to native-denom amount matching, and outer rollback in
+the chain runtime rather than in the Android SDK.
 
 ## Address Model
 
@@ -238,7 +264,8 @@ Scan logic:
 4. Store only successfully decrypted notes.
 5. Refresh nullifier status with batch `checkNullifiers`; unknown is not spendable.
 6. Apply spent nullifiers from scan evidence.
-7. Commit notes, nullifier statuses, spent markers, and cursor together through `commitScan`.
+7. Commit notes, nullifier statuses, spent markers, cursor, and privacy-scan validation state
+   together through `commitScan`.
 8. Reconcile spent reservations from the updated note store.
 ```
 
@@ -248,6 +275,10 @@ Event fetching belongs to `io.clairveil.cosmos`. Note decryption and merge helpe
 Production note-store implementations should persist `PrivacyScanCursorV1` exactly. Converting the
 typed cursor to a legacy height/sequence cursor loses `output_index` and can replay or skip outputs
 when a page boundary splits one event.
+
+Production note-store implementations must also persist `PrivacyScanValidationStateSnapshotV2`
+with the cursor. The state is normally empty, but it is required when a batch-transfer event is split
+across pages so the SDK can enforce the all-or-none self-view disclosure rule after process restart.
 
 ## Local Development
 
