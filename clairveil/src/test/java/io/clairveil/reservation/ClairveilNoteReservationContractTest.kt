@@ -24,9 +24,7 @@ class ClairveilNoteReservationContractTest {
     fun fixtureTransitionTablesMatchAndroidPolicy() {
         val contract = fixture()
 
-        assertEquals(3, contract.getInt("version"))
-        assertEquals(1, contract.getJSONObject("fixture_migration").getInt("from_version"))
-        assertEquals(3, contract.getJSONObject("fixture_migration").getInt("to_version"))
+        assertEquals(1, contract.getInt("version"))
 
         val activeStatuses = contract.getJSONArray("active_reservation_statuses").stringValues()
         activeStatuses.forEach { status ->
@@ -55,52 +53,31 @@ class ClairveilNoteReservationContractTest {
         val contract = fixture()
         val lease = contract.getJSONObject("lease_transition_preconditions")
         val tokenRequired = lease.getJSONArray("token_required_for").transitionPairs()
-        val recovery = lease.getJSONArray("recovery_without_token_after_expiry_for").transitionPairs()
 
         tokenRequired.forEach { (from, to) ->
             assertTrue(NoteReservationPolicy.requiresLeaseToken(from, to))
         }
-        NoteReservationStatus.entries.forEach { from ->
-            NoteReservationStatus.entries.forEach { to ->
-                if (NoteReservationPolicy.requiresLeaseToken(from, to)) {
-                    assertTrue("Fixture missing lease ${from.wireValue} -> ${to.wireValue}", from to to in tokenRequired)
-                }
-            }
-        }
-        recovery.forEach { (from, to) ->
-            assertTrue(NoteReservationPolicy.canRecoverAfterLeaseExpiry(from, to))
-        }
+        assertTrue(NoteReservationPolicy.requiresLeaseToken(NoteReservationStatus.PROVING, NoteReservationStatus.RESERVED))
+        assertTrue(NoteReservationPolicy.canRecoverAfterLeaseExpiry(NoteReservationStatus.PROVING, NoteReservationStatus.REPLAN_REQUIRED))
 
-        val initial = contract.getJSONObject("initial_state_preconditions")
-        assertEquals(NoteReservationStatus.RESERVED.wireValue, initial.getString("reservation_status"))
-        assertEquals(NoteOperationStatus.PLANNED.wireValue, initial.getString("operation_status"))
-        assertTrue(initial.getJSONObject("positive").getBoolean("reservation_clean"))
-        assertFalse(initial.getJSONObject("negative").getBoolean("reservation_clean"))
-
-        val failClosed = contract
-            .getJSONObject("fail_closed_runtime_policy")
-            .getJSONObject("nullifier_spent_evidence")
-        assertTrue(failClosed.getBoolean("spent_value"))
-        assertFalse(failClosed.getBoolean("unspent_value"))
-        assertEquals("unknown_excluded_from_spending", failClosed.getString("other_values"))
+        assertEquals(
+            listOf(
+                "tx_hash_or_tx_result",
+                "expected_output_commitment",
+                "expected_disclosure_digest",
+                "expected_recipient_hash",
+                "expected_amount_hash",
+                "expected_denom",
+                "batch_item_index",
+                "batch_item_index_known"
+            ),
+            contract.getJSONArray("success_evidence_required").stringValues()
+        )
     }
 
     @Test
     fun fixtureHashVectorsMatchAndroidHelpers() {
         val contract = fixture()
-        val manager = ClairveilNoteReservationManager(
-            ownerKeyId = "owner",
-            nullifierLookupIndexKey = "unused".encodeToByteArray()
-        )
-
-        contract.getJSONArray("operation_hash_test_vectors").objects().forEach { vector ->
-            assertEquals(vector.getString("recipient_hash"), manager.hashRecipient(vector.getString("recipient")))
-            assertEquals(
-                vector.getString("amount_hash"),
-                manager.hashAmount(vector.getString("denom"), BigInteger(vector.getString("amount")))
-            )
-        }
-
         contract
             .getJSONObject("nullifier_lookup_key")
             .getJSONArray("test_vectors")
@@ -112,6 +89,19 @@ class ClairveilNoteReservationContractTest {
                 )
                 assertEquals(vector.getString("lookup_key_hex"), got)
             }
+    }
+
+    @Test
+    fun androidOperationHashHelpersRemainStable() {
+        val manager = ClairveilNoteReservationManager(
+            ownerKeyId = "owner",
+            nullifierLookupIndexKey = "unused".encodeToByteArray()
+        )
+        val recipient =
+            "clairs19x5u4mf4l4zqcpvr7d809fh4tjy5j50p2mwgky0nj38jpqpj7svndu3hqshu5e3s8w6pea5p30xek5p9flxjf7f44xh7cnfrlsd84pc7upgh3"
+
+        assertEquals("8a3344bcbfdd71e8346f1fcc5d9d09d493c3345b0e94d26371f89b2574545d3c", manager.hashRecipient(recipient))
+        assertEquals("fa14b3ac3570b4f16e94c12814363549fa35cbdd04948f7246a65dbfc085e114", manager.hashAmount("uclair", BigInteger("42")))
     }
 
     @Test

@@ -4,7 +4,9 @@ import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.NullifierStatus
+import io.clairveil.core.PrivacyScanBatchSelfViewStateEntryV2
 import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanValidationStateSnapshotV2
 import io.clairveil.core.RootSeed
 import io.clairveil.core.ScanCursor
 import org.junit.Assert.assertEquals
@@ -119,6 +121,11 @@ class InMemoryClairveilNoteStoreTest {
             eventLimit = 16
         )
         val legacyCursor = ScanCursor(chainId = "test-chain", heightOrBlock = 22, sequence = 9)
+        val validationState = PrivacyScanValidationStateSnapshotV2(
+            batchSelfViewByEvent = listOf(
+                PrivacyScanBatchSelfViewStateEntryV2(eventKey = "22/9", selfViewEnabled = true)
+            )
+        )
         val store = InMemoryClairveilNoteStore()
 
         store.commitScan(
@@ -135,7 +142,8 @@ class InMemoryClairveilNoteStoreTest {
                 nullifierStatuses = listOf(NullifierStatus.verifiedUnspent(nullifier)),
                 spentNullifiers = listOf(nullifier),
                 legacyCursor = legacyCursor,
-                privacyScanCursor = cursor
+                privacyScanCursor = cursor,
+                privacyScanValidationState = validationState
             )
         )
 
@@ -143,6 +151,7 @@ class InMemoryClairveilNoteStoreTest {
         assertEquals(NoteSpendState.SPENT, store.listTracked(AssetId("uclair")).single().state)
         assertEquals(legacyCursor, store.getCursor("test-chain"))
         assertEquals(cursor, store.getPrivacyScanCursor("test-chain"))
+        assertEquals(validationState, store.getPrivacyScanValidationState("test-chain"))
     }
 }
 

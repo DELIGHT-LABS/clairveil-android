@@ -11,6 +11,8 @@ import io.clairveil.core.NoteSource
 import io.clairveil.core.NullifierStatus
 import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PrivacyScanCursorV1
+import io.clairveil.core.PrivacyScanValidationStateSnapshotV2
+import io.clairveil.core.PrivacyScanValidationStateV2
 import io.clairveil.core.ScanCursor
 
 public enum class NoteSpendState {
@@ -41,7 +43,8 @@ public data class ClairveilNoteStoreScanCommit(
     public val nullifierStatuses: List<NullifierStatus> = emptyList(),
     public val spentNullifiers: List<Bytes32> = emptyList(),
     public val legacyCursor: ScanCursor? = null,
-    public val privacyScanCursor: PrivacyScanCursorV1? = null
+    public val privacyScanCursor: PrivacyScanCursorV1? = null,
+    public val privacyScanValidationState: PrivacyScanValidationStateSnapshotV2? = null
 ) {
     init {
         require(chainId.isNotBlank()) { "chainId must not be blank" }
@@ -82,12 +85,31 @@ public interface ClairveilNoteStore {
             "ClairveilNoteStore.setPrivacyScanCursor must preserve the full privacy_scan v2 cursor."
         )
     }
+    public suspend fun getPrivacyScanValidationState(chainId: String): PrivacyScanValidationStateSnapshotV2? {
+        require(chainId.isNotBlank()) { "chainId must not be blank" }
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.getPrivacyScanValidationState must preserve privacy_scan v2 validation state."
+        )
+    }
+    public suspend fun setPrivacyScanValidationState(
+        chainId: String,
+        state: PrivacyScanValidationStateSnapshotV2
+    ) {
+        require(chainId.isNotBlank()) { "chainId must not be blank" }
+        require(state.version == PrivacyScanValidationStateV2.VERSION) {
+            "Unsupported privacy_scan validation state version"
+        }
+        throw UnsupportedOperationException(
+            "ClairveilNoteStore.setPrivacyScanValidationState must preserve privacy_scan v2 validation state."
+        )
+    }
     public suspend fun commitScan(update: ClairveilNoteStoreScanCommit) {
         if (update.notes.isNotEmpty()) upsert(update.notes)
         if (update.nullifierStatuses.isNotEmpty()) setNullifierStatuses(update.nullifierStatuses)
         if (update.spentNullifiers.isNotEmpty()) markSpent(update.spentNullifiers)
         update.legacyCursor?.let { setCursor(update.chainId, it) }
         update.privacyScanCursor?.let { setPrivacyScanCursor(update.chainId, it) }
+        update.privacyScanValidationState?.let { setPrivacyScanValidationState(update.chainId, it) }
     }
     public suspend fun rollbackTo(heightOrBlock: Long)
 }
@@ -170,6 +192,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
     private val notesByCommitment = LinkedHashMap<Bytes32, StoredNote>()
     private val cursorsByChain = LinkedHashMap<String, ScanCursor>()
     private val privacyScanCursorsByChain = LinkedHashMap<String, PrivacyScanCursorV1>()
+    private val privacyScanValidationStatesByChain = LinkedHashMap<String, PrivacyScanValidationStateSnapshotV2>()
 
     override suspend fun upsert(notes: List<StoredNote>) {
         synchronized(this) {
@@ -237,6 +260,19 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
         }
     }
 
+    override suspend fun getPrivacyScanValidationState(chainId: String): PrivacyScanValidationStateSnapshotV2? {
+        return synchronized(this) { privacyScanValidationStatesByChain[chainId] }
+    }
+
+    override suspend fun setPrivacyScanValidationState(
+        chainId: String,
+        state: PrivacyScanValidationStateSnapshotV2
+    ) {
+        synchronized(this) {
+            privacyScanValidationStatesByChain[chainId] = state
+        }
+    }
+
     override suspend fun commitScan(update: ClairveilNoteStoreScanCommit) {
         synchronized(this) {
             if (update.notes.isNotEmpty()) {
@@ -262,6 +298,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
             }
             update.legacyCursor?.let { cursor -> cursorsByChain[update.chainId] = cursor }
             update.privacyScanCursor?.let { cursor -> privacyScanCursorsByChain[update.chainId] = cursor }
+            update.privacyScanValidationState?.let { state -> privacyScanValidationStatesByChain[update.chainId] = state }
         }
     }
 
@@ -274,6 +311,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
                 }
             cursorsByChain.entries.removeIf { it.value.heightOrBlock > heightOrBlock }
             privacyScanCursorsByChain.entries.removeIf { it.value.height > heightOrBlock }
+            privacyScanValidationStatesByChain.clear()
         }
     }
 
