@@ -16,6 +16,8 @@ io.clairveil:clairveil-android
 The implementation targets the Clairveil reference Cosmos contract and the Clairveil EVM privacy
 precompile ABI in the same Android artifact.
 
+Current upstream compatibility baseline: Clairveil `v0.4.0`.
+
 ## Stable Now
 
 ```text
@@ -29,9 +31,10 @@ io.clairveil.conformance
 These can be implemented against the current Clairveil repo contracts:
 
 - `clairveil.privacy.v1` proto package.
-- `MsgDeposit`, `MsgTransfer`, `MsgWithdraw`.
+- `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer`, `MsgWithdraw`.
 - REST/gRPC-gateway queries under `/clairveil/privacy/v1`.
-- external prover HTTP paths `/v1/prover/transfer` and `/v1/prover/withdraw`.
+- external prover HTTP paths for deposit, transfer, withdraw, and batch transfer, including the
+  canonical `/v1/prover/deposit` payload/response binding.
 - conformance fixtures under `x/privacy/client/sdk/conformance/testdata`.
 
 ## Clairveil EVM
@@ -40,12 +43,12 @@ These can be implemented against the current Clairveil repo contracts:
 io.clairveil.evm
 ```
 
-This package follows the Clairveil EVM `private/introduce-privacy` precompile surface:
+This package follows the current Clairveil-compatible Maroo testnet privacy precompile surface:
 
 - precompile address.
 - function selectors and ABI tuple shapes.
 - event topic/log schema.
-- amount handling.
+- payable deposit amount handling through EVM transaction value.
 - Cosmos REST query strategy for tree/nullifier/Merkle/events.
 - prover payload hash compatibility.
 - withdraw and relayed-withdraw support policy.
@@ -53,16 +56,44 @@ This package follows the Clairveil EVM `private/introduce-privacy` precompile su
 The `clairveiljs` EVM transport remains useful as a compatibility reference, while Android exposes a
 neutral Clairveil EVM adapter.
 
+Live Maroo testnet smoke was run against `https://rpc-testnet.maroo.io` in August 2026:
+
+- `eth_chainId` returned `450815`.
+- `eth_call` reached the privacy precompile at `0x100000000000000000000000000000000000000b` for
+  deposit, transfer, and withdraw using the current Android selectors.
+- Android ABI unit coverage now pins the published Maroo testnet selectors, including
+  `transferWithAuthorization`, `withdrawWithAuthorization`, `batchTransferWithAuthorization`, and
+  `singleProofBatchTransferWithAuthorization`.
+- deposit with a canonical SDK encrypted-note envelope advanced to deposit proof verification.
+- canonical SDK transfer calldata advanced to historical-root validation.
+- withdraw rejected `aokrw`, accepted `atokrw`, and required privacy payload `chainId =
+  maroo-testnet-1` before reaching root validation.
+- `withdrawWithAuthorization` reached the authorization route; the test address used for smoke has
+  EIP-7702 delegation code, so the precompile rejected it with the no-EVM-code authorization guard.
+- Recent `eth_getLogs` scans over the precompile address found no privacy events in the last
+  50,000 blocks, so full scan/recovery E2E still needs a funded signer and successful state-changing
+  transaction.
+
 ## Cosmos Event Scanning
 
-Current Clairveil event scanning uses REST:
+Current Clairveil note sync should prefer typed REST:
 
 ```text
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
 ```
 
-The Cosmos adapter fetches event pages. Core decrypts normalized event payloads and merges recovered
-notes into the app's note store.
+The Cosmos adapter fetches typed pages and validates each response before advancing the stored
+cursor. Validation checks requested cursor/limits, strict output ordering, summary/output identity,
+fixed payload version, encrypted envelope kind, batch disclosure framing, zero-output withdraw
+summary handling, BN254 canonical field elements, public disclosure plaintext/digest binding,
+terminal output completeness, cross-page batch self-view validation state, and `has_more` cursor
+progress. If typed scan exists but returns malformed data, the SDK must fail closed rather than
+silently falling back to legacy event queries.
+
+Legacy scan/event queries remain compatibility fallback surfaces only when typed scan is unavailable.
+Core decrypts normalized event payloads and merges recovered notes into the app's note store.
+The note store must persist both `PrivacyScanCursorV1` and `PrivacyScanValidationStateSnapshotV2`
+through `commitScan` so interrupted batch pages remain fail-closed after restart.
 
 Deposit events need:
 
@@ -107,10 +138,19 @@ Use an adapter:
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun health(): ClairveilProverRuntimeStatus
+    suspend fun readiness(): ClairveilProverRuntimeStatus
+    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
+    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
 }
 ```
+
+The v0.4 deposit path validates the complete public contract: NoteV1 commitment recomputation,
+strict request/response versions and JSON shape, canonical lowercase hex, canonical compressed
+BN254 public keys, and a canonical 164-byte Groth16 frame. HTTP error status/code/retryability and
+the health/readiness route inventory are preserved as typed models.
 
 Remote prover payloads are privacy-sensitive. Do not log request bodies, response bodies, bearer
 tokens, Merkle paths, note randomness, nullifiers, or disclosure plaintext.
@@ -161,8 +201,12 @@ Minimum checks:
 - root seed, spend key, view key, disclosure key, and shielded address match fixtures.
 - note commitment and nullifier calculations match fixtures.
 - transfer and withdraw payload hashes match fixtures.
+- batch-transfer payload/prover contracts match fixtures.
+- EVM single-proof batch planning, current-root path refresh, reservation-to-submission lifecycle,
+  direct batch ABI round trips, per-item scan recovery, and receipt binding are covered.
 - prover request/response versions and payload hashes are validated.
 - user disclosure and audit disclosure verify correctly.
+- `privacy_scan` v2 and nullifier status refresh fail closed on malformed or unavailable evidence.
 - minified Android release build still passes serialization and fixture tests.
 
 ## Final Design Shape

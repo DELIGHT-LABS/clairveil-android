@@ -15,6 +15,8 @@ io.clairveil:clairveil-android
 구현은 같은 Android artifact 안에서 Clairveil reference Cosmos contract와 Clairveil EVM privacy precompile
 ABI를 target으로 합니다.
 
+현재 upstream compatibility baseline은 Clairveil `v0.4.0`입니다.
+
 ## Stable Now
 
 ```text
@@ -28,9 +30,10 @@ io.clairveil.conformance
 이 package들은 현재 Clairveil repo contract 기준으로 구현할 수 있습니다.
 
 - `clairveil.privacy.v1` proto package.
-- `MsgDeposit`, `MsgTransfer`, `MsgWithdraw`.
+- `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer`, `MsgWithdraw`.
 - `/clairveil/privacy/v1` 아래 REST/gRPC-gateway query.
-- external prover HTTP path `/v1/prover/transfer`, `/v1/prover/withdraw`.
+- deposit, transfer, withdraw, batch transfer용 external prover HTTP path. 특히 canonical
+  `/v1/prover/deposit` payload/response binding을 포함합니다.
 - `x/privacy/client/sdk/conformance/testdata` 아래 conformance fixture.
 
 ## Clairveil EVM
@@ -39,12 +42,12 @@ io.clairveil.conformance
 io.clairveil.evm
 ```
 
-이 package는 Clairveil EVM `private/introduce-privacy` precompile surface를 따릅니다.
+이 package는 현재 Clairveil-compatible Maroo testnet privacy precompile surface를 따릅니다.
 
 - precompile address.
 - function selector와 ABI tuple shape.
 - event topic/log schema.
-- amount handling.
+- EVM transaction value를 통한 payable deposit amount handling.
 - tree/nullifier/Merkle/events용 Cosmos REST query strategy.
 - prover payload hash compatibility.
 - withdraw와 relayed-withdraw support policy.
@@ -52,16 +55,42 @@ io.clairveil.evm
 `clairveiljs` EVM transport는 compatibility reference로 유용합니다. Android는 neutral Clairveil EVM adapter를
 노출합니다.
 
+2026년 8월 `https://rpc-testnet.maroo.io` 기준으로 Maroo testnet live smoke를 실행했습니다.
+
+- `eth_chainId`는 `450815`를 반환했습니다.
+- 현재 Android selector로 deposit, transfer, withdraw `eth_call`이 privacy precompile
+  `0x100000000000000000000000000000000000000b`까지 도달했습니다.
+- Android ABI unit coverage는 `transferWithAuthorization`, `withdrawWithAuthorization`,
+  `batchTransferWithAuthorization`, `singleProofBatchTransferWithAuthorization`을 포함한 Maroo testnet
+  selector를 고정 검증합니다.
+- Canonical SDK encrypted-note envelope를 넣은 deposit은 deposit proof verification 단계까지 진행했습니다.
+- Canonical SDK transfer calldata는 historical-root validation 단계까지 진행했습니다.
+- withdraw는 `aokrw`를 거부하고 `atokrw`를 받아들였으며, privacy payload `chainId = maroo-testnet-1`을
+  요구한 뒤 root validation까지 진행했습니다.
+- `withdrawWithAuthorization`은 authorization route까지 도달했습니다. Smoke에 사용한 test address에는
+  EIP-7702 delegation code가 있어서 precompile의 no-EVM-code authorization guard에 의해 거부되었습니다.
+- Precompile address 기준 최근 50,000 block `eth_getLogs`에서는 privacy event가 관측되지 않았습니다. 따라서
+  scan/recovery full E2E는 funded signer와 실제 state-changing tx가 필요합니다.
+
 ## Cosmos Event Scanning
 
-현재 Clairveil event scanning은 REST를 사용합니다.
+현재 Clairveil note sync는 typed REST를 우선 사용해야 합니다.
 
 ```text
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
 ```
 
-Cosmos adapter는 event page를 가져옵니다. Core는 normalized event payload를 복호화하고 recovered note를
-app note store에 merge합니다.
+Cosmos adapter는 typed page를 가져오고 저장 cursor를 전진시키기 전에 response를 검증합니다.
+검증 항목은 요청 cursor/limit, strict output ordering, summary/output identity, fixed payload version,
+encrypted envelope kind, batch disclosure framing, zero-output withdraw summary handling,
+BN254 canonical field element, public disclosure plaintext/digest binding, terminal output completeness,
+cross-page batch self-view validation state, `has_more` cursor progress입니다. Typed scan이 존재하지만
+malformed data를 반환하면 SDK는 legacy event query로 조용히 fallback하지 않고 fail-closed로 실패해야 합니다.
+
+Legacy scan/event query는 typed scan이 unavailable인 경우의 compatibility fallback surface입니다.
+Core는 normalized event payload를 복호화하고 recovered note를 app note store에 merge합니다.
+Note store는 `commitScan`에서 `PrivacyScanCursorV1`과 `PrivacyScanValidationStateSnapshotV2`를 함께
+저장해, batch page가 중간에 끊긴 뒤 process가 재시작되어도 fail-closed 상태를 유지해야 합니다.
 
 Deposit event에 필요한 값:
 
@@ -106,10 +135,19 @@ Adapter를 사용합니다.
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun health(): ClairveilProverRuntimeStatus
+    suspend fun readiness(): ClairveilProverRuntimeStatus
+    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
+    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
 }
 ```
+
+v0.4 deposit path는 NoteV1 commitment 재계산, strict request/response version 및 JSON shape,
+canonical lowercase hex, canonical compressed BN254 public key, canonical 164-byte Groth16 frame을
+검증합니다. HTTP error status/code/retryability와 health/readiness route inventory도 typed model로
+보존합니다.
 
 Remote prover payload는 privacy-sensitive합니다. Request body, response body, bearer token, Merkle path,
 note randomness, nullifier, disclosure plaintext를 log하지 않습니다.
@@ -160,8 +198,12 @@ privacy_send_capable_reference_flow.json
 - root seed, spend key, view key, disclosure key, shielded address가 fixture와 일치.
 - note commitment와 nullifier 계산이 fixture와 일치.
 - transfer/withdraw payload hash가 fixture와 일치.
+- batch-transfer payload/prover contract가 fixture와 일치.
+- EVM single-proof batch planning, current-root path refresh, reservation-to-submission lifecycle,
+  direct batch ABI round trip, item별 scan recovery, receipt binding 검증.
 - prover request/response version과 payload hash가 검증됨.
 - user disclosure와 audit disclosure가 올바르게 verify됨.
+- `privacy_scan` v2와 nullifier status refresh가 malformed/unavailable evidence에서 fail-closed로 동작.
 - minified Android release build에서도 serialization/fixture test 통과.
 
 ## Final Design Shape

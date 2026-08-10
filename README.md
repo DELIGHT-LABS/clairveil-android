@@ -39,10 +39,10 @@ Clairveil EVM:
   io.clairveil.evm
 ```
 
-The current Clairveil EVM adapter follows the `private/introduce-privacy` precompile ABI:
+The current Clairveil EVM adapter follows the Clairveil-compatible Maroo testnet precompile ABI:
 
 - precompile address
-- deposit/transfer/withdraw ABI
+- deposit/transfer/withdraw/single-proof batch-transfer ABI
 - direct and relayed withdraw helpers
 - event topics
 - Cosmos REST query surface for tree/nullifier/Merkle/event scanning
@@ -68,6 +68,8 @@ must match the chain's native privacy coin denom.
 - [Porting from Multichain Android](docs/PORTING_FROM_MULTICHAIN_ANDROID.md) /
   [KR](docs/PORTING_FROM_MULTICHAIN_ANDROID_KR.md)
 - [Validation Summary](docs/VALIDATION_SUMMARY.md) / [KR](docs/VALIDATION_SUMMARY_KR.md)
+- [Secure Memory and Secret Lifecycle Future Work](docs/SECURE_MEMORY_FUTURE_WORK.md) /
+  [KR](docs/SECURE_MEMORY_FUTURE_WORK_KR.md)
 
 ## Short Direction
 
@@ -100,6 +102,8 @@ ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:publishReleasePublication
 
 The `:clairveil` module publishes the single artifact `io.clairveil:clairveil-android`.
 
+Current upstream compatibility baseline: Clairveil `v0.4.0`.
+
 The Cosmos transaction path is wired through `CosmosTxEncoder` so generated
 `clairveil.privacy.v1` protobuf bindings can be added without leaking chain-specific encoding into
 `io.clairveil.core`.
@@ -107,12 +111,17 @@ The Cosmos transaction path is wired through `CosmosTxEncoder` so generated
 Current runtime contracts covered by the SDK:
 
 - `privacy_scan` v2 cursor storage and event/output accumulation.
+- fail-closed typed `privacy_scan` v2 page validation against the requested cursor and limits.
+- `privacy_scan` v2 canonical field, public disclosure digest, terminal page, and validation-state checks.
 - fail-closed nullifier status refresh through batch `checkNullifiers`.
-- atomic note-store scan commits for notes, spent states, and cursors.
+- atomic note-store scan commits for notes, spent states, cursors, and scan validation state.
 - note reservation lifecycle for concurrent transfer, withdraw, relayed withdraw, and batch transfer planning.
 - Cosmos `MsgBatchTransfer` payload/prover/submit flow.
 - relayed withdraw submission validation against chain block time via `chainNowUnix`.
-- EVM precompile capability flags for feature-specific ABI support.
+- EVM precompile calldata/event support for the current Clairveil-compatible Maroo testnet ABI.
+- high-level single-proof EVM batch planning plus low-level direct/authorized batch ABI support.
+- canonical `POST /v1/prover/deposit` request/response binding with strict 164-byte BN254 proof
+  validation, typed HTTP errors, and prover runtime health/readiness inventory.
 
 There is no BOM in the first release line. Keep package boundaries strict internally so a future
 release can split `core`, `cosmos`, `prover`, and `evm` into separate artifacts without redesigning
