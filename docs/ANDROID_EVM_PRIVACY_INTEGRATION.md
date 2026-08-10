@@ -137,14 +137,15 @@ Required REST surface:
 ```text
 GET /clairveil/privacy/v1/tree_state
 GET /clairveil/privacy/v1/audit_config
-GET /clairveil/privacy/v1/events
-GET /clairveil/privacy/v1/nullifier/{nullifier}
+POST /clairveil/privacy/v1/privacy_scan
+POST /clairveil/privacy/v1/nullifiers
 GET /clairveil/privacy/v1/merkle_path/{commitment}
 GET /clairveil/privacy/v1/commitment/{commitment}
+POST /clairveil/privacy/v1/commitment_paths_at_root
 ```
 
-The `events` query must expose deposit, shielded transfer, and withdraw events. Accurate spent-note
-state requires withdraw/nullifier events or working nullifier queries.
+Legacy event/nullifier routes are fallback-only. Typed scan pages, validation state, and cursors must
+be committed atomically, and failed nullifier checks must leave notes unspendable.
 
 ### `io.clairveil.prover`
 
@@ -159,11 +160,18 @@ Key files:
 Used endpoints:
 
 ```text
+GET /healthz
+GET /readyz
+POST /v1/prover/deposit
 POST /v1/prover/transfer
 POST /v1/prover/withdraw
+POST /v1/proofs/batch-transfer
 ```
 
-Deposit does not require a proof. Transfer and withdraw require proof generation.
+All state-changing privacy flows require the matching proof. The v0.4 deposit response is accepted
+only when its JSON shape is exact, its commitment matches the recomputed NoteV1 commitment, and its
+164-byte BN254 frame is canonical. `health()` and `readiness()` expose the runtime route/circuit
+inventory so apps can fail before sending a witness to an unavailable route.
 
 ### `io.clairveil.storage`
 
@@ -188,12 +196,21 @@ Default privacy precompile address:
 ABI:
 
 ```text
-deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
-withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
+deposit((bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64))
+transferWithAuthorization((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+withdraw((bytes,bytes,bytes,string,address,string,uint64))
+withdrawWithAuthorization((bytes,bytes,bytes,string,address,string,uint64),(address,address,uint256,uint64,uint8,bytes))
+batchTransfer(bytes32,(bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64)[])
+batchTransferWithAuthorization(bytes32,((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))[])
+singleProofBatchTransfer((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64))
+singleProofBatchTransferWithAuthorization((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
 ```
 
 The ABI is defined by `ClairveilEvmPrecompileAbi` and `ClairveilEvmPrecompileAbiAdapter`.
+For relayer-payer flows, use the `*WithAuthorization` adapter methods so the submitted EVM
+transaction payer can be the relayer while the privacy action remains bound to the authorized
+effective sender.
 
 ### Deposit Calldata
 
@@ -202,9 +219,9 @@ tree.
 
 Inputs:
 
-- amount string, for example `1000000000000000000aokrw`
 - note commitment
 - encrypted note
+- deposit proof bytes
 
 Flow:
 
@@ -212,7 +229,8 @@ Flow:
 user enters amount
 -> SDK creates note
 -> SDK builds commitment and encrypted note
--> SDK builds deposit ABI calldata
+-> SDK requests POST /v1/prover/deposit
+-> SDK builds payable deposit ABI calldata
 -> app signer signs EVM tx
 -> eth_sendRawTransaction
 -> precompile executes privacy deposit
@@ -222,6 +240,9 @@ user enters amount
 
 The SDK must not increase local shielded balance only because deposit broadcast succeeded. Shielded
 balance changes only after scan recovers the note from chain events.
+
+Deposit amount is carried by EVM transaction value. The calldata does not include an amount string;
+the proof binds the amount, denom-derived asset ID, and note commitment.
 
 ### Transfer Calldata
 
@@ -248,6 +269,16 @@ outputs: 2
 Because of this shape, even a simple single-note transfer may require a zero helper note or a
 self-merge step.
 
+### Batch Transfer Calldata
+
+`ClairveilEvmClient.batchTransfer` implements the high-level single-proof 16-input/32-output
+Clairveil flow. It selects verified-unspent notes, refreshes every input path at the same current
+root, reserves all inputs, requests one batch proof, and calls `singleProofBatchTransfer`.
+
+`submitDirectBatchTransfer` is a separate low-level API for `batchTransfer(bytes32, request[])`.
+Every item is an already prepared two-input/two-output transfer with its own proof and root. Do not
+use direct batch as a substitute for the single-proof planner.
+
 ### Withdraw Calldata
 
 Withdraw moves shielded value back to a transparent EVM address.
@@ -257,7 +288,6 @@ Inputs:
 - proof bytes
 - Merkle root
 - input nullifier
-- legacy/protocol placeholder fields
 - amount string
 - recipient EVM address
 - chain id
@@ -304,6 +334,7 @@ SDK responsibilities:
 - transparent balance precheck
 - note creation
 - commitment/encrypted-note creation
+- canonical deposit proof request and response validation
 - deposit calldata creation
 - transaction broadcast
 - receipt verification for the expected `PrivacyDeposit` event
@@ -662,7 +693,10 @@ chain configuration changes. The following requirements must still be satisfied.
 - State-changing precompile transactions are sent from a direct EOA. The current configured
   precompile rejects forwarding contracts and EIP-7702 delegated EOA code.
 - The configured SDK denom matches the chain's native privacy coin denom. Deposit and withdraw
-  amounts are native-denom coin strings, for example `100aokrw`.
+  amounts are native-denom coin strings. The public Maroo testnet RPC validated in August 2026 uses
+  `atokrw`; local Maroo smoke chains may use `aokrw`.
+- EVM `evmChainId` and Clairveil privacy `chainId` are configured separately. The same Maroo testnet
+  smoke reported EVM `450815` and privacy payload `maroo-testnet-1`.
 
 ### Prover side
 

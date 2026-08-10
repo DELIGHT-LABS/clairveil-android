@@ -8,7 +8,7 @@ Clairveil privacy가 EVM precompile로 노출된다면 Android는 이를 contrac
 
 Clairveil EVM Android path에서는 Cosmos `MsgDeposit`, `MsgTransfer`, `MsgWithdraw`를 직접 만들지 않습니다.
 
-현재 상태: Clairveil EVM `private/introduce-privacy` precompile ABI 기준으로 `io.clairveil.evm`에
+현재 상태: 현재 Clairveil-compatible Maroo testnet privacy precompile ABI 기준으로 `io.clairveil.evm`에
 구현되어 있습니다. State-changing privacy operation은 EVM calldata로 제출하고, tree, Merkle,
 nullifier, audit-config, normalized event scanning은 Cosmos REST query surface를 사용합니다.
 
@@ -63,19 +63,32 @@ Clairveil EVM ABI adapter는 현재 precompile contract의 selector와 event top
 - Deposit/withdraw amount는 chain의 native privacy denom을 사용해야 합니다. SDK denom은 그 native
   coin string과 일치해야 합니다.
 
-## Reference ABI와 Clairveil EVM ABI
+## 현재 Clairveil EVM ABI
 
-Public `clairveiljs` repository에는 Clairveil-compatible `IPrivacy` precompile용 reference EVM transport가
-이미 있습니다. 이 reference는 test에 유용하지만, Clairveil EVM production contract와 자동으로 동일하다는
-의미는 아닙니다.
-
-Reference `clairveiljs` tuple signature:
+SDK는 현재 Clairveil-compatible Maroo testnet privacy precompile ABI를 기준으로 동작합니다. 기본
+precompile 주소는 다음과 같습니다.
 
 ```text
-deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
-withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
+0x100000000000000000000000000000000000000b
 ```
+
+현재 tuple signature:
+
+```text
+deposit((bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64))
+transferWithAuthorization((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+withdraw((bytes,bytes,bytes,string,address,string,uint64))
+withdrawWithAuthorization((bytes,bytes,bytes,string,address,string,uint64),(address,address,uint256,uint64,uint8,bytes))
+batchTransfer(bytes32,(bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64)[])
+batchTransferWithAuthorization(bytes32,((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))[])
+singleProofBatchTransfer((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64))
+singleProofBatchTransferWithAuthorization((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+```
+
+Deposit은 payable입니다. 투명 native amount는 EVM transaction value에 실리고, calldata에는
+`noteCommitment`, `encryptedNote`, `POST /v1/prover/deposit`에서 받은 canonical deposit proof만
+들어갑니다.
 
 현재 transfer tuple component:
 
@@ -94,11 +107,29 @@ withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
 11 auditDisclosureDigest
 12 auditDisclosureTargetPubKey
 13 auditDisclosurePayload
+14 selfViewDisclosureDigest
+15 selfViewDisclosurePayload
+16 expiresAtUnix
 ```
 
-EVM tuple은 Cosmos `self_view_disclosure_*` field를 의도적으로 싣지 않습니다. Android는 self-view
-disclosure bytes가 들어있는 EVM transfer payload를 조용히 버리지 않고 실패시킵니다. EVM transfer
-payload는 self-view disclosure를 끄고 만들고, Cosmos transfer payload에서는 사용할 수 있습니다.
+Withdraw는 legacy output-note placeholder field를 더 이상 싣지 않습니다. 현재 tuple은 `proof`,
+`root`, `nullifier`, `amount`, `recipient`, `chainId`, `expiresAtUnix`입니다.
+
+`*WithAuthorization` entrypoint는 같은 transfer, withdraw, single-proof batch payload를 다음
+authorization tuple과 함께 감쌉니다.
+
+```text
+effectiveSender
+executor
+nonce
+deadline
+authorizationKind
+signature
+```
+
+이 wrapper가 relayer-payer flow의 EVM ABI boundary입니다. SDK는 authorization tuple packing/decoding을
+제공하지만, 어떤 message/digest에 서명할지는 host wallet 또는 relayer protocol이 chain contract에 맞게
+정의하고 생성해야 합니다.
 
 Android EVM package는 이 ABI를 named adapter 뒤에서 지원합니다.
 
@@ -111,12 +142,12 @@ class ClairveilEvmPrecompileAbiAdapter : ClairveilPrivacyAbiAdapter
 
 ```kotlin
 data class ClairveilEvmPrecompileCapabilities(
-    val depositProofAbiEnabled: Boolean = false,
+    val depositProofAbiEnabled: Boolean = true,
     val transferEnabled: Boolean = true,
     val withdrawEnabled: Boolean = true,
     val relayedWithdrawEnabled: Boolean = true,
-    val batchTransferEnabled: Boolean = false,
-    val selfViewDisclosureEnabled: Boolean = false
+    val batchTransferEnabled: Boolean = true,
+    val selfViewDisclosureEnabled: Boolean = true
 )
 ```
 
@@ -129,8 +160,8 @@ SDK는 precompile 제출 전에 이 flag를 확인합니다. 지원하지 않는
 
 ## Relayed Withdraw
 
-Relayed withdraw는 같은 `withdraw` precompile method를 사용합니다. 차이는 EVM transaction을 제출하는
-주체입니다.
+Relayed withdraw는 target chain과 합의한 relayer contract에 따라 `withdraw` 또는
+`withdrawWithAuthorization`을 사용할 수 있습니다. Relayer가 EVM transaction을 sign하고 fee를 냅니다.
 
 ```text
 user client
@@ -142,69 +173,48 @@ user client
 
 relayer
   -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix against chainNowUnix
-  -> ABI-encodes withdraw(...)
+  -> 필요한 경우 chain-defined PrivacyActionAuthorization 첨부
+  -> withdraw(...) 또는 withdrawWithAuthorization(...) ABI encode
   -> signs and broadcasts with relayer EVM account
 ```
 
 Withdraw recipient는 payload의 `recipient`입니다. Relayer address로 대체되지 않습니다.
 `chainNowUnix`는 relay submit 직전에 최신 chain block time에서 가져와야 합니다. Relay expiry check에
-device local time을 쓰면 안 됩니다.
-`ClairveilEvmPrecompileAbiAdapter.encodePreparedWithdraw`는 현재 Solidity-facing request struct에 남아 있는
-legacy tuple placeholder field를 zero bytes로 채웁니다. Cosmos `MsgWithdraw` 자체에는 해당 field가
-reserved되어 있고 output note를 만들지 않습니다.
+device local time을 쓰면 안 됩니다. `submitPreparedWithdrawWithAuthorization`은 이미 생성된
+authorization을 입력받습니다. SDK가 signed digest를 임의로 정하거나 authorization key를 보관하지
+않습니다. 둘 다 chain/wallet protocol 입력입니다.
 
-## 가능한 최종 Precompile Shape
+## Batch Transfer Mode
 
-최종 ABI는 chain team에서 확정해야 합니다. 아래를 contract로 간주하지 않습니다. 가능한 더 단순한 형태의
-예시는 다음과 같습니다.
+ABI에는 의도적으로 분리된 두 batch model이 있습니다.
 
-```solidity
-function deposit(bytes32 commitment, bytes encryptedNote) payable;
-function transfer(
-    bytes proof,
-    bytes32 root,
-    bytes32[] nullifiers,
-    bytes32[] commitments,
-    bytes[] encryptedNotes,
-    bytes disclosure
-);
-function withdraw(
-    bytes proof,
-    bytes32 root,
-    bytes32 nullifier,
-    uint256 amount,
-    address recipient,
-    uint64 expiresAt
-);
+- `singleProofBatchTransfer`: high-level Clairveil 16-input/32-output batch입니다. Android가
+  verified-unspent note를 고르고 모든 path를 하나의 current root 기준으로 갱신한 후, 모든 input을
+  reservation하고 하나의 prepared payload와 proof를 만들어 `ClairveilEvmClient.batchTransfer`로
+  제출합니다.
+- `batchTransfer(bytes32, PrivacyTransferRequest[])`: 이미 준비된 여러 2-input/2-output transfer를 묶는
+  low-level EVM aggregator입니다. 각 item은 자체 proof와 root를 유지하며
+  `submitDirectBatchTransfer`로 제출합니다.
 
-function treeState() view returns (...);
-function merklePath(bytes32 commitment) view returns (...);
-function nullifierUsed(bytes32 nullifier) view returns (bool);
-```
-
-Note scanning에는 event가 필요합니다.
-
-```solidity
-event Deposit(address indexed sender, bytes32 commitment, bytes encryptedNote);
-event ShieldedTransfer(address indexed sender, bytes32[] nullifiers, bytes32[] commitments, bytes[] encryptedNotes, bytes disclosure);
-event Withdraw(address indexed sender, address indexed recipient, bytes32 nullifier, uint256 amount);
-```
-
-Clairveil EVM이 reference tuple ABI를 사용한다면, Android는 단순화된 형태가 아니라 tuple ABI를 정확히
-구현해야 합니다.
+둘 다 authorization variant가 있지만 proof model은 서로 대체할 수 없습니다. Receipt 검증은
+single-proof summary event 또는 direct request마다 정확히 하나씩 대응하는
+`PrivacyBatchTransferItem`을 요구합니다. Scan 복구는 direct item event를 calldata의 `batchId`, item
+index, root와 대조합니다.
 
 ## Android Transaction Model
 
 ```kotlin
 data class ClairveilEvmConfig(
-    val chainId: Long,
     val rpcUrl: String,
-    val precompileAddress: String,
-    val nativeSymbol: String,
-    val decimals: Int,
-    val deploymentBlock: Long,
-    val abiMode: ClairveilEvmAbiMode,
-    val rootSigningScheme: ClairveilRootSigningScheme,
+    val restEndpoint: String,
+    val chainId: String,
+    val evmChainId: Long?,
+    val accountPrefix: String,
+    val shieldedAddressPrefix: String,
+    val denom: String,
+    val displayExponent: Int,
+    val privacyPrecompileAddress: String,
+    val deploymentBlock: Long = 0,
 )
 ```
 
@@ -222,7 +232,7 @@ val rawTransaction = signer.signTransaction(call)
 EVM tx:
 
 ```text
-to = config.precompileAddress
+to = config.privacyPrecompileAddress
 value = deposit native amount, if payable
 data = ABI encoded call
 chainId = configured chain id
@@ -332,9 +342,17 @@ shielded_transfer:
 
 ## Amount Handling
 
-현재 tuple ABI는 calldata 안에서 canonical Cosmos coin string을 사용합니다. 예:
-`1000000000000000000aokrw`. Host app은 display unit을 보여줄 수 있지만 SDK calldata는 configured
-base-unit denom을 사용해야 합니다.
+Transfer와 withdraw calldata는 canonical Cosmos coin string을 사용합니다. 예:
+`1000000000000000000<base-denom>`. Deposit은 예외적으로 amount가 EVM transaction value에 실리고,
+deposit proof가 그 value를 denom-derived asset ID 및 note commitment에 묶습니다. Host app은 display
+unit을 보여줄 수 있지만 SDK payload는 configured base-unit denom을 사용해야 합니다. 2026년 8월에
+검증한 public Maroo testnet RPC는 native privacy denom을 `atokrw`로 반환합니다. Local Maroo smoke
+chain은 여전히 `aokrw`를 사용할 수 있으므로, local config를 testnet에 그대로 재사용하면 안 됩니다.
+
+같은 live smoke에서 EVM `eth_chainId`는 `450815`였고, withdraw payload validation은 privacy payload
+`chainId` 문자열로 `maroo-testnet-1`을 기대했습니다. 두 값은 분리된 config field로 유지해야 합니다.
+`evmChainId`는 EVM transaction signing에 쓰이고, `chainId`는 Clairveil privacy payload/proof 안에
+묶입니다.
 
 구체적인 EVM deployment:
 
@@ -346,16 +364,11 @@ denom = base-unit denom used by the privacy module
 
 이 값들을 `io.clairveil.core`에 bake하지 않습니다. Chain config에 속합니다.
 
-## Chain Team에게 남은 질문
+## Chain Deployment Input
 
-- Exact precompile address.
-- Final ABI.
-- Deposit이 `msg.value`를 쓰는지 calldata amount를 쓰는지.
-- Note scanning용 event schema.
-- Merkle path를 `eth_call`로 얻을 수 있는지.
-- Dedicated indexer가 있는지.
-- EVM withdraw recipient bytes용 exact circuit payload hash format.
-- Proof verifier가 current Cosmos module과 같은 payload hash를 받는지.
-- Reference `clairveiljs` tuple ABI가 target인지, deployment가 다른 ABI를 정의하는지.
-- Root signing이 EIP-191, EIP-712, 또는 다른 wallet flow를 쓰는지.
+- Precompile address. 기본값은 `0x100000000000000000000000000000000000000b`.
+- Runtime native privacy denom과 display exponent.
+- `privacy_scan`, `nullifiers`, `audit_config`, `asset`, `commitment_paths_at_root` REST/gRPC gateway 제공 여부.
+- `/v1/prover/deposit`, `/v1/prover/transfer`, `/v1/prover/withdraw`, `/v1/proofs/batch-transfer` prover endpoint.
+- EVM log scanning을 시작할 deployment block 또는 indexer boundary.
 - Deployment가 같은 shielded address prefix와 internal account identity model을 유지하는지.

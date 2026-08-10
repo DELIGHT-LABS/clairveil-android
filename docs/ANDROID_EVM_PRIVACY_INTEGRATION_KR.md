@@ -136,14 +136,15 @@ Cosmos REST/gRPC Gateway endpoint를 사용합니다.
 ```text
 GET /clairveil/privacy/v1/tree_state
 GET /clairveil/privacy/v1/audit_config
-GET /clairveil/privacy/v1/events
-GET /clairveil/privacy/v1/nullifier/{nullifier}
+POST /clairveil/privacy/v1/privacy_scan
+POST /clairveil/privacy/v1/nullifiers
 GET /clairveil/privacy/v1/merkle_path/{commitment}
 GET /clairveil/privacy/v1/commitment/{commitment}
+POST /clairveil/privacy/v1/commitment_paths_at_root
 ```
 
-`events` query는 deposit, shielded_transfer, withdraw 이벤트를 읽습니다. Scan 결과가 정확하려면
-withdraw nullifier까지 반드시 읽어야 합니다.
+Legacy event/nullifier route는 fallback 전용입니다. Typed scan page, validation state, cursor를 atomic하게
+commit해야 하며 nullifier query가 실패한 note는 spendable로 취급하면 안 됩니다.
 
 ### `io.clairveil.prover`
 
@@ -158,11 +159,18 @@ ZK proof server HTTP client입니다.
 사용 endpoint:
 
 ```text
+GET /healthz
+GET /readyz
+POST /v1/prover/deposit
 POST /v1/prover/transfer
 POST /v1/prover/withdraw
+POST /v1/proofs/batch-transfer
 ```
 
-Deposit은 proof가 필요 없습니다. Transfer와 withdraw는 proof가 필요합니다.
+모든 state-changing privacy flow는 해당 proof가 필요합니다. v0.4 deposit response는 JSON shape가
+정확하고, commitment가 재계산한 NoteV1 commitment와 같으며, 164-byte BN254 frame이 canonical일 때만
+허용합니다. `health()`와 `readiness()`는 runtime route/circuit inventory를 제공하므로 witness를 사용할 수
+없는 route로 보내기 전에 실패할 수 있습니다.
 
 ### `io.clairveil.storage`
 
@@ -187,12 +195,21 @@ scan 결과와 nullifier used query를 통해 spent 상태를 다시 확정해�
 ABI:
 
 ```text
-deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
-withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
+deposit((bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64))
+transferWithAuthorization((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+withdraw((bytes,bytes,bytes,string,address,string,uint64))
+withdrawWithAuthorization((bytes,bytes,bytes,string,address,string,uint64),(address,address,uint256,uint64,uint8,bytes))
+batchTransfer(bytes32,(bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64)[])
+batchTransferWithAuthorization(bytes32,((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))[])
+singleProofBatchTransfer((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64))
+singleProofBatchTransferWithAuthorization((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
 ```
 
 이 ABI는 `ClairveilEvmPrecompileAbi`와 `ClairveilEvmPrecompileAbiAdapter`에 정의되어 있습니다.
+Relayer-payer flow에서는 `*WithAuthorization` adapter method를 사용해야 합니다. 이렇게 해야 submitted
+EVM transaction payer는 relayer가 되고, privacy action은 authorization으로 묶인 effective sender 기준으로
+검증됩니다.
 
 ### Deposit calldata
 
@@ -200,9 +217,9 @@ Deposit은 transparent balance를 shielded pool로 넣고 새 note commitment를
 
 입력:
 
-- amount string: 예 `1000000000000000000aokrw`
 - note commitment
 - encrypted note
+- deposit proof bytes
 
 흐름:
 
@@ -210,7 +227,8 @@ Deposit은 transparent balance를 shielded pool로 넣고 새 note commitment를
 앱 amount 입력
 -> SDK가 note 생성
 -> SDK가 commitment/encrypted note 생성
--> SDK가 deposit ABI calldata 생성
+-> SDK가 POST /v1/prover/deposit 요청
+-> SDK가 payable deposit ABI calldata 생성
 -> 앱 signer가 EVM tx sign
 -> eth_sendRawTransaction
 -> precompile이 x/privacy deposit 실행
@@ -220,6 +238,9 @@ Deposit은 transparent balance를 shielded pool로 넣고 새 note commitment를
 
 Deposit 직후 SDK가 로컬 balance를 임의로 올리면 안 됩니다. 반드시 scan으로 note가 실제 chain event에서
 복구되어야 shielded balance에 반영합니다.
+
+Deposit amount는 EVM transaction value에 실립니다. Calldata에는 amount string이 없고, proof가 amount,
+denom-derived asset ID, note commitment를 묶습니다.
 
 ### Transfer calldata
 
@@ -244,6 +265,16 @@ outputs: 2
 
 그래서 단순히 note 하나만 쓰는 전송이라도 zero helper note나 self-merge가 필요할 수 있습니다.
 
+### Batch transfer calldata
+
+`ClairveilEvmClient.batchTransfer`는 high-level single-proof 16-input/32-output Clairveil flow입니다.
+Verified-unspent note를 고르고, 모든 input path를 같은 current root에서 갱신하고, 모든 input을
+reservation한 뒤 하나의 batch proof를 요청해 `singleProofBatchTransfer`를 호출합니다.
+
+`submitDirectBatchTransfer`는 `batchTransfer(bytes32, request[])`용 별도 low-level API입니다. 각 item은
+자체 proof와 root가 있는 이미 준비된 2-input/2-output transfer입니다. Direct batch를 single-proof
+planner 대용으로 사용하면 안 됩니다.
+
 ### Withdraw calldata
 
 Withdraw는 shielded note를 transparent address로 꺼냅니다.
@@ -253,7 +284,6 @@ Withdraw는 shielded note를 transparent address로 꺼냅니다.
 - proof bytes
 - Merkle root
 - input nullifier
-- legacy/protocol placeholder fields
 - amount string
 - recipient EVM address
 - chain id
@@ -301,6 +331,7 @@ SDK 책임:
 - transparent balance precheck
 - note 생성
 - commitment/encrypted note 생성
+- canonical deposit proof request/response 검증
 - deposit calldata 생성
 - tx broadcast
 - receipt에 `PrivacyDeposit` event가 있는지 검증
@@ -663,7 +694,10 @@ EVM testnet/mainnet에 privacy 기능이 실제 반영되면 앱은 endpoint 설
 - State-changing precompile tx는 direct EOA에서 보내야 합니다. 현재 설정된 precompile은
   forwarding contract와 EIP-7702 delegated EOA code를 거부합니다.
 - SDK에 설정한 denom은 chain의 native privacy coin denom과 같아야 합니다. Deposit/withdraw amount는
-  예를 들어 `100aokrw` 같은 native-denom coin string입니다.
+  native-denom coin string입니다. 2026년 8월에 검증한 public Maroo testnet RPC는 `atokrw`를 사용하며,
+  local Maroo smoke chain은 `aokrw`를 사용할 수 있습니다.
+- EVM `evmChainId`와 Clairveil privacy `chainId`는 별도 config로 둬야 합니다. 같은 Maroo testnet smoke에서
+  EVM은 `450815`, privacy payload는 `maroo-testnet-1`을 사용했습니다.
 
 ### Prover side
 
