@@ -2,6 +2,9 @@ package io.clairveil.evm
 
 import io.clairveil.core.AssetId
 import io.clairveil.core.BaseUnits
+import io.clairveil.core.BatchTransferOutputMode
+import io.clairveil.core.BatchTransferPayment
+import io.clairveil.core.BatchTransferSubmitRequest
 import io.clairveil.core.Bech32
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
@@ -35,6 +38,7 @@ import io.clairveil.core.matchesAssetId
 import io.clairveil.core.withResolvedAssetId
 import io.clairveil.cosmos.ClairveilCosmosApi
 import io.clairveil.cosmos.HttpClairveilCosmosApi
+import io.clairveil.prover.BatchTransferProverRequest
 import io.clairveil.prover.ClairveilProverClient
 import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
@@ -256,9 +260,6 @@ public class ClairveilEvmWalletClient(
             commitment = commitment,
             encryptedNote = encryptedNote
         )
-        if (!config.evm.requireDepositProof) {
-            return request
-        }
         ensureDepositProofAbiEnabled()
         val proof = prover.proveDeposit(DepositProverRequest.fromNote(note, commitment))
         return request.copy(proofBytes = proof.proofBytes)
@@ -268,7 +269,7 @@ public class ClairveilEvmWalletClient(
         if (!config.evm.depositProofAbiEnabled) {
             throw ClairveilException(
                 ClairveilErrorCode.UNSUPPORTED_OPERATION,
-                "EVM deposit proof is enabled in the wallet flow, but the configured privacy precompile deposit ABI does not accept proof bytes yet"
+                "EVM deposit proof is enabled in the wallet flow, but the configured privacy precompile deposit ABI does not accept proof bytes"
             )
         }
     }
@@ -339,6 +340,60 @@ public class ClairveilEvmWalletClient(
         userDisclosureOptions = userDisclosureOptions,
         autoPlanOptions = autoPlanOptions
     )
+
+    public suspend fun batchTransfer(
+        account: ClairveilEvmAccount,
+        payments: List<BatchTransferPayment>,
+        scannedNotes: List<ClairveilEvmRecoveredNote>,
+        outputMode: BatchTransferOutputMode = BatchTransferOutputMode.COMPACT,
+        paddingCount: Int = 0,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): ClairveilEvmBatchTransferResult {
+        ensurePrivacyDeployed("batch transfer")
+        requirePrecompileCapability("batch transfer")
+        val assetId = payments.firstOrNull()?.assetId
+            ?: throw ClairveilException(ClairveilErrorCode.INVALID_PAYLOAD, "Batch transfer payments must not be empty")
+        val freshNotes = refreshSpentStates(scannedNotes)
+        val selected = selectBatchInputs(
+            spendable = spendableWithMerkle(ClairveilEvmNotes.sort(freshNotes)),
+            payments = payments,
+            assetId = assetId
+        )
+        val currentInputs = inputsWithCurrentRoot(selected)
+        val plan = core.planBatchTransfer(
+            spendableNotes = currentInputs,
+            payments = payments,
+            material = account.material,
+            outputMode = outputMode,
+            paddingCount = paddingCount
+        )
+        val audit = api.getAuditConfig()
+        val auditKey = audit.auditMasterPubKeyHex.takeIf { it.isNotBlank() }?.let(Hex::decode)
+            ?: throw ClairveilException(
+                ClairveilErrorCode.MALFORMED_RESPONSE,
+                "Chain audit master pubkey is not configured"
+            )
+        val payload = core.buildBatchTransferPayload(
+            plan = plan,
+            material = account.material,
+            creator = account.accountAddress,
+            chainId = config.evm.chainId,
+            expiresAtUnix = expiresAtUnix,
+            auditKeyId = audit.auditKeyId,
+            auditKeyEpoch = audit.auditKeyEpoch,
+            auditDisclosureTargetPubKey = auditKey
+        )
+        val proof = prover.proveBatchTransfer(BatchTransferProverRequest(payload = payload))
+        val tx = evmClient.submitBatchTransfer(BatchTransferSubmitRequest(payload = payload, proof = proof))
+        val spent = payload.inputs.map { it.nullifier }.toSet()
+        return ClairveilEvmBatchTransferResult(
+            tx = tx,
+            payload = payload,
+            selectedInputCount = plan.inputs.size,
+            outputCount = plan.outputs.size,
+            recoveredNotes = ClairveilEvmNotes.applySpentNullifiers(freshNotes, spent)
+        )
+    }
 
     public suspend fun withdraw(
         account: ClairveilEvmAccount,
@@ -651,6 +706,7 @@ public class ClairveilEvmWalletClient(
         val unsupported = when {
             "relay withdraw" in normalized -> !config.evm.precompileCapabilities.relayedWithdrawEnabled
             "withdraw" in normalized -> !config.evm.precompileCapabilities.withdrawEnabled
+            "batch transfer" in normalized -> !config.evm.precompileCapabilities.batchTransferEnabled
             "transfer" in normalized -> !config.evm.precompileCapabilities.transferEnabled
             else -> false
         }
@@ -673,6 +729,59 @@ public class ClairveilEvmWalletClient(
                     nullifier = note.nullifier
                 )
             }
+    }
+
+    private suspend fun inputsWithCurrentRoot(inputs: List<SpendableNote>): List<SpendableNote> {
+        if (inputs.isEmpty()) return inputs
+        val tree = api.getChainReport().treeState
+            ?: throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Tree state was not available")
+        val paths = api.getCommitmentPathsAtRoot(
+            commitments = inputs.map { it.commitment },
+            root = tree.root,
+            snapshotHeight = tree.height
+        ).paths.associate { path ->
+            path.commitment to MerklePath(
+                root = tree.root,
+                siblings = path.siblings,
+                leafIndex = path.leafIndex,
+                pathHelper = path.pathHelper
+            )
+        }
+        return inputs.map { input ->
+            input.copy(
+                merklePath = paths[input.commitment]
+                    ?: throw ClairveilException(
+                        ClairveilErrorCode.MALFORMED_RESPONSE,
+                        "CommitmentPathsAtRoot omitted selected input commitment"
+                    )
+            )
+        }
+    }
+
+    private fun selectBatchInputs(
+        spendable: List<SpendableNote>,
+        payments: List<BatchTransferPayment>,
+        assetId: AssetId
+    ): List<SpendableNote> {
+        if (payments.any { it.assetId != assetId }) {
+            throw ClairveilException(ClairveilErrorCode.INVALID_AMOUNT, "All batch payments must use the same asset")
+        }
+        val target = payments.fold(BaseUnits.ZERO) { total, payment -> total + payment.amount }
+        var total = BaseUnits.ZERO
+        val selected = mutableListOf<SpendableNote>()
+        for (note in spendable.filter { it.note.assetId == assetId }.sortedBy { it.note.amount.value }) {
+            if (selected.size >= io.clairveil.core.ClairveilProtocol.BATCH_TRANSFER_MAX_INPUTS) break
+            selected += note
+            total += note.note.amount
+            if (total >= target) break
+        }
+        if (total < target) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_AMOUNT,
+                "Insufficient verified-unspent shielded notes for batch transfer"
+            )
+        }
+        return selected
     }
 
     private suspend fun refreshSpentStates(scannedNotes: List<ClairveilEvmRecoveredNote>): List<ClairveilEvmRecoveredNote> {
@@ -1043,20 +1152,21 @@ public class ClairveilEvmWalletClient(
         plan: TransferPlan,
         userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
     ): SubmittedTransfer {
-        val outputNotes = (plan.recipients + listOfNotNull(plan.change)).map {
+        val currentPlan = plan.copy(inputs = inputsWithCurrentRoot(plan.inputs))
+        val outputNotes = (currentPlan.recipients + listOfNotNull(currentPlan.change)).map {
             core.createNote(it.assetId, it.amount, it.address, it.memo)
         }
         val payload = core.buildTransferPayload(
-            inputs = plan.inputs,
+            inputs = currentPlan.inputs,
             outputNotes = outputNotes,
             material = account.material,
-            root = plan.inputs.first().merklePath.root,
+            root = currentPlan.inputs.first().merklePath.root,
             creator = account.accountAddress,
             chainId = config.evm.chainId,
             assetDenom = config.evm.denom,
             auditDisclosureTargetPubKey = auditMasterPublicKey(),
             userDisclosureOptions = userDisclosureOptions,
-            includeSelfViewDisclosure = false
+            includeSelfViewDisclosure = config.evm.precompileCapabilities.selfViewDisclosureEnabled
         )
         val proof = runCatching {
             prover.proveTransfer(TransferProverRequest(payload = payload.forTransferProver()))
@@ -1077,10 +1187,11 @@ public class ClairveilEvmWalletClient(
         transparentRecipient: String,
         expiresAtUnix: Long
     ): SubmittedWithdraw {
+        val currentSelected = inputsWithCurrentRoot(listOf(selected)).single()
         val payload = core.buildWithdrawPayload(
-            input = selected,
+            input = currentSelected,
             material = account.material,
-            root = selected.merklePath.root,
+            root = currentSelected.merklePath.root,
             transparentRecipient = transparentRecipient.normalizeTransparentRecipient(config.evm.accountPrefix),
             chainId = config.evm.chainId,
             expiresAtUnix = expiresAtUnix
@@ -1104,10 +1215,11 @@ public class ClairveilEvmWalletClient(
         transparentRecipient: String,
         expiresAtUnix: Long
     ): PreparedWithdraw {
+        val currentSelected = inputsWithCurrentRoot(listOf(selected)).single()
         val payload = core.buildWithdrawPayload(
-            input = selected,
+            input = currentSelected,
             material = account.material,
-            root = selected.merklePath.root,
+            root = currentSelected.merklePath.root,
             transparentRecipient = transparentRecipient.normalizeTransparentRecipient(config.evm.accountPrefix),
             chainId = config.evm.chainId,
             expiresAtUnix = expiresAtUnix

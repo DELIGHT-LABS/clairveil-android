@@ -5,6 +5,7 @@ import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilNote
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.NullifierUsage
+import io.clairveil.core.PreparedBatchTransferPayload
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.PrivacyMaterial
 import io.clairveil.core.TransferPayload
@@ -138,6 +139,14 @@ public data class ClairveilEvmTransferResult(
     public val outputCount: Int,
     public val changeAmount: BaseUnits?,
     public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
+    public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
+)
+
+public data class ClairveilEvmBatchTransferResult(
+    public val tx: TxResult,
+    public val payload: PreparedBatchTransferPayload,
+    public val selectedInputCount: Int,
+    public val outputCount: Int,
     public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
 )
 
