@@ -100,7 +100,7 @@ EVM:
 
 ```text
 proof + payload
-  -> ABI calldata, once final precompile ABI is known
+  -> current Clairveil-compatible privacy precompile ABI calldata
   -> tx.to = privacy precompile
   -> EVM signed transaction
   -> eth_sendRawTransaction
@@ -108,23 +108,25 @@ proof + payload
 
 ## Event Scan Model
 
-현재 Clairveil/Cosmos event scanning은 REST/gRPC-gateway query를 사용합니다.
+현재 Clairveil/Cosmos note sync는 typed REST/gRPC-gateway query를 우선 사용합니다.
 
 ```text
-GET /clairveil/privacy/v1/events
+POST /clairveil/privacy/v1/privacy_scan
 ```
 
-Scanner는 deposit `encrypted_note` 값과 transfer ciphertext 값을 읽고, wallet viewing material로
-복호화를 시도합니다. 성공적으로 복호화된 note만 저장합니다.
+SDK는 full typed cursor와 cross-page validation state를 recovered note/nullifier status와 atomic하게
+저장합니다. Legacy event page는 typed scan이 unavailable일 때만 사용합니다.
 
-Clairveil EVM에서는 이 REST event feed가 항상 존재한다고 가정하면 안 됩니다. EVM package는 최종 chain
-product에 따라 아래 경로 중 하나를 scan해야 합니다.
+Clairveil EVM은 같은 typed projection을 사용하거나 precompile을 아래 경로로 scan할 수 있습니다.
 
 ```text
 eth_getLogs
 or
 Blockscout or a custom indexer
 ```
+
+Compact event만으로는 encrypted note/nullifier 전체를 얻을 수 없으므로 current scanner는 EVM transaction
+calldata도 함께 복구합니다.
 
 ## Recommended Runtime Shape
 

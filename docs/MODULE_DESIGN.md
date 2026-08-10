@@ -118,6 +118,8 @@ interface ClairveilNoteStore {
     suspend fun setCursor(chainId: String, cursor: ScanCursor)
     suspend fun getPrivacyScanCursor(chainId: String): PrivacyScanCursorV1?
     suspend fun setPrivacyScanCursor(chainId: String, cursor: PrivacyScanCursorV1)
+    suspend fun getPrivacyScanValidationState(chainId: String): PrivacyScanValidationStateSnapshotV2?
+    suspend fun setPrivacyScanValidationState(chainId: String, state: PrivacyScanValidationStateSnapshotV2)
     suspend fun commitScan(update: ClairveilNoteStoreScanCommit)
     suspend fun rollbackTo(heightOrBlock: Long)
 }
@@ -153,6 +155,8 @@ Public interface:
 
 ```kotlin
 interface ClairveilProverClient {
+    suspend fun health(): ClairveilProverRuntimeStatus
+    suspend fun readiness(): ClairveilProverRuntimeStatus
     suspend fun proveDeposit(request: DepositProverRequest): DepositProof
     suspend fun proveTransfer(request: TransferProverRequest): TransferProof
     suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
@@ -163,17 +167,22 @@ interface ClairveilProverClient {
 The reference HTTP contract is:
 
 ```text
-POST /v1/prover/deposit
-POST /v1/prover/transfer
-POST /v1/prover/withdraw
-POST /v1/proofs/batch-transfer
-request_version: v1
-response_version: v1
+POST /v1/prover/deposit        request v1, response v1
+POST /v1/prover/transfer       request v2, response v2
+POST /v1/prover/withdraw       request v2, response v2
+POST /v1/proofs/batch-transfer request v1, response v1
 ```
 
-The default implementation may use OkHttp internally, but the public API should allow host apps to
-inject their own client. Remote prover request and response bodies are privacy-sensitive. The
-library must not log them.
+`health()` and `readiness()` parse the v0.4 runtime route/circuit inventory. All proof responses use
+strict versioned envelopes and reject duplicate keys, unknown fields, trailing JSON, and legacy shapes.
+Deposit additionally requires response/request/recomputed commitment equality. Deposit, transfer, and
+withdraw require lowercase canonical hex and canonical 164-byte BN254 Groth16 framing; batch proof bytes
+use canonical base64 and the frozen 164-byte length. Structured HTTP errors preserve status, error code,
+and retryability; only `429 busy` is retryable.
+
+The default implementation uses the platform HTTP transport, while the public API allows host apps to
+inject their own transport. Remote prover request and response bodies are privacy-sensitive. The library
+must not log them.
 
 ## Cosmos Package
 
@@ -183,7 +192,7 @@ Responsibilities:
 
 - Cosmos Clairveil LCD/gRPC-gateway queries.
 - Cosmos privacy event parsing.
-- `privacy_scan` v2 typed scan parsing and cursor persistence.
+- `privacy_scan` v2 typed scan parsing, cursor persistence, and validation-state persistence.
 - Cosmos Merkle path query.
 - Cosmos nullifier query and batch `checkNullifiers` refresh.
 - `CommitmentPathsAtRoot` snapshot query for multi-input payload construction.
