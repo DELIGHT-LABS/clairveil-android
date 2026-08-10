@@ -1,6 +1,6 @@
 # Remaining Work Split (KR)
 
-이 문서는 최신 Clairveil `feat/note-reserve`와 `clairveiljs` main 기준으로
+이 문서는 Clairveil `v0.4.0`, 현재 Clairveil JS main, Clairveil-compatible Maroo privacy ABI 기준으로
 `clairveil-android`가 맞춰야 하는 runtime/SDK 작업의 현재 상태와 후속 작업 경계를 정리합니다.
 
 ## 현재 브랜치에서 반영된 SDK 작업
@@ -67,8 +67,13 @@ Cosmos 쪽에는 `MsgBatchTransfer` 고수준 flow를 추가했습니다.
 - `MsgBatchTransfer` submit
 - broadcast evidence 기록
 
-`clairveiljs`도 batch transfer는 Cosmos wallet profile 전용으로 막고 있으므로,
-Android EVM 쪽은 아직 실제 precompile ABI가 열릴 때까지 capability flag로 비활성화합니다.
+EVM 쪽에도 같은 16x32 payload를 사용하는 single-proof 고수준 flow를 추가했습니다.
+Maroo ABI가 제공하는 2x2 request array 기반 direct/authorized batch는 저수준 submit API로 별도 지원합니다.
+
+- 고수준 single-proof: input selection, current-root path refresh, reservation, batch prover, submit
+- 저수준 direct batch: caller가 개별 2x2 payload/proof와 batch id를 준비해 submit
+- authorized variant: chain contract에서 정의한 authorization을 caller가 준비하고 SDK가 ABI packing/sign/broadcast
+- receipt verification과 calldata/event recovery 모두 batch item 단위로 검증
 
 ### 7. reservation lifecycle
 
@@ -112,7 +117,7 @@ EVM은 특정 체인 이름이 아니라 configured Clairveil EVM privacy precom
 - chain-specific naming 제거
 - `ClairveilEvmPrecompileCapabilities` 추가
 - transfer/withdraw/relayed withdraw 지원 여부를 capability로 사전 검사
-- EVM batch transfer는 현재 기본값 false
+- EVM single-proof/direct/authorized batch transfer capability와 ABI 지원
 - unsupported operation은 proof 생성 전 fail-fast
 
 ### 10. conformance fixture 최신화
@@ -175,15 +180,19 @@ SDK unit/fixture/build 검증은 통과했습니다.
 - merge/zero-note 준비 tx는 user fee인지 확인
 - tx hash와 failure log가 UI에서 복사 가능한지 확인
 
-### 4. EVM batch transfer ABI
+### 4. Maroo testnet query endpoint 계약
 
-현재 `clairveiljs`는 batch transfer를 Cosmos wallet profile 전용으로 제한합니다.
-EVM precompile에 batch transfer ABI가 실제로 추가되면 Android에서 아래 작업이 필요합니다.
+Maroo chain 내부에는 Clairveil module과 query server가 연결돼 있지만, 공개 테스트넷 문서에는 EVM RPC만
+명시돼 있습니다. 아래 wallet query를 제공하는 공식 Cosmos REST/LCD 또는 대체 privacy API가 필요합니다.
 
-- EVM batch transfer capability 활성화
-- precompile ABI encoder 추가
-- revert/failure resolver 추가
-- EVM fixture 또는 precompile conformance 추가
+- `privacy_scan`
+- batch `nullifiers`
+- `commitment_paths_at_root`
+- `tree_state`
+- audit/disclosure/circuit config와 asset registry
+
+LCD를 공개하지 않는 운영 정책이라면 작은 point query는 EVM view/custom RPC로, cursor 기반 scan은
+별도 privacy indexer API로 제공하는 contract를 확정해야 합니다.
 
 ### 5. future Clairveil contract update 대응
 
