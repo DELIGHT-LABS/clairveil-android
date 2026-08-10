@@ -1,8 +1,11 @@
 package io.clairveil.evm
 
+import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilErrorCode
 import io.clairveil.core.ClairveilException
 import io.clairveil.core.DepositSubmitRequest
+import io.clairveil.core.PreparedBatchTransferPayload
+import io.clairveil.core.PreparedBatchTransferProof
 import io.clairveil.core.PreparedWithdrawPayload
 import io.clairveil.core.TransferPayload
 import io.clairveil.core.TxResult
@@ -34,10 +37,73 @@ public interface EvmSigner {
 public interface ClairveilPrivacyAbiAdapter {
     public fun encodeDeposit(request: DepositSubmitRequest): EvmCall
     public fun encodeTransfer(payload: TransferPayload, proofBytes: ByteArray): EvmCall
+    public fun encodeTransferWithAuthorization(
+        payload: TransferPayload,
+        proofBytes: ByteArray,
+        authorization: EvmPrivacyActionAuthorization
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Authorized transfer ABI encoding is not implemented"
+        )
+
     public fun encodeWithdraw(payload: WithdrawPayload, proofBytes: ByteArray): EvmCall
+    public fun encodeWithdrawWithAuthorization(
+        payload: WithdrawPayload,
+        proofBytes: ByteArray,
+        authorization: EvmPrivacyActionAuthorization
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Authorized withdraw ABI encoding is not implemented"
+        )
+
     public fun encodePreparedWithdraw(payload: PreparedWithdrawPayload): EvmCall =
         throw ClairveilException(
             ClairveilErrorCode.UNSUPPORTED_OPERATION,
             "Prepared withdraw ABI encoding is not implemented"
+        )
+
+    public fun encodePreparedWithdrawWithAuthorization(
+        payload: PreparedWithdrawPayload,
+        authorization: EvmPrivacyActionAuthorization
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Authorized prepared withdraw ABI encoding is not implemented"
+        )
+
+    public fun encodeBatchTransfer(payload: PreparedBatchTransferPayload, proof: PreparedBatchTransferProof): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Batch transfer ABI encoding is not implemented"
+        )
+
+    public fun encodeBatchTransferWithAuthorization(
+        payload: PreparedBatchTransferPayload,
+        proof: PreparedBatchTransferProof,
+        authorization: EvmPrivacyActionAuthorization
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Authorized batch transfer ABI encoding is not implemented"
+        )
+
+    public fun encodeDirectBatchTransfer(
+        batchId: Bytes32,
+        requests: List<EvmBatchTransferRequest>
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Direct batch transfer ABI encoding is not implemented"
+        )
+
+    public fun encodeDirectBatchTransferWithAuthorization(
+        batchId: Bytes32,
+        requests: List<EvmAuthorizedBatchTransferRequest>
+    ): EvmCall =
+        throw ClairveilException(
+            ClairveilErrorCode.UNSUPPORTED_OPERATION,
+            "Authorized direct batch transfer ABI encoding is not implemented"
         )
 }
