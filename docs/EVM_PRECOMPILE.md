@@ -7,8 +7,8 @@ If Clairveil privacy is exposed through an EVM precompile, Android should treat 
 
 Do not build Cosmos `MsgDeposit`, `MsgTransfer`, or `MsgWithdraw` in the Clairveil EVM Android path.
 
-Status: implemented under `io.clairveil.evm` for the Clairveil EVM `private/introduce-privacy`
-precompile ABI. State-changing privacy operations are submitted through EVM calldata; tree,
+Status: implemented under `io.clairveil.evm` for the current Clairveil-compatible Maroo testnet
+privacy precompile ABI. State-changing privacy operations are submitted through EVM calldata; tree,
 Merkle, nullifier, audit-config, and normalized event scanning use the Cosmos REST query surface.
 
 Compatibility baseline: this Android implementation targets the configured Clairveil EVM privacy
@@ -63,19 +63,32 @@ Configured precompile calls have two important operational constraints:
 - Deposit and withdraw amounts must use the chain's native privacy denom. The SDK denom should match
   that native coin string.
 
-## Reference ABI Versus Clairveil EVM ABI
+## Current Clairveil EVM ABI
 
-The public `clairveiljs` repository already contains a reference EVM transport for a
-Clairveil-compatible `IPrivacy` precompile. That reference is useful for tests, but it is not
-automatically the Clairveil EVM production contract.
-
-Reference `clairveiljs` tuple signatures:
+The SDK tracks the current Clairveil-compatible Maroo testnet privacy precompile ABI. The default
+precompile address is:
 
 ```text
-deposit((string,bytes,bytes))
-transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes))
-withdraw((bytes,bytes,bytes,bytes,bytes,string,address,string,uint64))
+0x100000000000000000000000000000000000000b
 ```
+
+Current tuple signatures:
+
+```text
+deposit((bytes,bytes,bytes))
+transfer((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64))
+transferWithAuthorization((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+withdraw((bytes,bytes,bytes,string,address,string,uint64))
+withdrawWithAuthorization((bytes,bytes,bytes,string,address,string,uint64),(address,address,uint256,uint64,uint8,bytes))
+batchTransfer(bytes32,(bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64)[])
+batchTransferWithAuthorization(bytes32,((bytes,bytes,bytes[],bytes[],bytes[],bytes[],uint32,bytes,uint8,bytes,bytes,bytes,bytes,bytes,bytes,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))[])
+singleProofBatchTransfer((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64))
+singleProofBatchTransferWithAuthorization((bytes,bytes,bytes[],(bytes,bytes,bytes,uint32,uint8,bytes,bytes,bytes,bytes,bytes,bytes)[],string,uint64,bytes,uint64),(address,address,uint256,uint64,uint8,bytes))
+```
+
+Deposit is payable. The native transparent amount is carried by EVM transaction value, while calldata
+contains only `noteCommitment`, `encryptedNote`, and the canonical deposit proof returned by
+`POST /v1/prover/deposit`.
 
 Current transfer tuple components:
 
@@ -94,11 +107,29 @@ Current transfer tuple components:
 11 auditDisclosureDigest
 12 auditDisclosureTargetPubKey
 13 auditDisclosurePayload
+14 selfViewDisclosureDigest
+15 selfViewDisclosurePayload
+16 expiresAtUnix
 ```
 
-The EVM tuple intentionally does not carry Cosmos `self_view_disclosure_*` fields. Android rejects an
-EVM transfer payload that contains self-view disclosure bytes instead of silently dropping them. Build
-EVM transfer payloads with self-view disclosure disabled; Cosmos transfer payloads may include it.
+Withdraw no longer carries legacy output-note placeholder fields. The current tuple is
+`proof`, `root`, `nullifier`, `amount`, `recipient`, `chainId`, `expiresAtUnix`.
+
+The `*WithAuthorization` entrypoints wrap the same transfer, withdraw, or single-proof batch payload
+with:
+
+```text
+effectiveSender
+executor
+nonce
+deadline
+authorizationKind
+signature
+```
+
+These wrappers are the EVM ABI boundary for relayer-payer flows. The SDK packs and decodes the
+authorization tuple, but the host wallet or relayer protocol must still define and produce the
+correct authorization signature.
 
 The Android EVM package supports that ABI behind a named adapter:
 
@@ -111,12 +142,12 @@ ABI surface supports:
 
 ```kotlin
 data class ClairveilEvmPrecompileCapabilities(
-    val depositProofAbiEnabled: Boolean = false,
+    val depositProofAbiEnabled: Boolean = true,
     val transferEnabled: Boolean = true,
     val withdrawEnabled: Boolean = true,
     val relayedWithdrawEnabled: Boolean = true,
-    val batchTransferEnabled: Boolean = false,
-    val selfViewDisclosureEnabled: Boolean = false
+    val batchTransferEnabled: Boolean = true,
+    val selfViewDisclosureEnabled: Boolean = true
 )
 ```
 
@@ -129,8 +160,8 @@ Apps can then pass `userPrivacyPolicy`, `userDisclosureMode`, and `preparedUserD
 
 ## Relayed Withdraw
 
-Relayed withdraw uses the same `withdraw` precompile method. The difference is who submits the EVM
-transaction:
+Relayed withdraw can use either `withdraw` or `withdrawWithAuthorization`, according to the relayer
+contract agreed by the target chain. The relayer signs and pays for the EVM transaction:
 
 ```text
 user client
@@ -142,68 +173,47 @@ user client
 
 relayer
   -> validates payload_hash, chain_id, recipient, amount, and expires_at_unix against chainNowUnix
-  -> ABI-encodes withdraw(...)
+  -> optionally attaches a chain-defined PrivacyActionAuthorization
+  -> ABI-encodes withdraw(...) or withdrawWithAuthorization(...)
   -> signs and broadcasts with relayer EVM account
 ```
 
 The withdraw recipient is the payload `recipient`. It is not replaced with the relayer address.
 `chainNowUnix` must come from the latest chain block time immediately before relay submission. Do
-not use local device time for relay expiry checks.
-`ClairveilEvmPrecompileAbiAdapter.encodePreparedWithdraw` fills the legacy tuple placeholder fields
-with zero bytes because the current Solidity-facing request struct still contains them, while
-Cosmos `MsgWithdraw` itself has those fields reserved and does not create an output note.
+not use local device time for relay expiry checks. `submitPreparedWithdrawWithAuthorization` accepts
+an already produced authorization. The SDK does not invent the signed digest or custody its key;
+those are chain/wallet protocol inputs.
 
-## Possible Final Precompile Shape
+## Batch Transfer Modes
 
-Final ABI must come from the chain team. Do not treat this as a contract. A possible simpler shape:
+The ABI exposes two deliberately separate batch models:
 
-```solidity
-function deposit(bytes32 commitment, bytes encryptedNote) payable;
-function transfer(
-    bytes proof,
-    bytes32 root,
-    bytes32[] nullifiers,
-    bytes32[] commitments,
-    bytes[] encryptedNotes,
-    bytes disclosure
-);
-function withdraw(
-    bytes proof,
-    bytes32 root,
-    bytes32 nullifier,
-    uint256 amount,
-    address recipient,
-    uint64 expiresAt
-);
+- `singleProofBatchTransfer`: the high-level Clairveil 16-input/32-output batch. Android selects
+  verified-unspent notes, refreshes all paths at one current root, reserves every input, builds one
+  prepared payload, requests one proof, and submits it through `ClairveilEvmClient.batchTransfer`.
+- `batchTransfer(bytes32, PrivacyTransferRequest[])`: a low-level EVM aggregator for multiple
+  already prepared two-input/two-output transfers. Each item keeps its own proof and root and is
+  submitted through `submitDirectBatchTransfer`.
 
-function treeState() view returns (...);
-function merklePath(bytes32 commitment) view returns (...);
-function nullifierUsed(bytes32 nullifier) view returns (bool);
-```
-
-Events are required for note scanning:
-
-```solidity
-event Deposit(address indexed sender, bytes32 commitment, bytes encryptedNote);
-event ShieldedTransfer(address indexed sender, bytes32[] nullifiers, bytes32[] commitments, bytes[] encryptedNotes, bytes disclosure);
-event Withdraw(address indexed sender, address indexed recipient, bytes32 nullifier, uint256 amount);
-```
-
-If Clairveil EVM uses the reference tuple ABI instead, Android should implement the tuple ABI exactly
-instead of this simplified shape.
+Both have authorization variants, but the proof models are not interchangeable. Receipt
+verification requires the single-proof summary event or exactly one matching
+`PrivacyBatchTransferItem` per direct request. Scan recovery binds direct item events to calldata by
+`batchId`, item index, and root.
 
 ## Android Transaction Model
 
 ```kotlin
 data class ClairveilEvmConfig(
-    val chainId: Long,
     val rpcUrl: String,
-    val precompileAddress: String,
-    val nativeSymbol: String,
-    val decimals: Int,
-    val deploymentBlock: Long,
-    val abiMode: ClairveilEvmAbiMode,
-    val rootSigningScheme: ClairveilRootSigningScheme,
+    val restEndpoint: String,
+    val chainId: String,
+    val evmChainId: Long?,
+    val accountPrefix: String,
+    val shieldedAddressPrefix: String,
+    val denom: String,
+    val displayExponent: Int,
+    val privacyPrecompileAddress: String,
+    val deploymentBlock: Long = 0,
 )
 ```
 
@@ -221,7 +231,7 @@ val rawTransaction = signer.signTransaction(call)
 EVM tx:
 
 ```text
-to = config.precompileAddress
+to = config.privacyPrecompileAddress
 value = deposit native amount, if payable
 data = ABI encoded call
 chainId = configured chain id
@@ -333,9 +343,18 @@ shielded_transfer:
 
 ## Amount Handling
 
-The current tuple ABI uses canonical Cosmos coin strings in calldata, for example
-`1000000000000000000aokrw`. The host app may show display units, but SDK calldata must use the
-configured base-unit denom.
+Transfer and withdraw calldata use canonical Cosmos coin strings, for example
+`1000000000000000000<base-denom>`. Deposit is the exception: the amount is carried by EVM
+transaction value, and the deposit proof binds that value to the denom-derived asset ID and note
+commitment. The host app may show display units, but SDK payloads must use the configured base-unit
+denom. The public Maroo testnet RPC validated in August 2026 reports `atokrw` as the native privacy
+denom; local Maroo smoke chains may still use `aokrw`, so apps must not reuse local config on
+testnet.
+
+The same live smoke reported EVM `eth_chainId = 450815`, while withdraw payload validation expected
+the privacy payload `chainId` string `maroo-testnet-1`. Keep these as separate config fields:
+`evmChainId` is used for EVM transaction signing, and `chainId` is bound inside Clairveil privacy
+payloads/proofs.
 
 For a concrete EVM deployment:
 
@@ -347,16 +366,14 @@ denom = base-unit denom used by the privacy module
 
 Do not bake these values into `io.clairveil.core`. They are chain config.
 
-## Open Questions for Chain Team
+## Chain Deployment Inputs
 
-- Exact precompile address.
-- Final ABI.
-- Whether deposit uses `msg.value` or calldata amount.
-- Event schema for note scanning.
-- Whether Merkle paths are available through `eth_call`.
-- Whether a dedicated indexer will exist.
-- Exact circuit payload hash format for EVM withdraw recipient bytes.
-- Whether proof verifier accepts the same payload hash as current Cosmos module.
-- Whether the reference `clairveiljs` tuple ABI is the target, or the deployment defines a different ABI.
+- Precompile address, defaulting to `0x100000000000000000000000000000000000000b`.
+- Runtime native privacy denom and display exponent.
+- REST/gRPC gateway availability for `privacy_scan`, `nullifiers`, `audit_config`, `asset` and
+  `commitment_paths_at_root` queries.
+- Prover endpoint exposing `/v1/prover/deposit`, `/v1/prover/transfer`, `/v1/prover/withdraw`, and
+  `/v1/proofs/batch-transfer`.
+- Deployment block or indexer boundary for EVM log scanning.
 - Whether root signing uses EIP-191, EIP-712, or another wallet flow.
 - Whether the deployment keeps the same shielded address prefix and internal account identity model.
