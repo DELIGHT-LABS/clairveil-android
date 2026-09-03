@@ -8,6 +8,7 @@ public class HttpClairveilProverClient(
     baseUrl: String,
     private val authTokenProvider: (() -> String?)? = null,
     private val timeoutMillis: Long = 30_000,
+    private val runtimeStatusTimeoutMillis: Long = 10_000,
     private val transport: ProverHttpTransport = JavaNetProverHttpTransport()
 ) : ClairveilProverClient {
     private val endpoint = baseUrl.trimEnd('/')
@@ -93,7 +94,7 @@ public class HttpClairveilProverClient(
         transport.getJson(
             url = "$endpoint$path",
             headers = authHeaders(),
-            timeoutMillis = timeoutMillis,
+            timeoutMillis = runtimeStatusTimeoutMillis,
             acceptedStatusCodes = acceptedStatusCodes
         )
     )
