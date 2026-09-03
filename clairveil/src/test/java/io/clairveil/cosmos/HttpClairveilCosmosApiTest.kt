@@ -31,6 +31,36 @@ import kotlin.coroutines.startCoroutine
 
 class HttpClairveilCosmosApiTest {
     @Test
+    fun treeStateWithoutHeightDoesNotUseLeafCountAsSnapshotHeight() = runSuspend {
+        val root = "11".repeat(32)
+        val transport =
+            object : CosmosHttpTransport {
+                override suspend fun get(url: String, timeoutMillis: Long): String =
+                    if (url.endsWith("/tree_state")) {
+                        """{"root":"$root","leaf_count":"5","depth":32,"initialized":true}"""
+                    } else {
+                        "{}"
+                    }
+
+                override suspend fun postJson(
+                    url: String,
+                    body: String,
+                    timeoutMillis: Long
+                ): String = error("Unexpected POST")
+            }
+        val api =
+            HttpClairveilCosmosApi(
+                config = ClairveilCosmosConfig(restEndpoint = "https://example.invalid"),
+                transport = transport
+            )
+
+        val tree = requireNotNull(api.getChainReport().treeState)
+
+        assertEquals(0L, tree.height)
+        assertEquals(5L, tree.leafCount)
+    }
+
+    @Test
     fun broadcastWaitsForCommittedTransactionResult() = runSuspend {
         val server = MockWebServer()
         server.enqueue(

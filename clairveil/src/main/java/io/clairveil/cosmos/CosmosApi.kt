@@ -356,7 +356,7 @@ public class HttpClairveilCosmosApi(
         val state = json.optJSONObject("tree_state") ?: json.optJSONObject("state") ?: json
         return TreeState(
             root = parseFieldElement(state.optString("root", state.optString("root_hash"))),
-            height = state.optString("height", state.optString("leaf_count", "0")).toLong(),
+            height = state.optString("height", "0").toLongOrNull().orZero(),
             size = state.optString("size", state.optString("leaf_count", "0")).toLong(),
             depth = state.optString("depth", "0").toIntOrNull() ?: 0,
             initialized = state.optBoolean("initialized", state.optString("leaf_count", "0").toLongOrNull().orZero() > 0),
