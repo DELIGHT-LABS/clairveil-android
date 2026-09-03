@@ -44,6 +44,9 @@ import io.clairveil.prover.DepositProverRequest
 import io.clairveil.prover.TransferProverRequest
 import io.clairveil.prover.UnsupportedClairveilProverClient
 import io.clairveil.prover.WithdrawProverRequest
+import io.clairveil.reservation.ClairveilNoteReservationManager
+import io.clairveil.storage.ClairveilNoteStore
+import io.clairveil.storage.InMemoryClairveilNoteStore
 import org.json.JSONObject
 
 public class ClairveilEvmWalletClient(
@@ -52,6 +55,8 @@ public class ClairveilEvmWalletClient(
     private val signer: EvmSigner,
     private val api: ClairveilCosmosApi = HttpClairveilCosmosApi(config.evm.toCosmosQueryConfig()),
     private val prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
+    private val noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
+    private val reservationManager: ClairveilNoteReservationManager? = null,
     private val core: ClairveilCore = ClairveilCore(),
     private val transparentBalanceReader: ClairveilEvmTransparentBalanceReader = DefaultClairveilEvmTransparentBalanceReader(config.evm, rpc)
 ) {
@@ -61,7 +66,9 @@ public class ClairveilEvmWalletClient(
         rpc = rpc,
         signer = signer,
         prover = prover,
-        api = api
+        api = api,
+        noteStore = noteStore,
+        reservationManager = reservationManager
     )
 
     public companion object {
@@ -71,6 +78,8 @@ public class ClairveilEvmWalletClient(
             rpc: EvmRpcClient = JavaNetEvmRpcClient(config.evm.rpcUrl),
             api: ClairveilCosmosApi = HttpClairveilCosmosApi(config.evm.toCosmosQueryConfig()),
             prover: ClairveilProverClient = UnsupportedClairveilProverClient(),
+            noteStore: ClairveilNoteStore = InMemoryClairveilNoteStore(),
+            reservationManager: ClairveilNoteReservationManager? = null,
             transparentBalanceReader: ClairveilEvmTransparentBalanceReader? = null
         ): ClairveilEvmWalletClient = ClairveilEvmWalletClient(
             config = config,
@@ -78,6 +87,8 @@ public class ClairveilEvmWalletClient(
             signer = signer,
             api = api,
             prover = prover,
+            noteStore = noteStore,
+            reservationManager = reservationManager,
             transparentBalanceReader = transparentBalanceReader ?: DefaultClairveilEvmTransparentBalanceReader(config.evm, rpc)
         )
     }
@@ -206,7 +217,24 @@ public class ClairveilEvmWalletClient(
         requireTransparentBalance: Boolean = true,
         transparentBalanceReserve: BaseUnits = BaseUnits.ZERO
     ): ClairveilEvmDepositResult {
-        ensurePrivacyDeployed("deposit")
+        val prepared = prepareDeposit(
+            account = account,
+            amount = amount,
+            memo = memo,
+            requireTransparentBalance = requireTransparentBalance,
+            transparentBalanceReserve = transparentBalanceReserve
+        )
+        return submitPreparedDeposit(prepared)
+    }
+
+    public suspend fun prepareDeposit(
+        account: ClairveilEvmAccount,
+        amount: BaseUnits,
+        memo: String? = null,
+        requireTransparentBalance: Boolean = true,
+        transparentBalanceReserve: BaseUnits = BaseUnits.ZERO
+    ): ClairveilEvmPreparedDeposit {
+        ensurePrivacyDeployed("deposit preparation")
         if (requireTransparentBalance) {
             val transparent = transparentBalanceReader.readEvmSpendable(account)
             val balance = transparent.amount
@@ -237,15 +265,26 @@ public class ClairveilEvmWalletClient(
         val commitment = core.noteCommitment(note)
         val encryptedNote = core.encryptNote(note)
         val request = buildDepositRequest(note, commitment, encryptedNote)
-        val tx = evmClient.submitDeposit(
-            request
-        )
-        return ClairveilEvmDepositResult(
-            tx = tx,
+        return ClairveilEvmPreparedDeposit(
+            request = request,
             note = note,
             commitment = commitment,
             encryptedNote = encryptedNote,
             amount = amount
+        )
+    }
+
+    public suspend fun submitPreparedDeposit(
+        prepared: ClairveilEvmPreparedDeposit
+    ): ClairveilEvmDepositResult {
+        ensurePrivacyDeployed("prepared deposit")
+        val tx = evmClient.submitDeposit(prepared.request)
+        return ClairveilEvmDepositResult(
+            tx = tx,
+            note = prepared.note,
+            commitment = prepared.commitment,
+            encryptedNote = prepared.encryptedNote,
+            amount = prepared.amount
         )
     }
 
@@ -310,16 +349,61 @@ public class ClairveilEvmWalletClient(
             ),
             changeAddress = account.material.shieldedAddress
         )
-        val submitted = submitTransferPlan(account, plan, userDisclosureOptions)
-        val spentNullifiers = submitted.payload.inputs.map { it.nullifier }.toSet()
+        val prepared = prepareTransferPlan(account, plan, userDisclosureOptions)
+        return submitPreparedTransfer(
+            prepared = prepared,
+            scannedNotes = freshNotes
+        )
+    }
+
+    public suspend fun prepareTransfer(
+        account: ClairveilEvmAccount,
+        recipient: String,
+        amount: BaseUnits,
+        scannedNotes: List<ClairveilEvmRecoveredNote>,
+        memo: String? = null,
+        userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
+    ): ClairveilEvmPreparedTransfer {
+        ensurePrivacyDeployed("transfer preparation")
+        val freshNotes = refreshSpentStates(scannedNotes)
+        val spendable = spendableWithMerkle(ClairveilEvmNotes.sort(freshNotes))
+        val plan =
+            ClairveilPlanner.planTransfer(
+                spendableNotes = spendable,
+                recipients =
+                listOf(
+                    TransferRecipient(
+                        address = ShieldedAddressCodec.decode(recipient),
+                        assetId = AssetId(config.evm.denom),
+                        amount = amount,
+                        memo = memo
+                    )
+                ),
+                changeAddress = account.material.shieldedAddress
+            )
+        return prepareTransferPlan(account, plan, userDisclosureOptions)
+    }
+
+    public suspend fun submitPreparedTransfer(
+        prepared: ClairveilEvmPreparedTransfer,
+        scannedNotes: List<ClairveilEvmRecoveredNote> = emptyList()
+    ): ClairveilEvmTransferResult {
+        ensurePrivacyDeployed("prepared transfer")
+        val tx =
+            evmClient.submitTransfer(
+                TransferSubmitRequest(
+                    payload = prepared.payload,
+                    proofBytes = prepared.proofBytes
+                )
+            )
+        val spentNullifiers = prepared.payload.inputs.map { it.nullifier }.toSet()
         return ClairveilEvmTransferResult(
-            tx = submitted.tx,
-            payload = submitted.payload,
-            selectedInputCount = plan.inputs.size,
-            outputCount = plan.recipients.size + if (plan.change != null) 1 else 0,
-            changeAmount = plan.change?.amount,
-            autoPlanSteps = emptyList(),
-            recoveredNotes = ClairveilEvmNotes.applySpentNullifiers(freshNotes, spentNullifiers)
+            tx = tx,
+            payload = prepared.payload,
+            selectedInputCount = prepared.selectedInputCount,
+            outputCount = prepared.outputCount,
+            changeAmount = prepared.changeAmount,
+            recoveredNotes = ClairveilEvmNotes.applySpentNullifiers(scannedNotes, spentNullifiers)
         )
     }
 
@@ -421,13 +505,52 @@ public class ClairveilEvmWalletClient(
             assetId = AssetId(config.evm.denom),
             amount = amount
         )
-        val submitted = submitWithdrawNote(account, selected, transparentRecipient, expiresAtUnix)
+        val prepared = prepareDirectWithdraw(account, selected, transparentRecipient, expiresAtUnix)
+        return submitPreparedDirectWithdraw(
+            prepared = prepared,
+            scannedNotes = freshNotes
+        )
+    }
+
+    public suspend fun prepareDirectWithdraw(
+        account: ClairveilEvmAccount,
+        transparentRecipient: String,
+        amount: BaseUnits,
+        scannedNotes: List<ClairveilEvmRecoveredNote>,
+        expiresAtUnix: Long = (System.currentTimeMillis() / 1_000L) + 600L
+    ): ClairveilEvmPreparedDirectWithdraw {
+        ensurePrivacyDeployed("withdraw preparation")
+        val freshNotes = refreshSpentStates(scannedNotes)
+        val selected =
+            ClairveilPlanner.planWithdraw(
+                spendableNotes = spendableWithMerkle(ClairveilEvmNotes.sort(freshNotes)),
+                assetId = AssetId(config.evm.denom),
+                amount = amount
+            )
+        return prepareDirectWithdraw(account, selected, transparentRecipient, expiresAtUnix)
+    }
+
+    public suspend fun submitPreparedDirectWithdraw(
+        prepared: ClairveilEvmPreparedDirectWithdraw,
+        scannedNotes: List<ClairveilEvmRecoveredNote> = emptyList()
+    ): ClairveilEvmWithdrawResult {
+        ensurePrivacyDeployed("prepared withdraw")
+        val tx =
+            evmClient.submitWithdraw(
+                WithdrawSubmitRequest(
+                    payload = prepared.payload,
+                    proofBytes = prepared.proofBytes
+                )
+            )
         return ClairveilEvmWithdrawResult(
-            tx = submitted.tx,
-            payload = submitted.payload,
-            commitment = selected.commitment,
-            autoPlanSteps = emptyList(),
-            recoveredNotes = ClairveilEvmNotes.applySpentNullifiers(freshNotes, setOf(submitted.payload.input.nullifier))
+            tx = tx,
+            payload = prepared.payload,
+            commitment = prepared.commitment,
+            recoveredNotes =
+            ClairveilEvmNotes.applySpentNullifiers(
+                scannedNotes,
+                setOf(prepared.payload.input.nullifier)
+            )
         )
     }
 
@@ -500,7 +623,7 @@ public class ClairveilEvmWalletClient(
                 action = ClairveilEvmAutoPlanAction.PREPARE_DUMMY,
                 tx = dummy.tx
             )
-            notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest)
+            notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
             return ClairveilEvmAutoPlanProgress(
                 action = step.action,
                 step = step,
@@ -514,6 +637,12 @@ public class ClairveilEvmWalletClient(
             recipient = target,
             changeAddress = account.material.shieldedAddress
         )
+        if (plan.action == TransferPlanAction.FINAL_TRANSFER && !autoPlanOptions.allowFinalAction) {
+            throw ClairveilException(
+                ClairveilErrorCode.INVALID_PAYLOAD,
+                "Transfer preparation is no longer required; generate the final proof instead"
+            )
+        }
         val submitted = submitTransferPlan(
             account = account,
             plan = plan,
@@ -533,7 +662,7 @@ public class ClairveilEvmWalletClient(
             selectedInputTotal = plan.selectedInputTotal,
             changeAmount = plan.change?.amount
         )
-        notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest)
+        notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
 
         if (plan.action == TransferPlanAction.FINAL_TRANSFER) {
             val transfer = ClairveilEvmTransferResult(
@@ -579,6 +708,37 @@ public class ClairveilEvmWalletClient(
         autoPlanOptions = autoPlanOptions
     )
 
+    public suspend fun nextTransferPreparationAction(
+        account: ClairveilEvmAccount,
+        recipient: String,
+        amount: BaseUnits,
+        scannedNotes: List<ClairveilEvmRecoveredNote>,
+        memo: String? = null
+    ): ClairveilEvmAutoPlanAction? {
+        ensurePrivacyDeployed("transfer preparation planning")
+        val assetId = AssetId(config.evm.denom)
+        val freshNotes = refreshSpentStates(scannedNotes)
+        val spendable = spendableWithMerkle(ClairveilEvmNotes.sort(freshNotes))
+        if (ClairveilPlanner.needsZeroDummy(spendable, assetId, amount)) {
+            return ClairveilEvmAutoPlanAction.PREPARE_DUMMY
+        }
+        val plan =
+            ClairveilPlanner.planTransferStep(
+                spendableNotes = spendable,
+                recipient =
+                TransferRecipient(
+                    address = ShieldedAddressCodec.decode(recipient),
+                    assetId = assetId,
+                    amount = amount,
+                    memo = memo
+                ),
+                changeAddress = account.material.shieldedAddress
+            )
+        return plan.action.toEvmAction().takeUnless {
+            it == ClairveilEvmAutoPlanAction.FINAL_TRANSFER
+        }
+    }
+
     public suspend fun executeWithdrawPlanStep(
         account: ClairveilEvmAccount,
         transparentRecipient: String,
@@ -594,8 +754,14 @@ public class ClairveilEvmWalletClient(
         val spendable = spendableWithMerkle(notes)
         val exact = ClairveilPlanner.findExactWithdrawNote(spendable, assetId, amount)
         if (exact != null) {
+            if (!autoPlanOptions.allowFinalAction) {
+                throw ClairveilException(
+                    ClairveilErrorCode.INVALID_PAYLOAD,
+                    "Withdraw preparation is no longer required; generate the final proof instead"
+                )
+            }
             val submitted = submitWithdrawNote(account, exact, transparentRecipient, expiresAtUnix)
-            notes = rescanPlannedNotes(account, notes, setOf(submitted.payload.input.nullifier), autoPlanOptions.scanRequest)
+            notes = rescanPlannedNotes(account, notes, setOf(submitted.payload.input.nullifier), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
             val step = ClairveilEvmAutoPlanStep(
                 action = ClairveilEvmAutoPlanAction.WITHDRAW,
                 tx = submitted.tx,
@@ -626,6 +792,36 @@ public class ClairveilEvmWalletClient(
             memo = "withdraw exact note",
             autoPlanOptions = autoPlanOptions
         )
+    }
+
+    public suspend fun nextWithdrawPreparationAction(
+        account: ClairveilEvmAccount,
+        amount: BaseUnits,
+        scannedNotes: List<ClairveilEvmRecoveredNote>
+    ): ClairveilEvmAutoPlanAction? {
+        ensurePrivacyDeployed("withdraw preparation planning")
+        val assetId = AssetId(config.evm.denom)
+        val freshNotes = refreshSpentStates(scannedNotes)
+        val spendable = spendableWithMerkle(ClairveilEvmNotes.sort(freshNotes))
+        if (ClairveilPlanner.findExactWithdrawNote(spendable, assetId, amount) != null) {
+            return null
+        }
+        if (ClairveilPlanner.needsZeroDummy(spendable, assetId, amount)) {
+            return ClairveilEvmAutoPlanAction.PREPARE_DUMMY
+        }
+        val plan =
+            ClairveilPlanner.planTransferStep(
+                spendableNotes = spendable,
+                recipient =
+                TransferRecipient(
+                    address = account.material.shieldedAddress,
+                    assetId = assetId,
+                    amount = amount,
+                    memo = "withdraw exact note"
+                ),
+                changeAddress = account.material.shieldedAddress
+            )
+        return plan.action.toEvmAction()
     }
 
     public suspend fun executeRelayWithdrawPlanStep(
@@ -864,7 +1060,7 @@ public class ClairveilEvmWalletClient(
                 action = ClairveilEvmAutoPlanAction.PREPARE_DUMMY,
                 tx = dummy.tx
             )
-            val updatedNotes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest)
+            val updatedNotes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
             return ClairveilEvmAutoPlanProgress(
                 action = step.action,
                 step = step,
@@ -894,7 +1090,7 @@ public class ClairveilEvmWalletClient(
             selectedInputTotal = plan.selectedInputTotal,
             changeAmount = plan.change?.amount
         )
-        val updatedNotes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest)
+        val updatedNotes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
         return ClairveilEvmAutoPlanProgress(
             action = step.action,
             step = step,
@@ -934,7 +1130,7 @@ public class ClairveilEvmWalletClient(
                     action = ClairveilEvmAutoPlanAction.PREPARE_DUMMY,
                     tx = dummy.tx
                 )
-                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest)
+                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
                 return@repeat
             }
 
@@ -963,7 +1159,7 @@ public class ClairveilEvmWalletClient(
                 selectedInputTotal = plan.selectedInputTotal,
                 changeAmount = plan.change?.amount
             )
-            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest)
+            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
 
             if (plan.action == TransferPlanAction.FINAL_TRANSFER) {
                 return ClairveilEvmTransferResult(
@@ -1004,7 +1200,7 @@ public class ClairveilEvmWalletClient(
             val exact = ClairveilPlanner.findExactWithdrawNote(spendable, assetId, amount)
             if (exact != null) {
                 val submitted = submitWithdrawNote(account, exact, transparentRecipient, expiresAtUnix)
-                notes = rescanPlannedNotes(account, notes, setOf(submitted.payload.input.nullifier), autoPlanOptions.scanRequest)
+                notes = rescanPlannedNotes(account, notes, setOf(submitted.payload.input.nullifier), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
                 steps += ClairveilEvmAutoPlanStep(
                     action = ClairveilEvmAutoPlanAction.WITHDRAW,
                     tx = submitted.tx,
@@ -1033,7 +1229,7 @@ public class ClairveilEvmWalletClient(
                     action = ClairveilEvmAutoPlanAction.PREPARE_DUMMY,
                     tx = dummy.tx
                 )
-                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest)
+                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
                 return@repeat
             }
 
@@ -1058,7 +1254,7 @@ public class ClairveilEvmWalletClient(
                 selectedInputTotal = plan.selectedInputTotal,
                 changeAmount = plan.change?.amount
             )
-            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest)
+            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
         }
 
         throw ClairveilException(
@@ -1113,7 +1309,7 @@ public class ClairveilEvmWalletClient(
                     action = ClairveilEvmAutoPlanAction.PREPARE_DUMMY,
                     tx = dummy.tx
                 )
-                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest)
+                notes = rescanPlannedNotes(account, notes, emptySet(), autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
                 return@repeat
             }
 
@@ -1138,7 +1334,7 @@ public class ClairveilEvmWalletClient(
                 selectedInputTotal = plan.selectedInputTotal,
                 changeAmount = plan.change?.amount
             )
-            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest)
+            notes = rescanPlannedNotes(account, notes, spentNullifiers, autoPlanOptions.scanRequest, autoPlanOptions.rescanAfterStep)
         }
 
         throw ClairveilException(
@@ -1152,6 +1348,22 @@ public class ClairveilEvmWalletClient(
         plan: TransferPlan,
         userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
     ): SubmittedTransfer {
+        val prepared = prepareTransferPlan(account, plan, userDisclosureOptions)
+        val tx =
+            evmClient.submitTransfer(
+                TransferSubmitRequest(
+                    payload = prepared.payload,
+                    proofBytes = prepared.proofBytes
+                )
+            )
+        return SubmittedTransfer(tx = tx, payload = prepared.payload)
+    }
+
+    private suspend fun prepareTransferPlan(
+        account: ClairveilEvmAccount,
+        plan: TransferPlan,
+        userDisclosureOptions: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate()
+    ): ClairveilEvmPreparedTransfer {
         val currentPlan = plan.copy(inputs = inputsWithCurrentRoot(plan.inputs))
         val outputNotes = (currentPlan.recipients + listOfNotNull(currentPlan.change)).map {
             core.createNote(it.assetId, it.amount, it.address, it.memo)
@@ -1177,8 +1389,13 @@ public class ClairveilEvmWalletClient(
                 error
             )
         }
-        val tx = evmClient.submitTransfer(TransferSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
-        return SubmittedTransfer(tx = tx, payload = payload)
+        return ClairveilEvmPreparedTransfer(
+            payload = payload,
+            proofBytes = proof.proofBytes,
+            selectedInputCount = plan.inputs.size,
+            outputCount = plan.recipients.size + if (plan.change != null) 1 else 0,
+            changeAmount = plan.change?.amount
+        )
     }
 
     private suspend fun submitWithdrawNote(
@@ -1187,6 +1404,23 @@ public class ClairveilEvmWalletClient(
         transparentRecipient: String,
         expiresAtUnix: Long
     ): SubmittedWithdraw {
+        val prepared = prepareDirectWithdraw(account, selected, transparentRecipient, expiresAtUnix)
+        val tx =
+            evmClient.submitWithdraw(
+                WithdrawSubmitRequest(
+                    payload = prepared.payload,
+                    proofBytes = prepared.proofBytes
+                )
+            )
+        return SubmittedWithdraw(tx = tx, payload = prepared.payload)
+    }
+
+    private suspend fun prepareDirectWithdraw(
+        account: ClairveilEvmAccount,
+        selected: SpendableNote,
+        transparentRecipient: String,
+        expiresAtUnix: Long
+    ): ClairveilEvmPreparedDirectWithdraw {
         val currentSelected = inputsWithCurrentRoot(listOf(selected)).single()
         val payload = core.buildWithdrawPayload(
             input = currentSelected,
@@ -1205,8 +1439,11 @@ public class ClairveilEvmWalletClient(
                 error
             )
         }
-        val tx = evmClient.submitWithdraw(WithdrawSubmitRequest(payload = payload, proofBytes = proof.proofBytes))
-        return SubmittedWithdraw(tx = tx, payload = payload)
+        return ClairveilEvmPreparedDirectWithdraw(
+            payload = payload,
+            proofBytes = proof.proofBytes,
+            commitment = selected.commitment
+        )
     }
 
     private suspend fun prepareWithdrawNote(
@@ -1260,9 +1497,11 @@ public class ClairveilEvmWalletClient(
         account: ClairveilEvmAccount,
         currentNotes: List<ClairveilEvmRecoveredNote>,
         spentNullifiers: Set<Bytes32>,
-        request: ClairveilEvmScanRequest
+        request: ClairveilEvmScanRequest,
+        enabled: Boolean
     ): List<ClairveilEvmRecoveredNote> {
         val marked = ClairveilEvmNotes.applySpentNullifiers(currentNotes, spentNullifiers)
+        if (!enabled) return marked
         val scan = scanNotes(account, request)
         return ClairveilEvmNotes.applySpentNullifiers(ClairveilEvmNotes.merge(marked, scan), spentNullifiers)
     }

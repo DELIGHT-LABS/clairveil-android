@@ -220,6 +220,33 @@ class ClairveilEvmWalletClientTest {
     }
 
     @Test
+    fun preparedDepositDoesNotSignOrBroadcastUntilSubmitted() = runSuspend {
+        val core = ClairveilCore()
+        val account = account(core)
+        val rpc = RecordingRpc(balanceWei = BigInteger.valueOf(100))
+        val signer = RecordingSigner()
+        val prover = RecordingProver()
+        val client = client(rpc = rpc, signer = signer, prover = prover)
+
+        val prepared =
+            client.prepareDeposit(
+                account = account,
+                amount = BaseUnits.of(9),
+                memo = "staged deposit"
+            )
+
+        assertTrue(prover.lastDepositRequest != null)
+        assertEquals(null, signer.lastCall)
+        assertEquals(0, rpc.sentTransactionCount)
+
+        val result = client.submitPreparedDeposit(prepared)
+
+        assertEquals("0xsent", result.tx.txHash)
+        assertTrue(signer.lastCall != null)
+        assertEquals(1, rpc.sentTransactionCount)
+    }
+
+    @Test
     fun depositRejectsProofRequirementWhileLegacyDepositAbiIsConfigured() = runSuspend {
         val core = ClairveilCore()
         val account = account(core)
@@ -876,9 +903,14 @@ class ClairveilEvmWalletClientTest {
         private val latestBlock: Long = 1,
         private val balanceError: RuntimeException? = null
     ) : EvmRpcClient {
+        var sentTransactionCount: Int = 0
+
         override suspend fun call(to: String, data: ByteArray, blockTag: String): ByteArray = ByteArray(0)
 
-        override suspend fun sendRawTransaction(rawTransaction: ByteArray): TxResult = TxResult(txHash = "0xsent")
+        override suspend fun sendRawTransaction(rawTransaction: ByteArray): TxResult {
+            sentTransactionCount += 1
+            return TxResult(txHash = "0xsent")
+        }
 
         override suspend fun getBlockNumber(): Long = latestBlock
 

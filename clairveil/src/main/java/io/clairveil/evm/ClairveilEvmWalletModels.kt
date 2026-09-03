@@ -3,6 +3,7 @@ package io.clairveil.evm
 import io.clairveil.core.BaseUnits
 import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilNote
+import io.clairveil.core.DepositSubmitRequest
 import io.clairveil.core.EncryptedNote
 import io.clairveil.core.NullifierUsage
 import io.clairveil.core.PreparedBatchTransferPayload
@@ -79,7 +80,9 @@ public data class ClairveilEvmAutoPlanOptions(
     public val autoDummy: Boolean = false,
     public val autoSign: Boolean = false,
     public val maxSteps: Int = 6,
-    public val scanRequest: ClairveilEvmScanRequest = ClairveilEvmScanRequest()
+    public val scanRequest: ClairveilEvmScanRequest = ClairveilEvmScanRequest(),
+    public val rescanAfterStep: Boolean = true,
+    public val allowFinalAction: Boolean = true
 ) {
     init {
         require(maxSteps > 0) { "maxSteps must be positive" }
@@ -97,6 +100,14 @@ public data class ClairveilEvmScanResult(
 
 public data class ClairveilEvmDepositResult(
     public val tx: TxResult,
+    public val note: ClairveilNote,
+    public val commitment: Bytes32,
+    public val encryptedNote: EncryptedNote,
+    public val amount: BaseUnits
+)
+
+public data class ClairveilEvmPreparedDeposit(
+    public val request: DepositSubmitRequest,
     public val note: ClairveilNote,
     public val commitment: Bytes32,
     public val encryptedNote: EncryptedNote,
@@ -142,6 +153,14 @@ public data class ClairveilEvmTransferResult(
     public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
 )
 
+public data class ClairveilEvmPreparedTransfer(
+    public val payload: TransferPayload,
+    public val proofBytes: ByteArray,
+    public val selectedInputCount: Int,
+    public val outputCount: Int,
+    public val changeAmount: BaseUnits?
+)
+
 public data class ClairveilEvmBatchTransferResult(
     public val tx: TxResult,
     public val payload: PreparedBatchTransferPayload,
@@ -156,6 +175,12 @@ public data class ClairveilEvmWithdrawResult(
     public val commitment: Bytes32,
     public val autoPlanSteps: List<ClairveilEvmAutoPlanStep> = emptyList(),
     public val recoveredNotes: List<ClairveilEvmRecoveredNote> = emptyList()
+)
+
+public data class ClairveilEvmPreparedDirectWithdraw(
+    public val payload: WithdrawPayload,
+    public val proofBytes: ByteArray,
+    public val commitment: Bytes32
 )
 
 public data class ClairveilEvmPreparedWithdrawResult(
