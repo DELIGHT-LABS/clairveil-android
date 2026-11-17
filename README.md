@@ -1,149 +1,88 @@
-# clairveil-android
+# Clairveil Android
 
-Android/Kotlin SDK design notes for Clairveil privacy features.
-
-This repository is intended to turn the current native Android prototype into one reusable Android
-library first. The implementation starts from the Clairveil reference chain contracts and includes
-the Clairveil EVM precompile path under the same SDK artifact.
-
-Initial published artifact:
-
-```text
-io.clairveil:clairveil-android
-```
-
-Internal package boundaries:
-
-- `io.clairveil.core`: chain-agnostic privacy primitives and workflow logic.
-- `io.clairveil.cosmos`: Cosmos SDK chain client for existing/local Clairveil modules.
-- `io.clairveil.evm`: EVM precompile client surface for EVM-facing chains.
-- `io.clairveil.prover`: remote prover API client.
-- `io.clairveil.storage`: note-store interfaces and helpers.
-- `io.clairveil.conformance`: fixture-based compatibility tests against the Go/JS contracts.
-
-The important design rule is simple: privacy math lives in core packages, chain submission lives in
-chain-specific packages. The code should be laid out so these packages can later become separate
-Gradle/Maven modules if that becomes worth the extra release complexity.
-
-## Implementation Priority
-
-```text
-Stable first:
-  io.clairveil.core
-  io.clairveil.prover
-  io.clairveil.cosmos
-  io.clairveil.storage
-  io.clairveil.conformance
-
-Clairveil EVM:
-  io.clairveil.evm
-```
-
-The current Clairveil EVM adapter follows the Clairveil-compatible Maroo testnet precompile ABI:
-
-- precompile address
-- deposit/transfer/withdraw/single-proof batch-transfer ABI
-- direct and relayed withdraw helpers
-- event topics
-- Cosmos REST query surface for tree/nullifier/Merkle/event scanning
-- amount model
-- all-private, public, and recipient-encrypted user disclosure options
-- transfer disclosure decoding from EVM transaction calldata
-- prover payload hash compatibility
-- auto-plan step APIs for manual transaction approval flows
-
-For EVM-facing chains, state-changing privacy calls are expected to be direct EOA transactions
-unless the configured precompile explicitly supports another sender model. The configured SDK denom
-must match the chain's native privacy coin denom.
-
-## Documents
-
-- [Architecture](docs/ARCHITECTURE.md) / [KR](docs/ARCHITECTURE_KR.md)
-- [Module Design](docs/MODULE_DESIGN.md) / [KR](docs/MODULE_DESIGN_KR.md)
-- [Clairveil EVM Precompile](docs/EVM_PRECOMPILE.md) / [KR](docs/EVM_PRECOMPILE_KR.md)
-- [Android EVM Privacy Integration Guide](docs/ANDROID_EVM_PRIVACY_INTEGRATION.md) /
-  [KR](docs/ANDROID_EVM_PRIVACY_INTEGRATION_KR.md)
-- [Cosmos SDK Adapter](docs/COSMOS_SDK_ADAPTER.md) / [KR](docs/COSMOS_SDK_ADAPTER_KR.md)
-- [Distribution and R8](docs/DISTRIBUTION_AND_R8.md) / [KR](docs/DISTRIBUTION_AND_R8_KR.md)
-- [Porting from Multichain Android](docs/PORTING_FROM_MULTICHAIN_ANDROID.md) /
-  [KR](docs/PORTING_FROM_MULTICHAIN_ANDROID_KR.md)
-- [Validation Summary](docs/VALIDATION_SUMMARY.md) / [KR](docs/VALIDATION_SUMMARY_KR.md)
-- [Secure Memory and Secret Lifecycle Future Work](docs/SECURE_MEMORY_FUTURE_WORK.md) /
-  [KR](docs/SECURE_MEMORY_FUTURE_WORK_KR.md)
-
-## Short Direction
-
-Apps should initially consume one artifact:
+Android/Kotlin wallet SDK targeting the Clairveil **v0.6.1 V2 audit-field contract**.
+One Android library module and one Maven artifact:
 
 ```kotlin
-implementation("io.clairveil:clairveil-android:0.1.0-alpha01")
+implementation("io.clairveil:clairveil-android:<version>")
 ```
 
-## Current Implementation Status
+## Wallet API
 
-The repository now contains the initial single-artifact Android library implementation:
-
-```text
-clairveil/src/main/java/io/clairveil/core
-clairveil/src/main/java/io/clairveil/prover
-clairveil/src/main/java/io/clairveil/cosmos
-clairveil/src/main/java/io/clairveil/storage
-clairveil/src/main/java/io/clairveil/conformance
-clairveil/src/main/java/io/clairveil/evm
-```
-
-Local verification:
-
-```bash
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:testDebugUnitTest :clairveil:ktlintCheck
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:assembleRelease
-ANDROID_HOME=/path/to/Android/sdk ./gradlew :clairveil:publishReleasePublicationToMavenLocal
-```
-
-The `:clairveil` module publishes the single artifact `io.clairveil:clairveil-android`.
-
-Current upstream compatibility baseline: Clairveil `v0.4.0`.
-
-The Cosmos transaction path is wired through `CosmosTxEncoder` so generated
-`clairveil.privacy.v1` protobuf bindings can be added without leaking chain-specific encoding into
-`io.clairveil.core`.
-
-Current runtime contracts covered by the SDK:
-
-- `privacy_scan` v2 cursor storage and event/output accumulation.
-- fail-closed typed `privacy_scan` v2 page validation against the requested cursor and limits.
-- `privacy_scan` v2 canonical field, public disclosure digest, terminal page, and validation-state checks.
-- fail-closed nullifier status refresh through batch `checkNullifiers`.
-- atomic note-store scan commits for notes, spent states, cursors, and scan validation state.
-- note reservation lifecycle for concurrent transfer, withdraw, relayed withdraw, and batch transfer planning.
-- Cosmos `MsgBatchTransfer` payload/prover/submit flow.
-- relayed withdraw submission validation against chain block time via `chainNowUnix`.
-- EVM precompile calldata/event support for the current Clairveil-compatible Maroo testnet ABI.
-- high-level single-proof EVM batch planning plus low-level direct/authorized batch ABI support.
-- canonical `POST /v1/prover/deposit` request/response binding with strict 164-byte BN254 proof
-  validation, typed HTTP errors, and prover runtime health/readiness inventory.
-
-There is no BOM in the first release line. Keep package boundaries strict internally so a future
-release can split `core`, `cosmos`, `prover`, and `evm` into separate artifacts without redesigning
-the API.
-
-Recommended public entry points after the stable packages exist:
+Start with the [wallet developer guide](docs/WALLET_API.md) ([한국어](docs/WALLET_API_KR.md)).
+A home screen needs an unlocked privacy account, authenticated network configuration, note storage
+and a recovery backend. It does **not** need a signer, prover, verification keys or EVM ABI:
 
 ```kotlin
-val client = ClairveilCosmosClient.create(
-    config = ClairveilCosmosConfig(...),
-    signer = CosmosSignerAdapter(...)
-)
+val home = ClairveilWalletReader.open(restEndpoint, network, material, notes, recovery, reservationIndex)
+val balance = home.refreshBalance(asset)
+// available is null for an incomplete scan, missing evidence, or an unattached reservation index.
 
-val material = client.deriveAccount(rootSeed)
-val scan = client.scanNotes(material)
-val tx = client.deposit(amount = "1.0", material = material)
+val wallet = cosmosClient.wallet(network, material, storage, proving) // Also a ClairveilWalletReader.
+// Prepare only after consent to send private witness data to this trusted prover.
+wallet.prepareTransferStep(payment, expiresAtUnix).use { step ->
+    if (approve(step)) step.submit() // approve is your wallet's UI. No approval, no transaction.
+}
 ```
 
-Advanced apps can inject their own RPC, signer, storage, and prover implementations.
+Each preparation represents **one transaction**, not approval for an automatic sequence.
+An unused step is discarded on leaving `use`, including cancellation; explicit submit/discard/handoff remain available.
+Never retry an ambiguous submission with a new signature.
 
-For EVM-facing chains, `ClairveilEvmClient` and `ClairveilEvmWalletClient` mirror the Cosmos
-high-level flow while submitting state-changing privacy operations through the Clairveil EVM
-precompile ABI. The SDK owns privacy payloads, proof requests, precompile calldata, auto-planning,
-and prepared relayed-withdraw payloads; host apps still own wallet key custody, signing UX,
-endpoint selection, persistent note/reservation storage, and any production relayer service.
+## Included
+
+- V2 typed scan, atomic cursor/checkpoint storage, batch nullifier refresh and reservation reconciliation.
+- uint128 notes, balances without a uint128 wallet-total cap, strict note/disclosure envelopes.
+- Explicit deposit, 2x2 transfer/helper steps, one-proof batch transfer and direct/relayed final withdrawal.
+- Audit key/runtime identity checks, immutable public inputs, secret-attempt cleanup and native Groth16 verification.
+- Cosmos V2 protobuf/sign/broadcast support and an explicit downstream EVM V2 ABI adapter boundary.
+
+V1 transaction/prover/note codecs and event/log scanning fallbacks have been removed.
+Protocol labels that still contain `v1`, including the current circuit IDs, hash domains and scan cursor type,
+remain unchanged when required by v0.6.1.
+
+## Deployment Status
+
+This is an experimental integration SDK, not a production-readiness claim.
+The bundled public-data proof verifier is real; it is not an embedded prover or a secure secret-memory kernel.
+`JvmClairveilCryptography.forDevelopmentOnly()` is explicit development/conformance code.
+Production secret operations require a reviewed backend implementing `ClairveilCryptography`.
+
+The reference Cosmos V2 wire contract is implemented. EVM deployment owners must supply an authenticated,
+reviewed `EvmV2AbiAdapter`; this repository does not invent an upstream V2 ABI or reuse the removed V1 ABI.
+A deployed Maroo V1 precompile is not automatically compatible with this V2-only wallet.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) · [한국어](docs/ARCHITECTURE_KR.md)
+- [Package boundaries](docs/PACKAGE_LAYOUT.md) · [한국어](docs/PACKAGE_LAYOUT_KR.md)
+- [Single artifact and future modules](docs/MODULE_DESIGN.md) · [한국어](docs/MODULE_DESIGN_KR.md)
+- [Wallet integration](docs/WALLET_API.md) · [한국어](docs/WALLET_API_KR.md)
+- [Cosmos adapter](docs/COSMOS_SDK_ADAPTER.md) · [한국어](docs/COSMOS_SDK_ADAPTER_KR.md)
+- [EVM adapter](docs/EVM_PRECOMPILE.md) · [한국어](docs/EVM_PRECOMPILE_KR.md)
+- [V2 transactions](docs/V2_TRANSACTIONS.md) · [한국어](docs/V2_TRANSACTIONS_KR.md)
+- [V2 notes and disclosure](docs/V2_NOTES_AUDIT_DISCLOSURE.md) · [한국어](docs/V2_NOTES_AUDIT_DISCLOSURE_KR.md)
+- [V2 runtime and scan](docs/V2_RUNTIME_AND_SCAN.md) · [한국어](docs/V2_RUNTIME_AND_SCAN_KR.md)
+- [Prover contract](docs/V2_PROVER.md) · [한국어](docs/V2_PROVER_KR.md)
+- [Bundled proof verification](docs/NATIVE_PROOF_VERIFICATION.md) · [한국어](docs/NATIVE_PROOF_VERIFICATION_KR.md)
+- [Amounts](docs/AMOUNTS.md) · [한국어](docs/AMOUNTS_KR.md)
+- [Distribution and R8](docs/DISTRIBUTION_AND_R8.md) · [한국어](docs/DISTRIBUTION_AND_R8_KR.md)
+- [Validation](docs/VALIDATION_SUMMARY.md) · [한국어](docs/VALIDATION_SUMMARY_KR.md)
+- [Local Cosmos V2 E2E](docs/COSMOS_V2_LOCAL_E2E.md) · [한국어](docs/COSMOS_V2_LOCAL_E2E_KR.md)
+- [Future secure-memory work](docs/SECURE_MEMORY_FUTURE_WORK.md) · [한국어](docs/SECURE_MEMORY_FUTURE_WORK_KR.md)
+
+## Development
+
+SDK source builds require a compatible Go toolchain, JDK and the configured Android NDK.
+AAR consumers do not need Go or NDK. See [native verification](docs/NATIVE_PROOF_VERIFICATION.md).
+
+```sh
+./gradlew :clairveil:ktlintCheck :app:ktlintCheck
+./gradlew :clairveil:testDebugUnitTest :clairveil:testReleaseUnitTest
+./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries
+./gradlew :clairveil:lintDebug :clairveil:assembleRelease :clairveil:releaseSourcesJar
+./gradlew :clairveil:connectedDebugAndroidTest
+```
+
+The unpublished [sample app](app/README.md) ([한국어](app/README_KR.md)) exercises the public wallet API on a
+disposable Cosmos V2 localnet. Device provisioning is opt-in; no accounts, endpoints or proving keys are bundled in the AAR.
