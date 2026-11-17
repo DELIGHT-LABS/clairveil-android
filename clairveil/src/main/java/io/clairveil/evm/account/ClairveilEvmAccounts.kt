@@ -1,9 +1,11 @@
-package io.clairveil.evm
+package io.clairveil.evm.account
 
-import io.clairveil.core.Bech32
 import io.clairveil.core.ClairveilCore
-import io.clairveil.core.Hex
-import io.clairveil.core.RootSeed
+import io.clairveil.core.account.PrivacyMaterial
+import io.clairveil.core.account.RootSeed
+import io.clairveil.core.encoding.Bech32
+import io.clairveil.core.encoding.Hex
+import io.clairveil.evm.address.asEvmAddressBytes
 
 public object ClairveilEvmAccounts {
     public fun accountAddressFromEvmAddress(evmAddress: String, accountPrefix: String): String {
@@ -29,24 +31,19 @@ public object ClairveilEvmAccounts {
         accountPrefix: String,
         shieldedAddressPrefix: String,
         core: ClairveilCore = ClairveilCore()
-    ): ClairveilEvmAccount {
+    ): PrivacyMaterial {
         val accountAddress = accountAddressFromEvmAddress(evmAddress, accountPrefix)
         val message = ClairveilCore.buildRootSigningMessage(accountAddress, transparentPublicKey)
         val normalizedSignature = normalizeRootSignature(rootSignature)
         val rootSeed = ClairveilCore.computeRootSeed(accountAddress, transparentPublicKey, normalizedSignature)
-        val material = core.derivePrivacyMaterial(
-            rootSeed = RootSeed.fromBytes(rootSeed),
-            addressPrefix = shieldedAddressPrefix,
-            context = accountAddress
-        )
-        return ClairveilEvmAccount(
-            transparentAddress = normalizeEvmAddress(evmAddress),
-            transparentPublicKey = transparentPublicKey.copyOf(),
-            accountAddress = accountAddress,
-            rootSigningMessage = message,
-            rootSignature = normalizedSignature.copyOf(),
-            material = material
-        )
+        val material = try {
+            RootSeed.fromBytes(rootSeed).use { core.derivePrivacyMaterial(it, shieldedAddressPrefix, accountAddress) }
+        } catch (error: Throwable) {
+            normalizedSignature.fill(0)
+            throw error
+        } finally { rootSeed.fill(0) }
+        normalizedSignature.fill(0)
+        return material
     }
 
     private fun normalizeEvmAddress(value: String): String =

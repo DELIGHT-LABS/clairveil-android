@@ -1,15 +1,18 @@
-package io.clairveil.evm
+package io.clairveil.evm.rpc
 
-import io.clairveil.core.ClairveilErrorCode
-import io.clairveil.core.ClairveilException
-import io.clairveil.core.Hex
-import io.clairveil.core.TxResult
+import io.clairveil.core.encoding.Hex
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
+import io.clairveil.core.transaction.TxResult
+import io.clairveil.evm.event.EvmLogEntry
+import io.clairveil.evm.transaction.EvmTransactionFailureResolver
+import io.clairveil.evm.transaction.NoOpEvmTransactionFailureResolver
+import io.clairveil.query.rest.JavaNetPrivacyHttpTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
 import java.math.BigInteger
-import java.net.HttpURLConnection
-import java.net.URL
 
 public class JavaNetEvmRpcClient(
     rpcUrl: String,
@@ -19,6 +22,8 @@ public class JavaNetEvmRpcClient(
     private val failureResolver: EvmTransactionFailureResolver = NoOpEvmTransactionFailureResolver
 ) : EvmRpcClient {
     private val endpoint = rpcUrl.trimEnd('/')
+    private val transport = JavaNetPrivacyHttpTransport()
+    init { require(timeoutMillis > 0 && receiptPolls >= 0 && receiptPollDelayMillis >= 0) }
 
     override suspend fun call(to: String, data: ByteArray, blockTag: String): ByteArray {
         val result = resultString(
@@ -34,10 +39,32 @@ public class JavaNetEvmRpcClient(
         return Hex.decode(result)
     }
 
-    override suspend fun sendRawTransaction(rawTransaction: ByteArray): TxResult {
+    override suspend fun simulate(from: String, call: EvmCall): ByteArray {
+        val value = call.valueWei.toBigInteger()
+        require(value.signum() >= 0)
+        val tx = JSONObject().put("from", from).put("to", call.to).put("data", "0x" + Hex.encode(call.data))
+            .put("value", "0x" + value.toString(16))
+        call.gasLimit?.let { tx.put("gas", it.toQuantityHex()) }
+        return Hex.decode(resultString("eth_call", JSONArray().put(tx).put("latest")))
+    }
+
+    override suspend fun getChainId(): Long = resultString("eth_chainId", JSONArray()).hexToBigInteger().also {
+        require(it.signum() > 0 && it.bitLength() <= 63) { "Unsupported EVM chain ID" }
+    }.toLong()
+
+    override suspend fun sendRawTransaction(rawTransaction: ByteArray): TxResult = sendRawTransaction(rawTransaction) {}
+
+    override suspend fun sendRawTransaction(rawTransaction: ByteArray, onAccepted: suspend (String) -> Unit): TxResult {
         val response = request("eth_sendRawTransaction", JSONArray().put("0x${Hex.encode(rawTransaction)}"))
-        val txHash = response.optString("result")
+        val txHash = response.get("result") as? String
+        require(txHash != null && TX_HASH.matches(txHash)) { "Invalid EVM broadcast hash" }
+        onAccepted(txHash)
         val receipt = waitForReceipt(txHash)
+        if (receipt == null && receiptPolls > 0) throw ClairveilException(ClairveilErrorCode.QUERY_UNAVAILABLE, "Receipt pending for accepted EVM transaction $txHash")
+        if (receipt != null) {
+            require(receipt.getString("transactionHash").equals(txHash, true)) { "Unexpected EVM receipt hash" }
+            require(receipt.getString("status") in setOf("0x0", "0x1")) { "Invalid EVM receipt status" }
+        }
         if (receipt != null && receipt.optString("status").equals("0x0", ignoreCase = true)) {
             val reason = resolvedFailureReason(txHash, receipt) ?: revertReason(txHash, receipt)
             throw ClairveilException(
@@ -53,7 +80,7 @@ public class JavaNetEvmRpcClient(
     }
 
     override suspend fun getBlockNumber(): Long =
-        resultString("eth_blockNumber", JSONArray()).hexToBigInteger().toLong()
+        resultString("eth_blockNumber", JSONArray()).quantityLong()
 
     override suspend fun getBalanceWei(address: String, blockTag: String): BigInteger =
         resultString("eth_getBalance", JSONArray().put(address).put(blockTag)).hexToBigInteger()
@@ -73,30 +100,33 @@ public class JavaNetEvmRpcClient(
                 }
             )
         }
-        val logs = request("eth_getLogs", JSONArray().put(filter)).optJSONArray("result") ?: JSONArray()
+        val logs = request("eth_getLogs", JSONArray().put(filter)).getJSONArray("result")
         return (0 until logs.length()).map { index -> logs.getJSONObject(index).toEvmLogEntry() }
     }
 
     override suspend fun getTransactionInput(txHash: String): ByteArray? {
-        val tx = request("eth_getTransactionByHash", JSONArray().put(txHash)).optJSONObject("result") ?: return null
+        require(TX_HASH.matches(txHash)) { "Invalid EVM transaction hash" }
+        val response = request("eth_getTransactionByHash", JSONArray().put(txHash))
+        if (response.isNull("result")) return null
+        val tx = response.getJSONObject("result")
+        require(tx.getString("hash").equals(txHash, true)) { "Unexpected EVM transaction identity" }
         val input = tx.optString("input").ifBlank { tx.optString("data") }
         return input.takeIf { it.isNotBlank() && it != "0x" }?.let(Hex::decode)
     }
 
-    private fun resultString(method: String, params: JSONArray): String =
-        request(method, params).optString("result").ifBlank {
-            throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "EVM RPC $method returned an empty result")
-        }
+    private suspend fun resultString(method: String, params: JSONArray): String =
+        (request(method, params).opt("result") as? String)?.takeIf { it.isNotBlank() }
+            ?: throw ClairveilException(ClairveilErrorCode.MALFORMED_RESPONSE, "Invalid EVM RPC $method result")
 
-    private fun request(method: String, params: JSONArray): JSONObject {
+    private suspend fun request(method: String, params: JSONArray): JSONObject {
         return requestInternal(method, params, allowRpcError = false)
     }
 
-    private fun requestAllowingRpcError(method: String, params: JSONArray): JSONObject {
+    private suspend fun requestAllowingRpcError(method: String, params: JSONArray): JSONObject {
         return requestInternal(method, params, allowRpcError = true)
     }
 
-    private fun requestInternal(
+    private suspend fun requestInternal(
         method: String,
         params: JSONArray,
         allowRpcError: Boolean
@@ -107,49 +137,19 @@ public class JavaNetEvmRpcClient(
             .put("method", method)
             .put("params", params)
             .toString()
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection)
-        return try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = timeoutMillis
-            connection.readTimeout = timeoutMillis
-            connection.doOutput = true
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Content-Type", "application/json")
-            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(body) }
-            val code = connection.responseCode
-            val text = (if (code in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
-            if (code !in 200..299) {
-                throw ClairveilException(ClairveilErrorCode.NETWORK_ERROR, "EVM RPC HTTP $code: ${text.take(240)}")
-            }
-            val json = JSONObject(text)
-            json.optJSONObject("error")?.let { error ->
-                if (allowRpcError) return json
-                throw ClairveilException(
-                    ClairveilErrorCode.NETWORK_ERROR,
-                    "EVM RPC ${error.optInt("code")}: ${error.optString("message")}"
-                )
-            }
-            json
-        } catch (error: ClairveilException) {
-            throw error
-        } catch (error: Exception) {
-            throw ClairveilException(
-                ClairveilErrorCode.NETWORK_ERROR,
-                "EVM RPC $method failed: ${error.message ?: error::class.java.simpleName}",
-                error
-            )
-        } finally {
-            connection.disconnect()
+        val json = JSONObject(transport.postJson(endpoint, body, timeoutMillis.toLong()))
+        require(json.opt("jsonrpc") == "2.0" && json.opt("id") == 1 && json.has("result") != json.has("error")) { "Invalid JSON-RPC response" }
+        if (json.has("error")) {
+            val error = json.getJSONObject("error")
+            if (!allowRpcError) throw ClairveilException(ClairveilErrorCode.NETWORK_ERROR, "EVM RPC ${error.getInt("code")}: ${error.getString("message").take(240)}")
         }
+        return json
     }
 
-    private fun revertReason(txHash: String, receipt: JSONObject): String? {
-        val tx = runCatching {
+    private suspend fun revertReason(txHash: String, receipt: JSONObject): String? {
+        val tx = diagnostic {
             request("eth_getTransactionByHash", JSONArray().put(txHash)).optJSONObject("result")
-        }.getOrNull() ?: return null
+        } ?: return null
         val to = tx.optString("to").takeIf { it.isNotBlank() } ?: return null
         val data = tx.optString("input").ifBlank { tx.optString("data") }.takeIf { it.isNotBlank() } ?: return null
         val call = JSONObject()
@@ -161,9 +161,9 @@ public class JavaNetEvmRpcClient(
         tx.optString("gasPrice").takeIf { it.isNotBlank() }?.let { call.put("gasPrice", it) }
 
         val blockTag = receipt.optString("blockNumber").ifBlank { "latest" }
-        val response = runCatching {
+        val response = diagnostic {
             requestAllowingRpcError("eth_call", JSONArray().put(call).put(blockTag))
-        }.getOrNull() ?: return null
+        } ?: return null
         val error = response.optJSONObject("error")
         if (error != null) {
             val data = error.optString("data")
@@ -175,22 +175,22 @@ public class JavaNetEvmRpcClient(
     }
 
     private fun resolvedFailureReason(txHash: String, receipt: JSONObject): String? =
-        runCatching { failureResolver.resolve(txHash, receipt.toString()) }
-            .getOrNull()
+        diagnostic { failureResolver.resolve(txHash, receipt.toString()) }
             ?.takeIf { it.isNotBlank() }
 
     private fun decodeStandardRevert(hex: String): String? {
         val clean = hex.trim().removePrefix("0x").removePrefix("0X")
         if (clean.isBlank()) return null
-        val bytes = runCatching { Hex.decode(clean) }.getOrNull() ?: return null
+        if (!clean.startsWith("08c379a0", ignoreCase = true) || clean.length < 136) return null
+        val bytes = diagnostic { Hex.decode(clean) } ?: return null
         if (bytes.size < 68 || Hex.encode(bytes.copyOfRange(0, 4)) != "08c379a0") {
             return null
         }
-        val length = BigInteger(1, bytes.copyOfRange(36, 68)).toInt()
         val start = 68
-        val end = start + length
-        if (length < 0 || end > bytes.size) return null
-        return bytes.copyOfRange(start, end).toString(Charsets.UTF_8)
+        val offset = BigInteger(1, bytes.copyOfRange(4, 36))
+        val length = BigInteger(1, bytes.copyOfRange(36, 68))
+        if (offset != BigInteger.valueOf(32) || length > BigInteger.valueOf((bytes.size - start).toLong())) return null
+        return bytes.copyOfRange(start, start + length.toInt().coerceAtMost(512)).toString(Charsets.UTF_8)
     }
 
     private fun String.isInformativeRevertData(): Boolean {
@@ -198,12 +198,12 @@ public class JavaNetEvmRpcClient(
         return clean.isNotBlank() && clean != "0" && clean.any { it != '0' }
     }
 
-    private fun waitForReceipt(txHash: String): JSONObject? {
+    private suspend fun waitForReceipt(txHash: String): JSONObject? {
         if (txHash.isBlank()) return null
         repeat(receiptPolls) {
-            val receipt = request("eth_getTransactionReceipt", JSONArray().put(txHash)).optJSONObject("result")
-            if (receipt != null) return receipt
-            Thread.sleep(receiptPollDelayMillis)
+            val response = request("eth_getTransactionReceipt", JSONArray().put(txHash))
+            if (!response.isNull("result")) return response.getJSONObject("result")
+            if (it + 1 < receiptPolls) delay(receiptPollDelayMillis)
         }
         return null
     }
@@ -223,10 +223,20 @@ public class JavaNetEvmRpcClient(
     private fun Long.toQuantityHex(): String = "0x${toString(16)}"
 
     private fun String.hexToLongOrNull(): Long? =
-        takeIf { it.isNotBlank() }?.let { runCatching { it.hexToBigInteger().toLong() }.getOrNull() }
+        takeIf { it.isNotBlank() }?.quantityLong()
+
+    private fun String.quantityLong(): Long = hexToBigInteger().also { require(it.bitLength() <= 63) }.toLong()
 
     private fun String.hexToBigInteger(): BigInteger {
-        val clean = trim().removePrefix("0x").removePrefix("0X").ifBlank { "0" }
-        return BigInteger(clean, 16)
+        require(QUANTITY.matches(this)) { "Invalid EVM quantity" }
+        return BigInteger(substring(2), 16)
+    }
+
+    private inline fun <T> diagnostic(block: () -> T): T? =
+        try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+
+    private companion object {
+        val QUANTITY = Regex("0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,63})")
+        val TX_HASH = Regex("0x[0-9a-fA-F]{64}")
     }
 }

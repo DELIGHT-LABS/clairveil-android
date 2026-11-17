@@ -1,6 +1,6 @@
-package io.clairveil.evm
+package io.clairveil.evm.amount
 
-import io.clairveil.core.BaseUnits
+import io.clairveil.core.amount.BaseUnits
 import java.math.BigDecimal
 import java.math.BigInteger
 

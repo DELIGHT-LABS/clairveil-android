@@ -1,7 +1,7 @@
-package io.clairveil.evm
+package io.clairveil.evm.address
 
-import io.clairveil.core.ClairveilErrorCode
-import io.clairveil.core.ClairveilException
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 
 private const val EVM_ADDRESS_SIZE = 20
 
