@@ -1,0 +1,265 @@
+package io.clairveil.core.planning
+
+import io.clairveil.core.account.ShieldedAddress
+import io.clairveil.core.amount.Amount128
+import io.clairveil.core.amount.BaseUnits
+import io.clairveil.core.asset.AssetId
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.clairveilError
+import io.clairveil.core.error.clairveilRequire
+import io.clairveil.core.note.SpendableNote
+
+public object ClairveilPlanner {
+    public fun planTransferPreparationActions(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        amount: BaseUnits,
+        maxSteps: Int = 6
+    ): List<TransferPlanAction> = planPreparationActions(
+        spendableNotes = spendableNotes,
+        assetId = assetId,
+        amount = amount,
+        exactMatchCompletesPlan = false,
+        includeFinalTransfer = false,
+        maxSteps = maxSteps
+    )
+
+    public fun planWithdrawPreparationActions(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        amount: BaseUnits,
+        maxSteps: Int = 6
+    ): List<TransferPlanAction> = planPreparationActions(
+        spendableNotes = spendableNotes,
+        assetId = assetId,
+        amount = amount,
+        exactMatchCompletesPlan = true,
+        includeFinalTransfer = true,
+        maxSteps = maxSteps
+    )
+
+    public fun planTransfer(
+        spendableNotes: List<SpendableNote>,
+        recipients: List<TransferRecipient>,
+        changeAddress: ShieldedAddress,
+        maxInputs: Int = 2,
+        maxOutputs: Int = 2
+    ): TransferPlan {
+        clairveilRequire(recipients.isNotEmpty(), ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer must have at least one recipient"
+        }
+        clairveilRequire(maxInputs == 2 && maxOutputs == 2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Current Clairveil transfer planner supports 2 inputs and 2 outputs"
+        }
+        val assetId = recipients.first().assetId
+        clairveilRequire(recipients.all { it.assetId == assetId }, ClairveilErrorCode.INVALID_AMOUNT) {
+            "All transfer recipients must use the same asset"
+        }
+        val requested = Amount128.sum(recipients.map { it.amount }).toBaseUnits()
+        val selection = selectTransferInputs(spendableNotes, assetId, requested)
+        clairveilRequire(!selection.needsZeroDummy, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer needs an explicit zero-value helper note before a larger single note can be split."
+        }
+        clairveilRequire(selection.total >= requested, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Insufficient spendable balance"
+        }
+        clairveilRequire(selection.isFinal, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer requires a shielded self-merge before the requested amount can be sent."
+        }
+        return buildTransferPlan(
+            inputs = selection.inputs,
+            recipients = recipients,
+            changeAddress = changeAddress,
+            action = TransferPlanAction.FINAL_TRANSFER,
+            maxOutputs = maxOutputs
+        )
+    }
+
+    public fun planTransferStep(
+        spendableNotes: List<SpendableNote>,
+        recipient: TransferRecipient,
+        changeAddress: ShieldedAddress,
+        maxInputs: Int = 2,
+        maxOutputs: Int = 2
+    ): TransferPlan {
+        clairveilRequire(maxInputs == 2 && maxOutputs == 2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Current Clairveil transfer planner supports 2 inputs and 2 outputs"
+        }
+        val selection = selectTransferInputs(
+            spendableNotes = spendableNotes,
+            assetId = recipient.assetId,
+            target = recipient.amount
+        )
+        return planSelectedStep(selection, recipient, changeAddress)
+    }
+
+    internal fun planSelectedStep(selection: TransferInputSelection, recipient: TransferRecipient, changeAddress: ShieldedAddress): TransferPlan {
+        clairveilRequire(!selection.needsZeroDummy, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer needs an explicit zero-value helper note before a larger single note can be split."
+        }
+        clairveilRequire(selection.total > BaseUnits.ZERO || recipient.amount.isZero(), ClairveilErrorCode.INVALID_AMOUNT) {
+            "Insufficient spendable balance"
+        }
+        clairveilRequire(selection.inputs.size == 2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer requires exactly two spendable notes for the current Clairveil join-split circuit."
+        }
+
+        return if (selection.isFinal) {
+            buildTransferPlan(
+                inputs = selection.inputs,
+                recipients = listOf(recipient),
+                changeAddress = changeAddress,
+                action = TransferPlanAction.FINAL_TRANSFER,
+                maxOutputs = 2
+            )
+        } else {
+            buildTransferPlan(
+                inputs = selection.inputs,
+                recipients = listOf(
+                    TransferRecipient(
+                        address = changeAddress,
+                        assetId = recipient.assetId,
+                        amount = selection.total,
+                        memo = "self-merge"
+                    )
+                ),
+                changeAddress = changeAddress,
+                action = TransferPlanAction.SELF_MERGE,
+                maxOutputs = 2
+            )
+        }
+    }
+
+    public fun selectTransferInputs(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        target: BaseUnits
+    ): TransferInputSelection {
+        val notes = spendableNotes.filter { it.note.assetId == assetId }.sortedWith(spendablePlannerComparator)
+        val selection = JoinSplitInputs.select(notes.map { it.note.amount }, target)
+            ?: return TransferInputSelection(emptyList(), BaseUnits.ZERO, isFinal = false, needsZeroDummy = true)
+        val pair = listOf(notes[selection.first], notes[selection.second])
+        return TransferInputSelection(pair, pair[0].note.amount + pair[1].note.amount, selection.final, false)
+    }
+
+    public fun planWithdraw(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        amount: BaseUnits
+    ): SpendableNote {
+        Amount128.fromBaseUnits(amount).requirePositive()
+        return spendableNotes.firstOrNull { it.note.assetId == assetId && it.note.amount == amount }
+            ?: clairveilError(
+                ClairveilErrorCode.INVALID_AMOUNT,
+                "Withdraw requires an exact-match note. Create the desired note size with a shielded self-transfer first."
+            )
+    }
+
+    public fun findExactWithdrawNote(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        amount: BaseUnits
+    ): SpendableNote? {
+        Amount128.fromBaseUnits(amount).requirePositive()
+        return spendableNotes
+            .filter { it.note.assetId == assetId && it.note.amount == amount }
+            .minWithOrNull(spendablePlannerComparator)
+    }
+
+    public fun needsZeroDummy(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        target: BaseUnits
+    ): Boolean = selectTransferInputs(spendableNotes, assetId, target).needsZeroDummy
+
+    private fun planPreparationActions(
+        spendableNotes: List<SpendableNote>,
+        assetId: AssetId,
+        amount: BaseUnits,
+        exactMatchCompletesPlan: Boolean,
+        includeFinalTransfer: Boolean,
+        maxSteps: Int
+    ): List<TransferPlanAction> {
+        val requested = Amount128.fromBaseUnits(amount)
+        if (exactMatchCompletesPlan) requested.requirePositive()
+        clairveilRequire(maxSteps > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Privacy preparation maxSteps must be positive"
+        }
+        val amounts =
+            spendableNotes
+                .filter { it.note.assetId == assetId }
+                .mapTo(mutableListOf()) { it.note.amount }
+        val actions = mutableListOf<TransferPlanAction>()
+
+        repeat(maxSteps) {
+            if (exactMatchCompletesPlan && amount in amounts) return actions
+
+            amounts.sort()
+            val pair = JoinSplitInputs.select(amounts, amount)
+            if (pair == null) {
+                actions += TransferPlanAction.PREPARE_DUMMY
+                amounts += BaseUnits.ZERO
+            } else if (pair.final) {
+                if (includeFinalTransfer) actions += TransferPlanAction.FINAL_TRANSFER
+                return actions
+            } else {
+                val total = amounts.removeAt(pair.second) + amounts.removeAt(pair.first)
+                amounts += total
+                amounts += BaseUnits.ZERO
+                actions += TransferPlanAction.SELF_MERGE
+            }
+        }
+
+        clairveilError(
+            ClairveilErrorCode.INVALID_PAYLOAD,
+            "Privacy preparation planner exceeded $maxSteps steps"
+        )
+    }
+
+    private fun buildTransferPlan(
+        inputs: List<SpendableNote>,
+        recipients: List<TransferRecipient>,
+        changeAddress: ShieldedAddress,
+        action: TransferPlanAction,
+        maxOutputs: Int
+    ): TransferPlan {
+        clairveilRequire(inputs.size == 2, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer requires exactly two inputs for the current Clairveil join-split circuit."
+        }
+        val total = Amount128.sum(inputs.map { it.note.amount }).toBaseUnits()
+        val requested = Amount128.sum(recipients.map { it.amount }).toBaseUnits()
+        clairveilRequire(total >= requested, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Transfer outputs exceed selected inputs"
+        }
+        val assetId = recipients.first().assetId
+        val changeAmount = total - requested
+        val change = if (changeAmount.isZero()) {
+            null
+        } else {
+            TransferRecipient(
+                address = changeAddress,
+                assetId = assetId,
+                amount = changeAmount,
+                memo = "change"
+            )
+        }
+        val outputCount = recipients.size + if (change != null) 1 else 0
+        clairveilRequire(outputCount <= maxOutputs, ClairveilErrorCode.INVALID_PAYLOAD) {
+            "Transfer requires more than $maxOutputs outputs"
+        }
+        return TransferPlan(
+            inputs = inputs,
+            recipients = recipients,
+            change = change,
+            action = action,
+            selectedInputTotal = total
+        )
+    }
+
+    private val spendablePlannerComparator: Comparator<SpendableNote> =
+        compareBy<SpendableNote> { it.note.amount.value }
+            .thenBy { it.note.source?.height ?: Long.MAX_VALUE }
+            .thenBy { it.note.source?.txHash.orEmpty().lowercase() }
+            .thenBy { it.nullifier?.toHex().orEmpty() }
+            .thenBy { it.commitment.toHex() }
+}
