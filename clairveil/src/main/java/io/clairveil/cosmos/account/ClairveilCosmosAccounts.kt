@@ -1,19 +1,11 @@
-package io.clairveil.cosmos
+package io.clairveil.cosmos.account
 
-import io.clairveil.core.Bech32
 import io.clairveil.core.ClairveilCore
-import io.clairveil.core.CryptoPrimitives
-import io.clairveil.core.PrivacyMaterial
-import io.clairveil.core.RootSeed
+import io.clairveil.core.account.PrivacyMaterial
+import io.clairveil.core.account.RootSeed
+import io.clairveil.core.encoding.Bech32
 import org.bouncycastle.crypto.digests.RIPEMD160Digest
-
-public data class ClairveilCosmosAccount(
-    public val transparentAddress: String,
-    public val transparentPublicKey: ByteArray,
-    public val rootSigningMessage: ByteArray,
-    public val rootSignature: ByteArray,
-    public val material: PrivacyMaterial
-)
+import java.security.MessageDigest
 
 public object ClairveilCosmosAccounts {
     public fun accountAddressFromPublicKey(
@@ -22,7 +14,7 @@ public object ClairveilCosmosAccounts {
     ): String {
         require(transparentPublicKey.isNotEmpty()) { "transparentPublicKey must not be empty" }
         require(accountPrefix.isNotBlank()) { "accountPrefix must not be blank" }
-        val addressBytes = ripemd160(CryptoPrimitives.sha256(transparentPublicKey))
+        val addressBytes = ripemd160(MessageDigest.getInstance("SHA-256").digest(transparentPublicKey))
         return Bech32.encode(accountPrefix, addressBytes)
     }
 
@@ -43,22 +35,19 @@ public object ClairveilCosmosAccounts {
         shieldedAddressPrefix: String,
         chainId: String,
         core: ClairveilCore = ClairveilCore()
-    ): ClairveilCosmosAccount {
+    ): PrivacyMaterial {
         val transparentAddress = accountAddressFromPublicKey(transparentPublicKey, accountPrefix)
         val rootSigningMessage = ClairveilCore.buildRootSigningMessage(transparentAddress, transparentPublicKey)
         val normalizedSignature = normalizeRootSignature(rootSignature)
         val rootSeed = ClairveilCore.computeRootSeed(transparentAddress, transparentPublicKey, normalizedSignature)
-        return ClairveilCosmosAccount(
-            transparentAddress = transparentAddress,
-            transparentPublicKey = transparentPublicKey.copyOf(),
-            rootSigningMessage = rootSigningMessage,
-            rootSignature = normalizedSignature,
-            material = core.derivePrivacyMaterial(
-                rootSeed = RootSeed.fromBytes(rootSeed),
-                addressPrefix = shieldedAddressPrefix,
-                context = chainId
-            )
-        )
+        val material = try {
+            RootSeed.fromBytes(rootSeed).use { core.derivePrivacyMaterial(it, shieldedAddressPrefix, chainId) }
+        } catch (error: Throwable) {
+            normalizedSignature.fill(0)
+            throw error
+        } finally { rootSeed.fill(0) }
+        normalizedSignature.fill(0)
+        return material
     }
 
     private fun normalizeRootSignature(value: ByteArray): ByteArray =

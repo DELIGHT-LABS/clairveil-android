@@ -1,4 +1,4 @@
-package io.clairveil.cosmos
+package io.clairveil.cosmos.signing
 
 public interface CosmosClairveilSigner {
     public suspend fun signDirect(signDocBytes: ByteArray): ByteArray
