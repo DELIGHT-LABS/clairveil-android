@@ -35,6 +35,18 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            if (!providers.gradleProperty("clairveilLiveE2e").isPresent) {
+                it.exclude("**/e2e/**")
+            } else {
+                it.outputs.upToDateWhen { false }
+                it.reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/cosmosV2LiveE2e/${it.name}"))
+                it.reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/cosmosV2LiveE2e/${it.name}"))
+            }
+            val sources = layout.projectDirectory.dir("src/main/java").asFile
+            it.systemProperty("clairveil.mainSources", sources.absolutePath)
+            it.inputs.dir(sources).withPropertyName("sdkArchitectureSources")
+        }
     }
 }
 
@@ -178,3 +190,55 @@ publishing {
         }
     }
 }
+
+// Compile the future shared/Cosmos/EVM artifacts independently, without changing today's AAR.
+val boundaryCompiler by configurations.creating
+dependencies { boundaryCompiler("org.jetbrains.kotlin:kotlin-compiler-embeddable:2.0.21") }
+
+fun registerBoundaryCompilation(name: String, chain: String?) = tasks.register<JavaExec>(name) {
+    classpath = boundaryCompiler
+    mainClass.set("org.jetbrains.kotlin.cli.jvm.K2JVMCompiler")
+    val sources = fileTree("src/main/java") {
+        if (chain == null) {
+            exclude("io/clairveil/cosmos/**", "io/clairveil/evm/**")
+        } else {
+            include("io/clairveil/$chain/**")
+        }
+    }
+    val output = layout.buildDirectory.dir("sdk-boundaries/${chain ?: "shared"}")
+    val sharedOutput = layout.buildDirectory.dir("sdk-boundaries/shared")
+    if (chain != null) {
+        dependsOn("compileSharedBoundary")
+        inputs.dir(sharedOutput).withPropertyName("sharedSdkClasses")
+    }
+    inputs.files(sources)
+    inputs.files(provider { configurations.getByName("debugCompileClasspath") }).withPropertyName("boundaryLibraries")
+    inputs.files(provider { android.bootClasspath }).withPropertyName("androidApi")
+    outputs.dir(output)
+    doFirst {
+        delete(output)
+        val libraries = files(configurations.getByName("debugCompileClasspath"), android.bootClasspath)
+        val compileClasspath = if (chain == null) libraries else libraries + files(sharedOutput)
+        setArgs(
+            listOf(
+                "-jvm-target", "11", "-no-stdlib", "-no-reflect",
+                "-module-name", "clairveil-${chain ?: "shared"}-boundary",
+                "-classpath", compileClasspath.asPath,
+                "-d", output.get().asFile.absolutePath
+            ) + sources.files.sortedBy { it.path }.map { it.absolutePath }
+        )
+    }
+}
+
+val compileSharedBoundary = registerBoundaryCompilation("compileSharedBoundary", null)
+val chainBoundaryTasks = listOf("cosmos", "evm").map { chain ->
+    registerBoundaryCompilation("compile${chain.replaceFirstChar(Char::uppercaseChar)}Boundary", chain)
+}
+
+val verifySdkBoundaries = tasks.register("verifySdkBoundaries") {
+    group = "verification"
+    description = "Verifies that either chain adapter compiles with only the shared SDK and its own sources."
+    dependsOn(chainBoundaryTasks)
+}
+
+tasks.named("check") { dependsOn(verifySdkBoundaries, verifyAuditVerifierBinaries) }

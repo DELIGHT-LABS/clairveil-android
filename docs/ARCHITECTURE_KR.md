@@ -1,229 +1,75 @@
-# Architecture (KR)
+# 아키텍처
 
-## 목표
-
-`clairveil-android`는 먼저 Clairveil privacy 기능을 하나의 Android/Kotlin 라이브러리로 제공해야 하며,
-앱이 특정 chain surface에 고정되지 않도록 설계합니다.
-
-동일한 privacy workflow는 아래 두 경로를 모두 지원해야 합니다.
-
-- 현재 로컬 Clairveil prototype에서 사용하는 Cosmos SDK module 접근.
-- 사용자가 EVM surface를 통해 접근하는 Clairveil EVM용 EVM precompile 접근.
-
-현재 target은 Clairveil reference Cosmos contract와 Clairveil EVM privacy precompile ABI를 모두 포함합니다.
-
-초기 Maven artifact:
+## 책임 분리
 
 ```text
-io.clairveil:clairveil-android
+앱 지갑
+  키 보관 / 승인 / 암호화 DB / 영속 journal / fee 정책 / relay 서비스
+       |
+Cosmos client 또는 EVM client
+       |
+ClairveilWallet (ClairveilWalletReader도 구현)
+  refreshBalance / 한 거래 준비
+       |
+공통 V2 runtime + scan + 입력 선택 + 예약 + proof 준비
+       |
+신뢰한 비밀 연산 backend -> 단일 신뢰 Prover -> 내장 Groth16 검증
+       |
+검증 완료 immutable 공개 effect
+       |
+Cosmos V2 submitter 또는 검토된 EVM V2 ABI submitter
+       |
+앱 체인 signer -> 시도 영속 기록 -> 방송 -> 접수 영속 기록
+       |
+검증된 scan/nullifier 증거 -> 예약 대조
 ```
 
-내부 package boundary는 엄격하게 유지합니다.
+이 라이브러리는 지갑용 SDK입니다. DApp, custody daemon, DB 제품이나 범용 체인 지갑이 아닙니다.
+조회 화면은 `ClairveilWalletReader.open`으로 signer·Prover·ABI 없이 같은 스캔 로직에 연결합니다. 정밀 제어용 `synchronize`와 `inventory`도 유지합니다. 준비된 거래 기록과 서명 후 실제 방송 시도 기록은 구분합니다.
+백그라운드 서명, 특정 endpoint, 기본 chain ID, relay 서버나 자동 거래 반복을 제공하지 않습니다.
 
-```text
-io.clairveil.core
-io.clairveil.prover
-io.clairveil.cosmos
-io.clairveil.evm
-io.clairveil.storage
-io.clairveil.conformance
-```
+## 계층
 
-## 핵심 원칙
+- `core`: 현재 note·amount·address·Disclosure·audit 규격과 공개 proof 계약.
+- `query`: 읽기 계약, REST decoder와 인증된 runtime 로딩.
+- `storage`: V2 scan/checkpoint 원자 저장 계약과 엄격한 version-3 평문 row codec. 암호화는 앱 책임.
+- `reservation`: 입력 전체 원자 lifecycle, lease, 방송 식별 정보와 보수적인 복구.
+- `prover`: 정확한 witness/HTTP 계약, 독립 artifact 신뢰 기준과 native 공개 proof 검증.
+- `operation`: 공통 V2 proof-ready·제출·handoff lifecycle.
+- `wallet`: 앱 API와 내부 조립·선택. 체인 어댑터마다 planner를 따로 두지 않음.
+- `cosmos` / `evm`: 체인별 인코딩·simulation·서명·영수증 계약만 담당.
 
-시스템을 두 레이어로 분리합니다.
+실행 경로는 V2 하나입니다. V1 writer·codec·proof route와 이벤트·로그 scan fallback을 제거했습니다.
+현재 해시 도메인·커서·회로 ID의 버전 표기는 v0.6.1 프로토콜 바이트 그대로 유지합니다.
 
-```text
-Privacy core:
-  key derivation
-  shielded account
-  note creation
-  note scan/decryption
-  commitment/nullifier
-  proof payload
-  disclosure
-  note selection planner
-  stable errors and schema validation
-  note serialization and merge helpers
+## 안전 경계
 
-Chain client:
-  query tree state
-  query Merkle path
-  query nullifier status
-  scan chain events/logs
-  submit deposit/transfer/withdraw
-```
+조회 성공은 설정한 신뢰 provider의 증거이지 light-client 증명이 아닙니다.
+Runtime은 chain/genesis/circuit identity, 감사 키 일정·소유 증명을 대조합니다.
+Spend 준비는 고정 snapshot의 미사용 상태·경로를 확인하고 입력 전체를 원자 예약하며 effect를 고정한 뒤
+witness를 구성하고, 독립적으로 고정한 VK와 PI23으로 반환 proof를 로컬 검증합니다.
+중단·만료·키 교체·namespace 변경은 중간 단계와 제출 직전에도 재확인합니다.
 
-Core layer는 최종 transaction이 Cosmos `MsgTransfer`인지 EVM precompile call인지 알면 안 됩니다.
-정규화된 event를 복호화할 수는 있지만, Cosmos REST page나 EVM log를 직접 가져오면 안 됩니다.
+비밀 연산 backend가 요청과 다른 금액·자산·수신자·memo나 Disclosure 정책을 반환해도 그대로 사용하지 않습니다.
+내장 verifier JNI에는 공개 VK·공개 witness·proof만 전달합니다.
+개발용 JVM 비밀 연산 backend는 constant-time 구현이 아니며 자동 기본값으로 선택하지 않습니다.
 
-## Package Scope
+각 handle은 한 거래입니다. Helper는 유저 signer를 쓰고 최종 withdraw만 relay handoff를 허용합니다.
+방송 전 서명 바이트 식별 정보·예상 hash를, 영수증 조회 전 접수를 영속 기록합니다.
+결과가 불확실하면 대조 전까지 예약을 유지합니다. 영수증만으로 로컬 note를 추가하거나 spent로 바꾸지 않습니다.
 
-```text
-Core SDK:
-  io.clairveil.core
-  io.clairveil.prover
-  io.clairveil.cosmos
-  io.clairveil.storage
-  io.clairveil.conformance
+## 앱 API
 
-Clairveil EVM:
-  io.clairveil.evm
-```
+[지갑 연동](WALLET_API_KR.md)의 `client.wallet(...)`, `synchronize()`,
+`prepare*()`, 내용 확인·승인, `submit()` 또는 `discard()`가 기본 흐름입니다.
+저수준 port는 유지하지만 일반 API의 필수 로컬 검증을 생략하는 설정을 추가하지 않습니다.
 
-EVM package는 Clairveil EVM privacy transaction을 ABI calldata로 제출하고, tree, Merkle path,
-nullifier, event scan에는 Cosmos REST query surface를 재사용합니다.
+## 모듈과 상태
 
-## High Level Flow
+현재 단일 모듈/AAR를 유지하고 `verifySdkBoundaries`로 공통 소스와 각 체인을 독립 컴파일합니다.
+Core는 wallet/prover/체인에 의존하지 않고, 한 체인이 다른 체인에 의존하지 않습니다.
+추후 경계를 모듈로 옮기더라도 앱의 사용 흐름은 유지할 수 있습니다.
 
-```text
-Wallet
-  -> derive privacy material
-  -> scan/decrypt notes
-  -> choose note inputs
-  -> build prover payload
-  -> request proof
-  -> build chain-specific submit call
-  -> sign and broadcast
-```
-
-Cosmos:
-
-```text
-proof + payload
-  -> MsgDeposit / MsgTransfer / MsgWithdraw
-  -> Cosmos TxRaw
-  -> REST/gRPC broadcast
-```
-
-EVM:
-
-```text
-proof + payload
-  -> current Clairveil-compatible privacy precompile ABI calldata
-  -> tx.to = privacy precompile
-  -> EVM signed transaction
-  -> eth_sendRawTransaction
-```
-
-## Event Scan Model
-
-현재 Clairveil/Cosmos note sync는 typed REST/gRPC-gateway query를 우선 사용합니다.
-
-```text
-POST /clairveil/privacy/v1/privacy_scan
-```
-
-SDK는 full typed cursor와 cross-page validation state를 recovered note/nullifier status와 atomic하게
-저장합니다. Legacy event page는 typed scan이 unavailable일 때만 사용합니다.
-
-Clairveil EVM은 같은 typed projection을 사용하거나 precompile을 아래 경로로 scan할 수 있습니다.
-
-```text
-eth_getLogs
-or
-Blockscout or a custom indexer
-```
-
-Compact event만으로는 encrypted note/nullifier 전체를 얻을 수 없으므로 current scanner는 EVM transaction
-calldata도 함께 복구합니다.
-
-## Recommended Runtime Shape
-
-```kotlin
-class ClairveilService(
-    private val core: ClairveilCore,
-    private val chain: ClairveilChainGateway,
-    private val prover: ClairveilProverClient,
-    private val signer: ClairveilSigner,
-    private val noteStore: ClairveilNoteStore,
-)
-```
-
-앱은 high-level method를 호출하는 형태가 좋습니다.
-
-```kotlin
-deriveAccount()
-scanNotes()
-deposit()
-transfer()
-withdraw()
-decodeDisclosure()
-```
-
-Low-level gateway interface 구현은 고급 앱에서만 필요해야 합니다.
-
-`ClairveilNoteStore`는 interface여야 합니다. SDK는 serializer, merge helper, rollback helper,
-sample storage를 제공할 수 있지만, production app은 자체 encrypted DB와 backup policy를 선택해야 합니다.
-
-## Shared Gateway Interface
-
-```kotlin
-interface ClairveilChainGateway {
-    suspend fun getConfig(): ClairveilChainConfig
-    suspend fun getTreeState(): TreeState
-    suspend fun getMerklePath(commitment: Bytes32): MerklePath
-    suspend fun isNullifierUsed(nullifier: Bytes32): Boolean
-    suspend fun scanEvents(cursor: ScanCursor): ScanPage
-    suspend fun submitDeposit(request: DepositSubmitRequest): TxResult
-    suspend fun submitTransfer(request: TransferSubmitRequest): TxResult
-    suspend fun submitWithdraw(request: WithdrawSubmitRequest): TxResult
-}
-```
-
-구현체:
-
-```kotlin
-class CosmosClairveilChainGateway : ClairveilChainGateway
-class EvmClairveilChainGateway : ClairveilChainGateway // in io.clairveil.evm
-```
-
-## Core에 들어가면 안 되는 것
-
-`io.clairveil.core`에 아래 요소를 넣지 않습니다.
-
-- `clair1` transparent account logic.
-- `uclair` string denomination assumptions.
-- Cosmos LCD URLs.
-- Cosmos `TxRaw`, `SignDoc`, `AuthInfo`.
-- EVM RPC URLs.
-- EVM precompile address.
-- ABI calldata encoding.
-- Android UI state.
-- Retrofit/Ktor/OkHttp concrete clients.
-- Room or another mandatory storage engine.
-
-Core에 들어갈 수 있는 것:
-
-- chain-independent이거나 명시적으로 config되는 shielded address format.
-- base-unit integer amount.
-- asset id derivation.
-- Cosmos event 또는 EVM log에서 정규화된 event model.
-- exact-match withdraw planning.
-- transfer 2-input/2-output planning.
-- disclosure payload encode/decode/verify helper.
-
-## 필수 Compatibility Gate
-
-라이브러리를 release하기 전 Android test는 Clairveil conformance fixture를 반드시 replay해야 합니다.
-
-```text
-clairveil/x/privacy/client/sdk/conformance/testdata
-```
-
-최소 확인 항목:
-
-- root seed, spend/view/disclosure key, shielded address가 Go fixture와 일치.
-- transfer/withdraw payload hash가 Go/JS fixture와 일치.
-- prover request/response version과 payload hash validation이 HTTP contract와 일치.
-- valid fixture에서 user/audit disclosure decode 결과가 `verified=true`.
-- note scan/decryption이 deposit과 shielded transfer event shape를 처리.
-
-## Current Prototype Mapping
-
-Prototype mapping:
-
-- `ClairveilCrypto.kt` 대부분은 `io.clairveil.core`가 됩니다.
-- `ClairveilTxBroadcaster.kt`는 `io.clairveil.cosmos` 전용이 됩니다.
-- `ClairveilPrivacyClient.kt`는 `io.clairveil.cosmos`, `io.clairveil.evm`, `io.clairveil.prover`로 나뉩니다.
-- `ClairveilWalletService.kt`는 high-level service가 되되 Cosmos-only wallet source 가정은 제거합니다.
+Cosmos V2 인코더는 구현되어 있습니다. EVM은 인증된 downstream V2 ABI adapter가 필요하며 V1 ABI를 재사용하지 않습니다.
+운영용 private-memory/native 연산, 실제 chain/Prover E2E와 relay 서비스는 별도 작업입니다.
+[검증](VALIDATION_SUMMARY_KR.md)은 실제 proof, lifecycle mock과 live 증거를 구분합니다.
