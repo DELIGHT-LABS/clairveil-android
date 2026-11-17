@@ -1,6 +1,8 @@
 package io.clairveil.evm
 
-import io.clairveil.core.Hex
+import io.clairveil.core.encoding.Hex
+import io.clairveil.evm.signing.ClairveilEvmLegacyRawTransactionSigner
+import io.clairveil.evm.signing.ClairveilEvmLegacyTransaction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -59,7 +61,7 @@ class ClairveilEvmLegacyRawTransactionSignerTest {
             nonce = BigInteger.valueOf(3),
             gasPrice = BigInteger.ONE,
             gasLimit = BigInteger.valueOf(5_000_000),
-            toAddress = ClairveilEvmPrecompileAbi.PRIVACY_PRECOMPILE_ADDRESS,
+            toAddress = "0x100000000000000000000000000000000000000b",
             valueWei = BigInteger.ZERO,
             data = Hex.decode("12345678")
         )
