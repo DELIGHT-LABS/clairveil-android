@@ -1,12 +1,12 @@
 package io.clairveil.reservation
 
-import io.clairveil.core.AssetId
-import io.clairveil.core.BaseUnits
-import io.clairveil.core.Bytes32
 import io.clairveil.core.ClairveilCore
-import io.clairveil.core.MerklePath
-import io.clairveil.core.RootSeed
-import io.clairveil.core.SpendableNote
+import io.clairveil.core.account.RootSeed
+import io.clairveil.core.amount.BaseUnits
+import io.clairveil.core.asset.AssetId
+import io.clairveil.core.merkle.MerklePath
+import io.clairveil.core.note.SpendableNote
+import io.clairveil.core.types.Bytes32
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -318,7 +318,7 @@ class ClairveilNoteReservationContractTest {
         )
         val note = core.createNote(AssetId("uclair"), BaseUnits.of(amount), material.shieldedAddress)
         val commitment = core.noteCommitment(note)
-        val nullifier = core.nullifier(note, material)
+        val nullifier = core.nullifier(note)
         return SpendableNote(
             note = note,
             commitment = commitment,

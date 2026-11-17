@@ -1,12 +1,16 @@
 package io.clairveil.reservation
 
-import io.clairveil.core.BaseUnits
-import io.clairveil.core.Bytes32
-import io.clairveil.core.Hex
-import io.clairveil.core.ShieldedAddressCodec
-import io.clairveil.core.SpendableNote
-import io.clairveil.core.TransferPlan
+import io.clairveil.core.account.ShieldedAddressCodec
+import io.clairveil.core.amount.Amount128
+import io.clairveil.core.amount.BaseUnits
+import io.clairveil.core.encoding.Hex
+import io.clairveil.core.note.SpendableNote
+import io.clairveil.core.planning.TransferPlan
+import io.clairveil.core.types.Bytes32
+import io.clairveil.storage.NoteSpendState
 import io.clairveil.storage.StoredNote
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -33,7 +37,16 @@ public class ClairveilNoteReservationManager(
     }
 
     public suspend fun filterAvailableStoredNotes(notes: List<StoredNote>): List<StoredNote> =
-        notes.filterAvailable { note -> lookupKeyForStoredNote(note) }
+        notes.filter { it.state == NoteSpendState.VERIFIED_UNSPENT && it.nullifier != null }
+            .filterAvailable(::lookupKeyForStoredNote)
+
+    internal suspend fun blockedStoredNotes(verified: List<StoredNote>): Map<Bytes32, NoteReservationStatus> {
+        if (verified.isEmpty()) return emptyMap()
+        val byLookup = blockingRecords().associate { it.nullifierLookupKey to it.status }
+        return buildMap {
+            for (row in verified) byLookup[lookupKeyForStoredNote(row)]?.let { put(row.commitment, it) }
+        }
+    }
 
     public suspend fun filterAvailableSpendableNotes(notes: List<SpendableNote>): List<SpendableNote> =
         notes.filterAvailable { note -> lookupKeyForSpendableNote(note) }
@@ -57,7 +70,8 @@ public class ClairveilNoteReservationManager(
         operationId: String = "",
         metadata: Map<String, String> = emptyMap()
     ): NoteReservationBatch {
-        val selected = notes.distinctBy { note -> requiredNullifier(note).toHex() }
+        val selected = notes.toList()
+        require(selected.map(::requiredNullifier).distinct().size == selected.size) { "Duplicate reservation input" }
         val resolvedOperationId = operationId.ifBlank { "$kind:${randomHex(DEFAULT_ID_BYTES)}" }
         if (selected.isEmpty()) {
             return NoteReservationBatch(
@@ -525,12 +539,12 @@ public class ClairveilNoteReservationManager(
 
     public suspend fun reconcileSpentNotes(notes: List<StoredNote>): List<NoteReservationRecord> {
         val spent = notes
-            .filter { it.nullifier != null }
+            .filter { it.state == NoteSpendState.SPENT && it.nullifier != null }
             .map { note ->
                 SpentReservationEvidence(
                     lookupKey = lookupKeyForStoredNote(note),
-                    txHash = note.source?.txHash.orEmpty(),
-                    height = note.source?.height ?: 0L
+                    // Note source identifies creation, not the spending transaction.
+                    height = note.spentAtHeightOrBlock ?: 0L
                 )
             }
             .distinctBy { it.lookupKey }
@@ -558,7 +572,7 @@ public class ClairveilNoteReservationManager(
         require(denom == normalizedDenom && DENOM_REGEX.matches(normalizedDenom)) {
             "denom must be a valid Cosmos SDK denomination"
         }
-        require(amount >= BigInteger.ZERO && amount <= MAX_UINT64) { "amount must be within uint64 range" }
+        Amount128.fromBigInteger(amount)
         return sha256Hex("$normalizedDenom:$amount".encodeToByteArray())
     }
 
@@ -579,14 +593,11 @@ public class ClairveilNoteReservationManager(
         return try {
             markProving(batch)
         } catch (error: Throwable) {
-            runCatching { releaseReservedOrProving(batch) }
-                .recoverCatching {
-                    markManualReview(
-                        batch = batch,
-                        error = it.message.orEmpty(),
-                        metadata = mapOf("reconcile_reason" to "rollback_failed")
-                    )
-                }
+            withContext(NonCancellable) {
+                runCatching { releaseReservedOrProving(batch) }.recoverCatching {
+                    markManualReview(batch, it.message.orEmpty(), metadata = mapOf("reconcile_reason" to "rollback_failed"))
+                }.exceptionOrNull()?.let(error::addSuppressed)
+            }
             throw error
         }
     }
@@ -604,18 +615,14 @@ public class ClairveilNoteReservationManager(
         }
     }
 
-    private suspend fun <T> List<T>.filterAvailable(lookupKey: suspend (T) -> String): List<T> {
-        val result = mutableListOf<T>()
-        for (note in this) {
-            val blockers = store.findReservationsByLookupKey(ownerKeyId, lookupKey(note))
-            val blocked = blockers.any { reservation ->
-                NoteReservationPolicy.isActive(reservation.status) ||
-                    reservation.status == NoteReservationStatus.CONFIRMED_SPENT
-            }
-            if (!blocked) result += note
-        }
-        return result
+    private suspend fun <T> List<T>.filterAvailable(lookupKey: (T) -> String): List<T> {
+        if (isEmpty()) return emptyList()
+        val keys = blockingRecords().mapTo(HashSet()) { it.nullifierLookupKey }
+        return filterNot { lookupKey(it) in keys }
     }
+
+    private suspend fun blockingRecords(): List<NoteReservationRecord> =
+        store.listReservations(NoteReservationFilter(NoteReservationPolicy.activeStatuses + NoteReservationStatus.CONFIRMED_SPENT, ownerKeyId))
 
     private fun lookupKeyForStoredNote(note: StoredNote): String {
         val nullifier = requireNotNull(note.nullifier) { "Stored note must have a nullifier to reserve it" }
@@ -643,7 +650,6 @@ public class ClairveilNoteReservationManager(
         private const val DEFAULT_ID_BYTES = 16
         private val random = SecureRandom()
         private val DENOM_REGEX = Regex("^[A-Za-z][A-Za-z0-9/:._-]{2,127}$")
-        private val MAX_UINT64 = BigInteger("18446744073709551615")
 
         public fun hmacSha256Hex(key: ByteArray, value: ByteArray): String {
             require(key.isNotEmpty()) { "index key is required" }
@@ -664,32 +670,3 @@ public class ClairveilNoteReservationManager(
         }
     }
 }
-
-private fun replanEvidenceMetadata(evidence: NoteReservationReplanEvidence): Map<String, String> =
-    buildMap {
-        if (evidence.nullifierUnspentConfirmed) put("nullifier_unspent_confirmed", "true")
-        if (evidence.txAbsentOrFailedConfirmed) put("tx_absent_or_failed_confirmed", "true")
-        if (evidence.proofDiscarded) put("proof_discarded", "true")
-        if (evidence.authoritativeExpiryConfirmed) put("authoritative_expiry_confirmed", "true")
-        evidence.checkedHeight?.let { put("checked_height", it.toString()) }
-        if (evidence.txHashChecked.isNotBlank()) put("tx_hash_checked", evidence.txHashChecked)
-        if (evidence.proofDiscarded) put("no_broadcast_attempt", "true")
-    }
-
-public fun isActiveReservationStatus(status: NoteReservationStatus): Boolean =
-    NoteReservationPolicy.isActive(status)
-
-public fun canTransitionReservation(
-    from: NoteReservationStatus,
-    to: NoteReservationStatus
-): Boolean = NoteReservationPolicy.canTransition(from, to)
-
-public fun requiresReservationLeaseToken(
-    from: NoteReservationStatus,
-    to: NoteReservationStatus
-): Boolean = NoteReservationPolicy.requiresLeaseToken(from, to)
-
-public fun canRecoverReservationAfterLeaseExpiry(
-    from: NoteReservationStatus,
-    to: NoteReservationStatus
-): Boolean = NoteReservationPolicy.canRecoverAfterLeaseExpiry(from, to)
