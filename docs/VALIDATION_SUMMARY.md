@@ -1,246 +1,111 @@
 # Validation Summary
 
-This document summarizes the current validated design direction for `clairveil-android`.
+## Scope
 
-## Verdict
+The active execution target is Clairveil v0.6.1 V2 audit-field, pinned to
+`fad307abddd0daa1c880f2e423668f5c58a0e578`.
+One shared wallet runtime serves Cosmos and an explicit downstream EVM V2 adapter boundary.
+V1 privacy writers/prover/codecs and event/log scanning fallback are no longer shipped.
 
-The internal split into `core`, `cosmos`, `evm`, `prover`, `storage`, and `conformance` is
-correct.
+Old V1-specific tests have been retired with those implementations. Their frozen vectors are preserved under
+`src/test/resources/conformance/history/v1`, not counted as current compatibility evidence.
+Reservation fixture versions are independent of transaction/note versions.
 
-The initial published library should be a single artifact:
+## Active Verification
 
-```text
-io.clairveil:clairveil-android
+The SDK JVM suite passed **182 tests per variant** (Debug and Release); the sample passed **2 unit tests per
+variant**. The live Cosmos suite has three separately reported tests. Earlier Android API 36 arm64 results are
+historical, not evidence of a physical-device run for this change. Library/app ktlint and Android lint, independent
+SDK boundary compilation, four native ABI checks, native Go race tests, release AAR/source JAR and the
+R8-minified sample build are separate gates. A read-only host run with the generated device profile also confirmed
+its three local signing accounts, chain pins, signer/prover-free wallet query and live Prover readiness. It does not exercise Android SQLite, Keystore or UI.
+Lint passing does not mean there are no advisory warnings.
+
+- Tagged Go uint128 bytes, canonical decimals, upper-field-bit rejection and overflow-aware planning.
+- Full uint128 note/storage rows, unbounded aggregate wallet accounting and fail-closed unspent refresh.
+- Four Suite 2 audit KATs, Go note/disclosure/Aux vectors, every Disclosure policy and both digest families.
+- Genesis/circuit/key/PoP pins, full uint64 epochs, same-height reads and conservative runtime validation.
+- Typed scan partial-event resume, atomic checkpoint/CAS, corruption rejection, rollback and spent reconciliation.
+- Atomic multi-input reservation, lease owner/token checks, failed proof cleanup and ambiguous-broadcast recovery.
+- Immutable intent/PI23, actual normal-note witness layouts, exact V2 HTTP and response binding.
+- All four Cosmos message/sign-document/signed-frame bytes against tagged Go protobuf/Cosmos types.
+- EVM chain/signer/value/deployment/simulation/acknowledgement/receipt guards through a test V2 ABI adapter.
+- One-shot app API, final-withdraw-only relay, user-paid helper preparation and private approval details.
+- Reader-only all-asset restore, one-height incremental balances, partial/unknown versus zero, persisted-row demotion, and conflicting spent evidence.
+- The reader and spender observe the same input reservation. Closing an approval screen or failing to journal preparation releases unsubmitted inputs; attempted sends are not retried.
+- Cancellation while dispatching a ready handle back to the caller discards its otherwise lost reservation.
+- No implicit legacy routes, codecs or default proof-verification bypass in the wallet path.
+- Root creation height is independent of query block height; idle blocks no longer break path preparation.
+- Missing/conflicting snapshot headers, surplus nullifier results, invalid Cosmos receipts and malformed EVM RPC
+  quantities do not become successful reads or submissions. Cancellation does not trigger another broadcast.
+- Randomized pair selection is compared against exhaustive small-wallet results. Tests cover 12,000 notes,
+  an exact batch where greedy selection fails, insufficient balance before fees, and uint128 reservation hashing.
+- Incomplete spend evidence quarantines the entire affected operation without modifying unrelated reservations;
+  one worker cannot silently replace another worker's lease or append inputs to a live operation.
+
+## Local Cosmos V2 E2E
+
+The [reproducible harness](COSMOS_V2_LOCAL_E2E.md) builds actual node/prover binaries from the pinned tag
+and uses one matching development artifact bundle. All three tests passed against real HTTP services:
+
+- Complete wallet flow: 12 committed transactions covering deposit, zero notes, transfer, batch/change,
+  exact-note preparation, direct withdrawal, final-only relay withdrawal, merge and transfer after merge.
+- Full batch capacity: 3 committed transactions including a 16-input/32-output batch; the observed
+  full batch used 21,602,594 gas in the reviewed run. This is a local correctness sample, not a fee policy or performance guarantee.
+- Recovery: 2 committed transactions with approval expiry, reservation exclusion and injected acknowledgement
+  loss after actual execution. Scan reconciles Unknown to ConfirmedSpent without write retry.
+
+All 17 transactions committed successfully. Tests compare transparent debits/credits, user versus relayer fees,
+scan-derived balances, spent nullifiers/reservations and module reserve invariants. They also decrypt on-chain
+public/recipient/self-view Disclosure, resume single-output pages and reconstruct rows/checkpoints.
+Both query and root metadata heights are exercised across blocks with no commitment changes.
+Live XML/HTML reports use separate `cosmosV2LiveE2e` directories and are not overwritten by ordinary unit tests.
+
+## Real Proof Evidence
+
+`privacy_groth16_v2_go_v0_6_1.json` contains actual Deposit, Withdraw, Transfer and Batch proofs generated
+and verified with exact upstream circuits and a fresh development setup. Witnesses originate from normal Android
+synthetic notes, including amounts of 2^64 and depth-32 paths. Batch uses the 16/32-capacity circuit with two active
+inputs/outputs, not a full-activity benchmark.
+
+The default native verifier, default proof session and new wallet preparation assembly accept those real proofs.
+Changing each of the 23 public fields, VKs, valid on-curve proof points, framing/counts and fake infinity proofs fails.
+Offline public transfer, final-withdraw and exact-note helper tests use the same real verifier with chain test doubles.
+Some focused unit tests intentionally interrupt the prover after witness construction. The separate live suite now
+proves and broadcasts zero-note helpers, batch/change, full 16/32 batch and both withdrawals against actual services.
+Codec/lifecycle synthetic proof fixtures are not proving-success evidence.
+
+Android API 36 arm64 instrumentation exercises real JNI verification. Four ABIs are cross-compiled and checked
+for JNI exports and 16 KB ELF alignment; the emulator runtime uses 4 KB pages.
+Go race/fuzz/adversarial decoding checks are documented in [native verification](NATIVE_PROOF_VERIFICATION.md).
+
+## Reproduce
+
+```sh
+./gradlew :clairveil:ktlintCheck :app:ktlintCheck
+./gradlew :clairveil:testDebugUnitTest :clairveil:testReleaseUnitTest :app:testDebugUnitTest
+./gradlew :app:testReleaseUnitTest :app:assembleRelease :app:assembleDebugAndroidTest :app:lintDebug
+./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries
+./gradlew :clairveil:lintDebug :clairveil:assembleRelease :clairveil:releaseSourcesJar :app:assembleDebug
+./gradlew :clairveil:connectedDebugAndroidTest
+bash tools/cosmos-v2-e2e.sh serve # separate terminal
+bash tools/cosmos-v2-e2e.sh test
+bash tools/sample-app-local.sh check # read-only, no device or broadcast
+bash tools/cosmos-v2-e2e.sh stop
 ```
 
-The implementation targets the Clairveil reference Cosmos contract and the Clairveil EVM privacy
-precompile ABI in the same Android artifact.
+Source builds/tests need the documented Go/NDK/JDK toolchain; AAR consumers do not.
+Architecture gates independently compile shared, Cosmos and EVM sources and enforce package/file/dependency rules.
+Release inspection must exclude test/historical fixtures, witness material, proving keys and removed V1 classes.
 
-Current upstream compatibility baseline: Clairveil `v0.4.0`.
+## Not Established
 
-## Stable Now
+No production trusted-setup approval, independent cryptographic audit, constant-time JVM arithmetic,
+native secret-memory kernel, EVM live E2E, physical-device E2E, 16 KB-runtime execution
+or minified-device execution is claimed. A deployment-specific EVM V2 ABI and authenticated relay service
+remain integration responsibilities. Local verification cannot reverse witness disclosure to a trusted prover.
+The live relay test uses a separate local signer, not a network relay server. In-memory note/reservation stores
+and reconstructed rows/checkpoints do not establish Room/SQLCipher or actual process-death durability.
 
-```text
-io.clairveil.core
-io.clairveil.prover
-io.clairveil.cosmos
-io.clairveil.storage
-io.clairveil.conformance
-```
-
-These can be implemented against the current Clairveil repo contracts:
-
-- `clairveil.privacy.v1` proto package.
-- `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer`, `MsgWithdraw`.
-- REST/gRPC-gateway queries under `/clairveil/privacy/v1`.
-- external prover HTTP paths for deposit, transfer, withdraw, and batch transfer, including the
-  canonical `/v1/prover/deposit` payload/response binding.
-- conformance fixtures under `x/privacy/client/sdk/conformance/testdata`.
-
-## Clairveil EVM
-
-```text
-io.clairveil.evm
-```
-
-This package follows the current Clairveil-compatible Maroo testnet privacy precompile surface:
-
-- precompile address.
-- function selectors and ABI tuple shapes.
-- event topic/log schema.
-- payable deposit amount handling through EVM transaction value.
-- Cosmos REST query strategy for tree/nullifier/Merkle/events.
-- prover payload hash compatibility.
-- withdraw and relayed-withdraw support policy.
-
-The `clairveiljs` EVM transport remains useful as a compatibility reference, while Android exposes a
-neutral Clairveil EVM adapter.
-
-Live Maroo testnet smoke was run against `https://rpc-testnet.maroo.io` in August 2026:
-
-- `eth_chainId` returned `450815`.
-- `eth_call` reached the privacy precompile at `0x100000000000000000000000000000000000000b` for
-  deposit, transfer, and withdraw using the current Android selectors.
-- Android ABI unit coverage now pins the published Maroo testnet selectors, including
-  `transferWithAuthorization`, `withdrawWithAuthorization`, `batchTransferWithAuthorization`, and
-  `singleProofBatchTransferWithAuthorization`.
-- deposit with a canonical SDK encrypted-note envelope advanced to deposit proof verification.
-- canonical SDK transfer calldata advanced to historical-root validation.
-- withdraw rejected `aokrw`, accepted `atokrw`, and required privacy payload `chainId =
-  maroo-testnet-1` before reaching root validation.
-- `withdrawWithAuthorization` reached the authorization route; the test address used for smoke has
-  EIP-7702 delegation code, so the precompile rejected it with the no-EVM-code authorization guard.
-- Recent `eth_getLogs` scans over the precompile address found no privacy events in the last
-  50,000 blocks, so full scan/recovery E2E still needs a funded signer and successful state-changing
-  transaction.
-
-## Cosmos Event Scanning
-
-Current Clairveil note sync should prefer typed REST:
-
-```text
-POST /clairveil/privacy/v1/privacy_scan
-```
-
-The Cosmos adapter fetches typed pages and validates each response before advancing the stored
-cursor. Validation checks requested cursor/limits, strict output ordering, summary/output identity,
-fixed payload version, encrypted envelope kind, batch disclosure framing, zero-output withdraw
-summary handling, BN254 canonical field elements, public disclosure plaintext/digest binding,
-terminal output completeness, cross-page batch self-view validation state, and `has_more` cursor
-progress. If typed scan exists but returns malformed data, the SDK must fail closed rather than
-silently falling back to legacy event queries.
-
-Legacy scan/event queries remain compatibility fallback surfaces only when typed scan is unavailable.
-Core decrypts normalized event payloads and merges recovered notes into the app's note store.
-The note store must persist both `PrivacyScanCursorV1` and `PrivacyScanValidationStateSnapshotV2`
-through `commitScan` so interrupted batch pages remain fail-closed after restart.
-
-Deposit events need:
-
-```text
-encrypted_note
-commitment
-height
-tx hash
-```
-
-Shielded transfer events need:
-
-```text
-cipher_text_1
-cipher_text_2
-new commitments
-nullifiers
-disclosure fields
-height
-tx hash
-```
-
-## Withdraw Rule
-
-`MsgWithdraw` is exact-match only and has no output note fields.
-
-Clients must not create dummy values for:
-
-```text
-new_note_commitment
-encrypted_note
-```
-
-If there is no exact-match note, the wallet should guide the user to create the desired note size
-through a shielded self-transfer first.
-
-## Prover Rule
-
-The Android library should not assume an embedded prover.
-
-Use an adapter:
-
-```kotlin
-interface ClairveilProverClient {
-    suspend fun health(): ClairveilProverRuntimeStatus
-    suspend fun readiness(): ClairveilProverRuntimeStatus
-    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
-    suspend fun proveTransfer(request: TransferProverRequest): TransferProof
-    suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
-    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
-}
-```
-
-The v0.4 deposit path validates the complete public contract: NoteV1 commitment recomputation,
-strict request/response versions and JSON shape, canonical lowercase hex, canonical compressed
-BN254 public keys, and a canonical 164-byte Groth16 frame. HTTP error status/code/retryability and
-the health/readiness route inventory are preserved as typed models.
-
-Remote prover payloads are privacy-sensitive. Do not log request bodies, response bodies, bearer
-tokens, Merkle paths, note randomness, nullifiers, or disclosure plaintext.
-
-## NoteStore Rule
-
-The SDK should define a note-store interface and helper models, not force Room.
-
-Allowed in core:
-
-```text
-ClairveilNoteStore interface
-StoredNote model
-note serialization
-scan merge helper
-spent-state helper
-rollback/rescan helper
-```
-
-App-owned policy:
-
-```text
-Room or SQLCipher implementation
-Android Keystore policy
-backup/export policy
-view key retention
-crash/analytics redaction
-account reset and rescan UX
-```
-
-An optional Room sample is useful, but it should not be a mandatory dependency.
-
-## Required Release Gate
-
-Every release must pass conformance fixtures:
-
-```text
-privacy_wallet_golden_vectors.json
-privacy_browser_signer_provider_contract.json
-privacy_wallet_readonly_reference_bundle.json
-privacy_prover_example_bundle.json
-privacy_prover_http_api_contract.json
-privacy_send_capable_reference_flow.json
-```
-
-Minimum checks:
-
-- root seed, spend key, view key, disclosure key, and shielded address match fixtures.
-- note commitment and nullifier calculations match fixtures.
-- transfer and withdraw payload hashes match fixtures.
-- batch-transfer payload/prover contracts match fixtures.
-- EVM single-proof batch planning, current-root path refresh, reservation-to-submission lifecycle,
-  direct batch ABI round trips, per-item scan recovery, and receipt binding are covered.
-- prover request/response versions and payload hashes are validated.
-- user disclosure and audit disclosure verify correctly.
-- `privacy_scan` v2 and nullifier status refresh fail closed on malformed or unavailable evidence.
-- minified Android release build still passes serialization and fixture tests.
-
-## Final Design Shape
-
-```text
-io.clairveil:clairveil-android
-
-io.clairveil.core
-  privacy primitives
-  note/decryption/planning/disclosure
-  errors/schema validation
-
-io.clairveil.storage
-  note-store interfaces/helpers
-  serialization/merge/rollback helpers
-
-io.clairveil.prover
-  external prover HTTP adapter
-  timeout/auth/response validation
-
-io.clairveil.cosmos
-  REST/gRPC-gateway queries
-  generated proto tx models
-  Cosmos signing/broadcast adapters
-
-io.clairveil.evm
-  EVM RPC and signer interfaces
-  Clairveil EVM privacy ABI adapter
-  ClairveilEvmClient high-level chain gateway
-
-io.clairveil.conformance
-  fixture loading
-  reusable compatibility tests
-```
-
-Future extraction can split these packages into separate Maven artifacts, but the first release
-should keep one install coordinate for easier consumer onboarding.
+The pinned native dependency combination previously passed a reachable-function vulnerability check, but
+module/package advisories remain. This is not a declaration that every dependency is vulnerability-free.
