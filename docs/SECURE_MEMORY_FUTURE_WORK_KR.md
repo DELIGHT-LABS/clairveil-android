@@ -5,14 +5,17 @@
 - 상태: Future Work
 - 대상: `clairveil-android` 차기 breaking release 또는 그에 준하는 security-focused release
 - 범위: SDK가 생성·파생·복호화하는 Clairveil 민감정보의 메모리 수명과 저장 경계
-- 구현 여부: 이 문서는 현재 release에 즉시 반영된 구현 설명이 아니라, 이후 작업해야 할 보안 메모리 개선 로드맵이다.
+- 구현 여부: 아래 전체 native/vault 설계는 향후 작업이다. 현재는 `SecretBytes32` 소유권, close·로그 가리기, 공개값만 담는 주소와 교체 가능한 V2 복구 port를 우선 보강했다. [현재 경계](V2_RUNTIME_AND_SCAN_KR.md#비밀-수명과-이관)를 함께 참고한다.
+
+[내장 native proof 검증기](NATIVE_PROOF_VERIFICATION_KR.md)는 공개 VK/PI23/proof만 처리합니다.
+이 문서의 private key/witness kernel이나 암호화 vault를 구현한 것은 아닙니다.
 - 사용 목적: 현재 SDK 구조의 한계를 추적하고, 추후 secure memory 작업을 시작할 때 API 경계, 저장소 경계, 테스트 기준을 고정하는 기준 문서로 사용한다.
 
 ## 배경
 
 현재 SDK는 프로토콜 호환성과 기능 검증을 우선하여 Kotlin/JVM 모델을 중심으로 구현되어 있다.
-그 결과 root seed, spend/view/disclosure key, 복호화된 note와 private scalar가 `ByteArray`,
-`Bytes32`, `BigInteger`, data class의 프로퍼티로 표현된다.
+키 배열에는 소유권과 로그 가리기·정리 wrapper를 추가했지만 복호화된 note와 private scalar 중간값은
+여전히 일반 JVM 객체, 바이트 배열, immutable 숫자와 문자열로 표현된다.
 
 이 구조는 기능 구현에는 단순하지만 아래 한계가 있다.
 
@@ -127,10 +130,10 @@ native secret boundary 적용 대상이다.
 
 ### Secret model
 
-- `RootSeed`가 내부 `ByteArray`를 보유하고 `toByteArray()`를 제공한다.
-- `PrivacyMaterial`이 root/spend/view/disclosure key를 public property로 제공한다.
-- `Bytes32`는 공개값과 비밀값에 같은 타입을 사용하며 `toByteArray()`, `toHex()`, `toString()`을 제공한다.
-- `ShieldedAddress.depositEncryptionSeed`가 주소 모델에 비밀 seed를 결합한다.
+- `RootSeed`는 이제 `close()`를 지원하지만 소유한 복사본을 `toByteArray()`로 내보낼 수 있다.
+- `PrivacyMaterial`은 정리·로그 가리기를 지원하는 `SecretBytes32`를 소유한다. 명시적인 byte/hex export는 남아 있으며 native opaque handle은 후속 작업이다.
+- `ShieldedAddress.depositEncryptionSeed`는 제거했다. 공개 주소 모델에 비밀 상태를 다시 넣지 않는다.
+- JVM wrapper로 private `BigInteger`, 문자열이나 runtime/provider 복사본을 지울 수는 없다.
 
 ### Private arithmetic
 
@@ -141,7 +144,7 @@ native secret boundary 적용 대상이다.
 ### Note lifecycle
 
 - `StoredNote`가 복호화된 `ClairveilNote`를 직접 보유한다.
-- `StoredNoteSerializer`가 note plaintext를 hex `String`으로 직렬화한다.
+- `StoredNoteRecordCodec`은 note hex를 포함한 V2 평문 row를 `String`으로 만들며 앱 저장 암호화가 여전히 필요하다.
 - `InMemoryClairveilNoteStore`가 복호화된 note object graph를 장시간 보유한다.
 
 ### Serialization and transport
@@ -393,7 +396,7 @@ native kernel 구현 언어는 별도 결정한다.
 - `PrivacyMaterial`의 root/spend/view/disclosure key property
 - `ShieldedAddress.depositEncryptionSeed`
 - `StoredNote.note`
-- `StoredNoteSerializer.serializeNote(): String`
+- `StoredNoteRecordCodec.encode(...): String`
 - consumer에게 note plaintext를 장기 반환하는 scan API
 
 ### 유지 가능한 공개 타입

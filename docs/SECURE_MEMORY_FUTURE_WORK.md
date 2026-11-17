@@ -5,12 +5,17 @@
 - Status: Future Work
 - Target: the next breaking release of `clairveil-android`, or an equivalent security-focused release
 - Scope: memory lifetime and storage boundaries for Clairveil secrets generated, derived, decrypted, or consumed by the SDK
-- Implementation status: this document does not describe behavior implemented in the current release. It records the secure memory work that should be done later.
+- Implementation status: the full native/vault design below remains future work. Incremental JVM hardening now supplies owned `SecretBytes32`, explicit close/redaction, a public-only address model and a replaceable V2 recovery port; see [current boundaries](V2_RUNTIME_AND_SCAN.md#secret-lifecycle-and-migration).
+
+The [bundled native proof verifier](NATIVE_PROOF_VERIFICATION.md) processes public VK/PI23/proof only.
+It does not implement this document's private-key/witness kernel or encrypted vault.
 - Purpose: use this document to track current SDK limitations and to fix the API, storage, and test contracts before starting the secure memory implementation.
 
 ## Background
 
-The current SDK was implemented around Kotlin/JVM models to prioritize protocol compatibility and feature validation. As a result, root seeds, spend/view/disclosure keys, decrypted notes, and private scalars are represented as `ByteArray`, `Bytes32`, `BigInteger`, and data class properties.
+The SDK began with Kotlin/JVM models to prioritize protocol compatibility and feature validation.
+Key buffers now have owned/redacted lifecycle wrappers, but decrypted notes and private scalar
+intermediates still use ordinary JVM objects, byte arrays, immutable numbers and strings.
 
 That structure is simple for feature work, but it has important limits.
 
@@ -121,10 +126,10 @@ These values must not enter Clairveil SDK memory. The SDK should exchange signin
 
 ### Secret Model
 
-- `RootSeed` owns an internal `ByteArray` and exposes `toByteArray()`.
-- `PrivacyMaterial` exposes root/spend/view/disclosure keys as public properties.
-- `Bytes32` is used for both public values and secrets, and exposes `toByteArray()`, `toHex()`, and `toString()`.
-- `ShieldedAddress.depositEncryptionSeed` combines a secret seed with the address model.
+- `RootSeed` now supports `close()` but deliberately permits an owned `toByteArray()` export.
+- `PrivacyMaterial` owns closable/redacted `SecretBytes32` properties. Explicit byte/hex exports remain possible; a native opaque-handle design is still future work.
+- `ShieldedAddress.depositEncryptionSeed` has been removed. Do not reintroduce secret state through public address models.
+- JVM wrappers do not erase private `BigInteger`, String or runtime/provider copies.
 
 ### Private Arithmetic
 
@@ -135,7 +140,7 @@ These values must not enter Clairveil SDK memory. The SDK should exchange signin
 ### Note Lifecycle
 
 - `StoredNote` directly holds a decrypted `ClairveilNote`.
-- `StoredNoteSerializer` serializes note plaintext as a hex `String`.
+- `StoredNoteRecordCodec` serializes a V2 plaintext row containing note hex as a `String`; host encryption remains required.
 - `InMemoryClairveilNoteStore` can keep decrypted note object graphs alive for a long time.
 
 ### Serialization and Transport
@@ -377,7 +382,7 @@ Regardless of language, the public Kotlin API must not depend on native implemen
 - root/spend/view/disclosure key properties on `PrivacyMaterial`
 - `ShieldedAddress.depositEncryptionSeed`
 - `StoredNote.note`
-- `StoredNoteSerializer.serializeNote(): String`
+- `StoredNoteRecordCodec.encode(...): String`
 - scan APIs that return long-lived note plaintext to consumers
 
 ### Public Types That Can Stay
