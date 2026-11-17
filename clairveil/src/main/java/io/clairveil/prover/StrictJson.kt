@@ -1,7 +1,7 @@
 package io.clairveil.prover
 
-import io.clairveil.core.ClairveilErrorCode
-import io.clairveil.core.ClairveilException
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 import org.json.JSONObject
 
 internal object StrictJson {
@@ -54,6 +54,7 @@ internal object StrictJson {
 
     private class Parser(private val source: String) {
         private var index: Int = 0
+        private var depth: Int = 0
 
         fun parseDocument() {
             skipWhitespace()
@@ -63,17 +64,20 @@ internal object StrictJson {
         }
 
         private fun parseValue() {
-            skipWhitespace()
-            when (peek()) {
-                '{' -> parseObject()
-                '[' -> parseArray()
-                '"' -> parseString()
-                't' -> parseLiteral("true")
-                'f' -> parseLiteral("false")
-                'n' -> parseLiteral("null")
-                '-', in '0'..'9' -> parseNumber()
-                else -> fail("expected JSON value")
-            }
+            if (++depth > 64) fail("JSON nesting limit exceeded")
+            try {
+                skipWhitespace()
+                when (peek()) {
+                    '{' -> parseObject()
+                    '[' -> parseArray()
+                    '"' -> parseString()
+                    't' -> parseLiteral("true")
+                    'f' -> parseLiteral("false")
+                    'n' -> parseLiteral("null")
+                    '-', in '0'..'9' -> parseNumber()
+                    else -> fail("expected JSON value")
+                }
+            } finally { depth-- }
         }
 
         private fun parseObject() {
