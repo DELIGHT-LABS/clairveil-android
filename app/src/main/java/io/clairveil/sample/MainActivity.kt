@@ -8,10 +8,12 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import io.clairveil.core.AssetId
-import io.clairveil.core.BaseUnits
 import io.clairveil.core.ClairveilCore
-import io.clairveil.core.RootSeed
+import io.clairveil.core.account.PrivacyMaterial
+import io.clairveil.core.account.RootSeed
+import io.clairveil.core.amount.BaseUnits
+import io.clairveil.core.asset.AssetId
+import io.clairveil.core.note.v2.V2NoteCipher
 
 class MainActivity : Activity() {
     private val output: TextView by lazy { TextView(this) }
@@ -57,11 +59,14 @@ class MainActivity : Activity() {
 
     private fun runSampleFlow(): String {
         val core = ClairveilCore()
-        val material = core.derivePrivacyMaterial(
-            rootSeed = RootSeed.fromBytes(ByteArray(32) { it.toByte() }),
-            addressPrefix = "clairs",
-            context = "sample-local"
-        )
+        return RootSeed.fromBytes(ByteArray(32) { it.toByte() }).use { seed ->
+            core.derivePrivacyMaterial(seed, "clairs", "sample-local").use { material ->
+                describeSampleNote(core, material)
+            }
+        }
+    }
+
+    private fun describeSampleNote(core: ClairveilCore, material: PrivacyMaterial): String {
         val note = core.createNote(
             assetId = AssetId("uclair"),
             amount = BaseUnits.of(1_000_000),
@@ -69,9 +74,10 @@ class MainActivity : Activity() {
             memo = "sample deposit"
         )
         val commitment = core.noteCommitment(note)
-        val encrypted = core.encryptNote(note)
-        val decrypted = core.decryptNote(encrypted, material)
-        val nullifier = core.nullifier(note, material)
+        val cipher = V2NoteCipher()
+        val encrypted = cipher.encryptDeposit(note, material).envelope
+        val decrypted = cipher.decrypt(encrypted, material)
+        val nullifier = core.nullifier(note)
 
         return buildString {
             appendLine("Clairveil Android SDK sample")
@@ -89,7 +95,7 @@ class MainActivity : Activity() {
             appendLine(encrypted.toByteArray().size)
             appendLine()
             appendLine("Decrypt round-trip")
-            appendLine(if (decrypted == note) "OK" else "FAILED")
+            appendLine(if (decrypted?.let(core::noteCommitment) == commitment) "OK" else "FAILED")
         }
     }
 }
