@@ -1,0 +1,85 @@
+package io.clairveil.core
+
+import io.clairveil.core.account.RootSeed
+import io.clairveil.core.amount.Amount128
+import io.clairveil.core.amount.BaseUnits
+import io.clairveil.core.asset.AssetId
+import io.clairveil.core.merkle.MerklePath
+import io.clairveil.core.note.SpendableNote
+import io.clairveil.core.planning.BatchInputSelector
+import io.clairveil.core.planning.ClairveilPlanner
+import io.clairveil.core.planning.JoinSplitInputs
+import io.clairveil.core.planning.TransferPlanAction
+import io.clairveil.core.planning.TransferRecipient
+import io.clairveil.core.types.Bytes32
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClairveilPlannerTest {
+    @Test
+    fun planningRetainsZeroMergeAndExactWithdrawalRulesWithoutAChainDependency() {
+        val core = ClairveilCore()
+        RootSeed.fromBytes(ByteArray(32) { 1 }).use { seed ->
+            core.derivePrivacyMaterial(seed).use { owner ->
+                val asset = AssetId("utest")
+                fun note(amount: Long): SpendableNote {
+                    val n = core.createNote(asset, BaseUnits.of(amount), owner.shieldedAddress)
+                    val root = Bytes32.from(ByteArray(32))
+                    return SpendableNote(n, core.noteCommitment(n), MerklePath(root, emptyList(), 0), core.nullifier(n))
+                }
+                assertTrue(ClairveilPlanner.needsZeroDummy(listOf(note(10)), asset, BaseUnits.of(7)))
+                val pair = listOf(note(10), note(0))
+                val final = ClairveilPlanner.planTransferStep(pair, TransferRecipient(owner.shieldedAddress, asset, BaseUnits.of(7)), owner.shieldedAddress)
+                assertEquals(TransferPlanAction.FINAL_TRANSFER, final.action)
+                assertEquals(BaseUnits.of(3), final.change!!.amount)
+                val merge = ClairveilPlanner.planTransferStep(listOf(note(2), note(3), note(4)), TransferRecipient(owner.shieldedAddress, asset, BaseUnits.of(9)), owner.shieldedAddress)
+                assertEquals(TransferPlanAction.SELF_MERGE, merge.action)
+                assertEquals(owner.shieldedAddress, merge.recipients.single().address)
+                assertEquals(null, ClairveilPlanner.findExactWithdrawNote(pair, asset, BaseUnits.of(7)))
+                assertEquals(BaseUnits.of(10), ClairveilPlanner.findExactWithdrawNote(pair, asset, BaseUnits.of(10))!!.note.amount)
+                val inventory = listOf(note(100), note(9), note(6), note(4))
+                assertEquals(listOf(BaseUnits.of(6), BaseUnits.of(4)), BatchInputSelector.select(inventory, BaseUnits.of(10), allowChange = false).map { it.note.amount })
+                assertThrows(Exception::class.java) { BatchInputSelector.select(inventory, BaseUnits.of(7), allowChange = false) }
+                assertThrows(Exception::class.java) { ClairveilPlanner.selectTransferInputs(inventory, asset, BaseUnits.of(120)) }
+            }
+        }
+    }
+
+    @Test fun sortedPairSelectionMatchesExhaustiveSearchAndHandlesLargeWallets() {
+        val random = kotlin.random.Random(7)
+        repeat(500) {
+            val values = List(random.nextInt(2, 15)) { random.nextLong(1, 30) }.sorted()
+            val target = random.nextLong(1, values.sum() + 1)
+            val sums = values.flatMapIndexed { i, a -> values.drop(i + 1).map { b -> a + b } }
+            val smallest = sums.filter { it >= target }.minOrNull()
+            val found = requireNotNull(JoinSplitInputs.select(values.map(BaseUnits::of), BaseUnits.of(target)))
+            assertTrue(found.first != found.second)
+            assertEquals(smallest != null, found.final)
+            assertEquals(smallest ?: sums.max(), values[found.first] + values[found.second])
+        }
+        val many = List(12_000) { BaseUnits.of(1) }
+        assertFalse(requireNotNull(JoinSplitInputs.select(many, BaseUnits.of(3))).final)
+    }
+
+    @Test
+    fun overflowingPairsAreSkippedWithoutCappingTheWalletInventory() {
+        val core = ClairveilCore()
+        RootSeed.fromBytes(ByteArray(32) { 1 }).use { seed ->
+            core.derivePrivacyMaterial(seed).use { owner ->
+                val asset = AssetId("utest")
+                fun note(value: BaseUnits): SpendableNote {
+                    val n = core.createNote(asset, value, owner.shieldedAddress)
+                    return SpendableNote(n, core.noteCommitment(n), MerklePath(Bytes32.from(ByteArray(32)), emptyList(), 0), core.nullifier(n))
+                }
+                val max = BaseUnits(Amount128.MAX_VALUE)
+                val selection = ClairveilPlanner.selectTransferInputs(listOf(note(max), note(max - BaseUnits.of(1)), note(BaseUnits.of(1))), asset, max)
+                assertEquals(max, selection.total); assertEquals(2, selection.inputs.size); assertTrue(selection.isFinal)
+                val missingHelper = ClairveilPlanner.selectTransferInputs(listOf(note(max), note(BaseUnits.of(1))), asset, max)
+                assertFalse(missingHelper.isFinal); assertTrue(missingHelper.needsZeroDummy)
+            }
+        }
+    }
+}
