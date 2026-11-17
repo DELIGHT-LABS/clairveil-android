@@ -1,243 +1,110 @@
-# Validation Summary (KR)
+# 검증 요약
 
-이 문서는 `clairveil-android`의 현재 validated design direction을 요약합니다.
+## 범위
 
-## Verdict
+현재 실행 기준은 Clairveil v0.6.1 V2 audit-field이며
+commit `fad307abddd0daa1c880f2e423668f5c58a0e578`에 고정합니다.
+공통 wallet runtime을 Cosmos와 명시적 downstream EVM V2 adapter가 공유합니다.
+V1 privacy writer·Prover·codec과 이벤트·로그 scan fallback은 더 이상 배포하지 않습니다.
 
-내부를 `core`, `cosmos`, `evm`, `prover`, `storage`, `conformance`로 나누는 방향은 맞습니다.
+제거한 V1 구현 전용 테스트는 함께 정리했습니다. 동결된 기준값은
+`src/test/resources/conformance/history/v1`에 보존하되 현재 호환성 증거로 세지 않습니다.
+Reservation fixture 버전은 거래·노트 버전과 별개입니다.
 
-초기 published library는 single artifact여야 합니다.
+## 현재 검증
 
-```text
-io.clairveil:clairveil-android
+SDK 단위 테스트는 **Debug·Release 각각 182개**, 샘플앱 단위 테스트는 **각각 2개**를 통과했습니다.
+실제 Cosmos E2E 3개는 별도로 집계합니다. 이전 Android API 36 arm64 실행 결과는 이번 변경의 실기기 통과 증거가 아닙니다.
+SDK·앱 ktlint 및 Android lint, SDK 경계 독립 컴파일, 네이티브 ABI 4종 검사와 Go race 테스트,
+릴리스 AAR·소스 JAR·R8 적용 샘플앱 빌드를 구분해서 검증합니다. 실기기에 넣을 실제 프로필로 서명 계정 3개,
+체인 신뢰 기준, signer·Prover를 연결하지 않은 지갑 조회, 별도의 Prover 준비 상태를 호스트에서 읽기 전용으로 확인했습니다. 이는 Android SQLite·Keystore·화면 실행과는 별개입니다.
+Lint 통과가 권고성 경고까지 없다는 뜻은 아닙니다.
+
+- 태그 Go의 uint128 바이트·정규 문자열·상위 field bit 거부·overflow를 피하는 입력 선택.
+- uint128 note/저장 row, 전체 잔액의 uint128 비제한과 fail-closed 미사용 갱신.
+- 감사 Suite 2 KAT 네 개, Go note/Disclosure/Aux, 모든 공개 정책과 두 digest 계열.
+- Genesis/circuit/key/PoP 신뢰 기준, 전체 uint64 epoch, 같은 높이 조회와 보수적 runtime 검사.
+- Typed scan의 이벤트 중간 재시작, 원자 checkpoint/CAS, 변조 거부, rollback과 spent 대조.
+- 입력 전체 원자 예약, lease owner/token, proof 실패 정리와 불확실한 방송 복구.
+- Immutable intent/PI23, 일반 note witness layout, 정확한 V2 HTTP와 응답 결합.
+- 태그 Go protobuf/Cosmos와 네 종류 메시지·SignDoc·서명 거래 전체 바이트 비교.
+- 테스트 V2 ABI adapter를 통한 EVM chain/signer/value/deployment/simulation/접수/영수증 검사.
+- 일회용 앱 API, 최종 withdraw만 relay 허용, 유저 부담 helper 준비와 민감한 승인 요약.
+- 조회 전용 전체 자산 복구, 한 높이 기준 증분 잔액, 부분 결과·미확인과 실제 0 구분, 저장소 재읽기 시 미검증 처리, 충돌하는 소비 증거.
+- 조회 월렛과 거래 월렛의 동일 입력 예약 확인. 승인 취소 또는 준비 기록 저장 오류 시 미제출 입력을 정리하고, 이미 시도한 거래는 재전송하지 않음.
+- 준비 handle을 호출자에게 반환하는 dispatch 중 취소되면 잃어버릴 예약을 discard하는 회귀 검증.
+- 지갑 경로에 암묵적 legacy route/codec이나 기본 proof 검증 우회가 없는지 검사.
+- Root 생성 높이와 조회 블록 높이를 분리해 빈 블록 후 경로 준비가 실패하는 문제를 수정.
+- 누락·충돌한 높이 헤더, 요청하지 않은 nullifier 응답, 비정상 Cosmos 영수증·EVM RPC 숫자를 성공으로
+  취급하지 않으며 취소가 재방송으로 이어지지 않는지 확인.
+- 작은 지갑의 입력 선택을 모든 조합과 대조. 노트 12,000개, 단순 선택으로 찾지 못하는 정확한 배치 입력,
+  수수료 발생 전 잔액 부족 거부, uint128 예약 해시를 검증.
+- 사용 증거가 일부면 해당 작업 전체만 보류. 다른 예약을 변경하거나 기존 작업에 입력을 나중에 추가하거나,
+  다른 작업자의 임대를 덮어쓸 수 없는지 검증.
+
+## 실제 로컬 Cosmos V2 E2E
+
+[재현 스크립트](COSMOS_V2_LOCAL_E2E_KR.md)로 고정 태그의 노드·Prover를 실제 빌드하고,
+동일한 개발용 artifact bundle을 연결했습니다. HTTP 서버에 연결한 테스트 3개가 모두 통과했습니다.
+
+- 전체 지갑 흐름: 실제 확정 거래 12건으로 deposit, zero-note, transfer, batch·잔돈, exact-note 준비,
+  직접 출금, 최종 단계만 relay 출금, merge와 이후 transfer를 검증.
+- Batch 최대 용량: 실제 확정 거래 3건으로 입력 16개·출력 32개 활성 batch까지 검증.
+  이번 실행에서 관측한 최대 용량 거래의 gas는 21,602,594이며 수수료 정책이나 성능 보장이 아닌 로컬 정확성 사례입니다.
+- 복구: 실제 확정 거래 2건과 함께 승인 만료, 중복 예약 차단, 실제 성공 후 접수 응답 유실을 검증.
+  재방송 없이 scan으로 Unknown 예약을 ConfirmedSpent로 복구.
+
+거래 총 17건이 모두 성공 확정되었습니다. Transparent 원금·수수료·출금액, 유저·relayer 비용 구분,
+scan 기반 잔액, spent nullifier·예약, 모듈 준비금 불변식을 대조합니다. 체인에 기록한 공개·수신자·self-view
+Disclosure 복호화, 출력 한 개씩 끊은 scan 재개와 row·checkpoint 재구성도 검증합니다.
+Commitment 변경 없는 블록이 지난 뒤의 root metadata·query 높이 구분도 포함합니다.
+Live XML/HTML은 별도 `cosmosV2LiveE2e` 경로에 보존해 일반 단위 테스트가 덮어쓰지 않습니다.
+
+## 실제 Proof 증거
+
+`privacy_groth16_v2_go_v0_6_1.json`에는 정확한 upstream 회로와 새 개발 setup으로 생성·검증한
+Deposit·Withdraw·Transfer·Batch proof가 있습니다.
+Android의 일반 합성 note에서 만든 witness이며 2^64 금액과 depth-32 경로를 포함합니다.
+Batch는 16/32 용량 회로의 활성 입력·출력 두 개이며 최대 활성 크기 benchmark는 아닙니다.
+
+기본 native verifier·기본 proof session·새 wallet 준비 조립이 실제 proof를 통과합니다.
+공개 field 23개 각각의 변조, 다른 VK·정상 곡선 위의 다른 proof 점, frame/count와 가짜 infinity proof는 거부합니다.
+오프라인 공개 transfer·최종 withdraw·exact-note helper 테스트는 같은 실제 검증기와 체인 test double을 사용합니다.
+일부 단위 테스트는 witness 구성 후 의도적으로 Prover를 중단합니다. 이와 별개의 live 테스트에서
+0-note, batch·잔돈, 최대 16/32 batch와 직접·relay 출금의 실제 proof 생성·방송까지 검증했습니다.
+Codec/lifecycle 합성 proof fixture를 증명 성공 증거로 간주하지 않습니다.
+
+Android API 36 arm64 instrumentation으로 실제 JNI 검증을 실행합니다.
+ABI 네 개는 cross-compile·JNI export·16 KB ELF 정렬을 검사하며 에뮬레이터 runtime은 4 KB page입니다.
+Go race/fuzz·악의적 디코딩 검증은 [native 검증 문서](NATIVE_PROOF_VERIFICATION_KR.md)에 설명합니다.
+
+## 재현
+
+```sh
+./gradlew :clairveil:ktlintCheck :app:ktlintCheck
+./gradlew :clairveil:testDebugUnitTest :clairveil:testReleaseUnitTest :app:testDebugUnitTest
+./gradlew :app:testReleaseUnitTest :app:assembleRelease :app:assembleDebugAndroidTest :app:lintDebug
+./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries
+./gradlew :clairveil:lintDebug :clairveil:assembleRelease :clairveil:releaseSourcesJar :app:assembleDebug
+./gradlew :clairveil:connectedDebugAndroidTest
+bash tools/cosmos-v2-e2e.sh serve # 별도 터미널
+bash tools/cosmos-v2-e2e.sh test
+bash tools/sample-app-local.sh check # 실기기·거래 방송 없는 읽기 전용 검사
+bash tools/cosmos-v2-e2e.sh stop
 ```
 
-구현은 같은 Android artifact 안에서 Clairveil reference Cosmos contract와 Clairveil EVM privacy precompile
-ABI를 target으로 합니다.
+SDK 소스 빌드·테스트에는 문서의 Go/NDK/JDK가 필요하고 AAR 사용자에게는 필요 없습니다.
+Architecture 검증은 공통·Cosmos·EVM을 각각 독립 컴파일하고 패키지·파일·의존성 규칙도 검사합니다.
+릴리스에는 테스트·역사적 fixture·witness·proving key·제거한 V1 class가 없어야 합니다.
 
-현재 upstream compatibility baseline은 Clairveil `v0.4.0`입니다.
+## 검증하지 않은 것
 
-## Stable Now
+운영 trusted setup 승인, 독립 암호 감사, constant-time JVM 연산, native 비밀 메모리 kernel,
+EVM live E2E, 실기기 E2E, 16 KB runtime과 minified 기기 실행은 완료했다고 주장하지 않습니다.
+배포별 EVM V2 ABI와 인증된 relay 서비스는 연동 책임입니다.
+로컬 검증이 신뢰 Prover에 이미 보낸 witness를 회수하지는 않습니다.
+Live relay는 네트워크 relay 서버가 아니라 별도의 로컬 signer입니다. In-memory 노트·예약 저장소와
+row·checkpoint 재구성이 Room/SQLCipher나 실제 프로세스 종료 후 영속성을 보장하는 증거는 아닙니다.
 
-```text
-io.clairveil.core
-io.clairveil.prover
-io.clairveil.cosmos
-io.clairveil.storage
-io.clairveil.conformance
-```
-
-이 package들은 현재 Clairveil repo contract 기준으로 구현할 수 있습니다.
-
-- `clairveil.privacy.v1` proto package.
-- `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer`, `MsgWithdraw`.
-- `/clairveil/privacy/v1` 아래 REST/gRPC-gateway query.
-- deposit, transfer, withdraw, batch transfer용 external prover HTTP path. 특히 canonical
-  `/v1/prover/deposit` payload/response binding을 포함합니다.
-- `x/privacy/client/sdk/conformance/testdata` 아래 conformance fixture.
-
-## Clairveil EVM
-
-```text
-io.clairveil.evm
-```
-
-이 package는 현재 Clairveil-compatible Maroo testnet privacy precompile surface를 따릅니다.
-
-- precompile address.
-- function selector와 ABI tuple shape.
-- event topic/log schema.
-- EVM transaction value를 통한 payable deposit amount handling.
-- tree/nullifier/Merkle/events용 Cosmos REST query strategy.
-- prover payload hash compatibility.
-- withdraw와 relayed-withdraw support policy.
-
-`clairveiljs` EVM transport는 compatibility reference로 유용합니다. Android는 neutral Clairveil EVM adapter를
-노출합니다.
-
-2026년 8월 `https://rpc-testnet.maroo.io` 기준으로 Maroo testnet live smoke를 실행했습니다.
-
-- `eth_chainId`는 `450815`를 반환했습니다.
-- 현재 Android selector로 deposit, transfer, withdraw `eth_call`이 privacy precompile
-  `0x100000000000000000000000000000000000000b`까지 도달했습니다.
-- Android ABI unit coverage는 `transferWithAuthorization`, `withdrawWithAuthorization`,
-  `batchTransferWithAuthorization`, `singleProofBatchTransferWithAuthorization`을 포함한 Maroo testnet
-  selector를 고정 검증합니다.
-- Canonical SDK encrypted-note envelope를 넣은 deposit은 deposit proof verification 단계까지 진행했습니다.
-- Canonical SDK transfer calldata는 historical-root validation 단계까지 진행했습니다.
-- withdraw는 `aokrw`를 거부하고 `atokrw`를 받아들였으며, privacy payload `chainId = maroo-testnet-1`을
-  요구한 뒤 root validation까지 진행했습니다.
-- `withdrawWithAuthorization`은 authorization route까지 도달했습니다. Smoke에 사용한 test address에는
-  EIP-7702 delegation code가 있어서 precompile의 no-EVM-code authorization guard에 의해 거부되었습니다.
-- Precompile address 기준 최근 50,000 block `eth_getLogs`에서는 privacy event가 관측되지 않았습니다. 따라서
-  scan/recovery full E2E는 funded signer와 실제 state-changing tx가 필요합니다.
-
-## Cosmos Event Scanning
-
-현재 Clairveil note sync는 typed REST를 우선 사용해야 합니다.
-
-```text
-POST /clairveil/privacy/v1/privacy_scan
-```
-
-Cosmos adapter는 typed page를 가져오고 저장 cursor를 전진시키기 전에 response를 검증합니다.
-검증 항목은 요청 cursor/limit, strict output ordering, summary/output identity, fixed payload version,
-encrypted envelope kind, batch disclosure framing, zero-output withdraw summary handling,
-BN254 canonical field element, public disclosure plaintext/digest binding, terminal output completeness,
-cross-page batch self-view validation state, `has_more` cursor progress입니다. Typed scan이 존재하지만
-malformed data를 반환하면 SDK는 legacy event query로 조용히 fallback하지 않고 fail-closed로 실패해야 합니다.
-
-Legacy scan/event query는 typed scan이 unavailable인 경우의 compatibility fallback surface입니다.
-Core는 normalized event payload를 복호화하고 recovered note를 app note store에 merge합니다.
-Note store는 `commitScan`에서 `PrivacyScanCursorV1`과 `PrivacyScanValidationStateSnapshotV2`를 함께
-저장해, batch page가 중간에 끊긴 뒤 process가 재시작되어도 fail-closed 상태를 유지해야 합니다.
-
-Deposit event에 필요한 값:
-
-```text
-encrypted_note
-commitment
-height
-tx hash
-```
-
-Shielded transfer event에 필요한 값:
-
-```text
-cipher_text_1
-cipher_text_2
-new commitments
-nullifiers
-disclosure fields
-height
-tx hash
-```
-
-## Withdraw Rule
-
-`MsgWithdraw`는 exact-match only이며 output note field가 없습니다.
-
-Client는 아래 dummy value를 만들면 안 됩니다.
-
-```text
-new_note_commitment
-encrypted_note
-```
-
-Exact-match note가 없다면 wallet은 shielded self-transfer를 통해 원하는 note size를 먼저 만들도록 사용자를
-안내해야 합니다.
-
-## Prover Rule
-
-Android library는 embedded prover를 가정하면 안 됩니다.
-
-Adapter를 사용합니다.
-
-```kotlin
-interface ClairveilProverClient {
-    suspend fun health(): ClairveilProverRuntimeStatus
-    suspend fun readiness(): ClairveilProverRuntimeStatus
-    suspend fun proveDeposit(request: DepositProverRequest): DepositProof
-    suspend fun proveTransfer(request: TransferProverRequest): TransferProof
-    suspend fun proveWithdraw(request: WithdrawProverRequest): WithdrawProof
-    suspend fun proveBatchTransfer(request: BatchTransferProverRequest): PreparedBatchTransferProof
-}
-```
-
-v0.4 deposit path는 NoteV1 commitment 재계산, strict request/response version 및 JSON shape,
-canonical lowercase hex, canonical compressed BN254 public key, canonical 164-byte Groth16 frame을
-검증합니다. HTTP error status/code/retryability와 health/readiness route inventory도 typed model로
-보존합니다.
-
-Remote prover payload는 privacy-sensitive합니다. Request body, response body, bearer token, Merkle path,
-note randomness, nullifier, disclosure plaintext를 log하지 않습니다.
-
-## NoteStore Rule
-
-SDK는 note-store interface와 helper model을 정의해야 하며 Room을 강제하지 않습니다.
-
-Core에서 허용:
-
-```text
-ClairveilNoteStore interface
-StoredNote model
-note serialization
-scan merge helper
-spent-state helper
-rollback/rescan helper
-```
-
-App-owned policy:
-
-```text
-Room or SQLCipher implementation
-Android Keystore policy
-backup/export policy
-view key retention
-crash/analytics redaction
-account reset and rescan UX
-```
-
-Optional Room sample은 유용하지만 mandatory dependency가 되면 안 됩니다.
-
-## Required Release Gate
-
-모든 release는 conformance fixture를 통과해야 합니다.
-
-```text
-privacy_wallet_golden_vectors.json
-privacy_browser_signer_provider_contract.json
-privacy_wallet_readonly_reference_bundle.json
-privacy_prover_example_bundle.json
-privacy_prover_http_api_contract.json
-privacy_send_capable_reference_flow.json
-```
-
-최소 확인 항목:
-
-- root seed, spend key, view key, disclosure key, shielded address가 fixture와 일치.
-- note commitment와 nullifier 계산이 fixture와 일치.
-- transfer/withdraw payload hash가 fixture와 일치.
-- batch-transfer payload/prover contract가 fixture와 일치.
-- EVM single-proof batch planning, current-root path refresh, reservation-to-submission lifecycle,
-  direct batch ABI round trip, item별 scan recovery, receipt binding 검증.
-- prover request/response version과 payload hash가 검증됨.
-- user disclosure와 audit disclosure가 올바르게 verify됨.
-- `privacy_scan` v2와 nullifier status refresh가 malformed/unavailable evidence에서 fail-closed로 동작.
-- minified Android release build에서도 serialization/fixture test 통과.
-
-## Final Design Shape
-
-```text
-io.clairveil:clairveil-android
-
-io.clairveil.core
-  privacy primitives
-  note/decryption/planning/disclosure
-  errors/schema validation
-
-io.clairveil.storage
-  note-store interfaces/helpers
-  serialization/merge/rollback helpers
-
-io.clairveil.prover
-  external prover HTTP adapter
-  timeout/auth/response validation
-
-io.clairveil.cosmos
-  REST/gRPC-gateway queries
-  generated proto tx models
-  Cosmos signing/broadcast adapters
-
-io.clairveil.evm
-  EVM RPC and signer interfaces
-  Clairveil EVM privacy ABI adapter
-  ClairveilEvmClient high-level chain gateway
-
-io.clairveil.conformance
-  fixture loading
-  reusable compatibility tests
-```
-
-Future extraction은 이 package들을 별도 Maven artifact로 나눌 수 있지만, 첫 release는 consumer onboarding을
-쉽게 하기 위해 하나의 install coordinate를 유지해야 합니다.
+고정한 native 의존성 조합은 이전 reachable-function 취약점 검사를 통과했지만
+module/package advisory는 남아 있습니다. 모든 의존성이 취약점 없이 안전하다는 선언은 아닙니다.
