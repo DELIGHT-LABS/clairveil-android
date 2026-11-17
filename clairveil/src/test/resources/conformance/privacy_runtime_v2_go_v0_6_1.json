@@ -1,0 +1,439 @@
+{
+  "chain_id": "fixture-chain-1",
+  "commit": "fad307abddd0daa1c880f2e423668f5c58a0e578",
+  "configuration": {
+    "network_nonce": "AQIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "initial_height": "1",
+    "circuit_identity": "CgJ2MRIjcHJpdmFjeS1ub3RlLXYxLXUxMjgtYXVkaXQtZmllbGQtdjEaBUJOMjU0IqEBChtkZXBvc2l0LWF1ZGl0LWZpZWxkLXUxMjgtdjESQGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEaQGJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIinwEKGXNwZW5kLWF1ZGl0LWZpZWxkLXUxMjgtdjESQGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEaQGJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmIipwEKIWpvaW5zcGxpdC0yeDItYXVkaXQtZmllbGQtdTEyOC12MRJAYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYRpAYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiKvAQopYmF0Y2gtam9pbnNwbGl0LTE2eDMyLWF1ZGl0LWZpZWxkLXUxMjgtdjESQGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEaQGJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI=",
+    "state_height": "20"
+  },
+  "identity": {
+    "schema_version": "v1",
+    "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+    "curve": "BN254",
+    "circuits": [
+      {
+        "circuit_id": "deposit-audit-field-u128-v1",
+        "verifying_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "public_input_schema_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "circuit_id": "spend-audit-field-u128-v1",
+        "verifying_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "public_input_schema_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "circuit_id": "joinsplit-2x2-audit-field-u128-v1",
+        "verifying_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "public_input_schema_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      {
+        "circuit_id": "batch-joinsplit-16x32-audit-field-u128-v1",
+        "verifying_key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "public_input_schema_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "identity_hex": "0a0276311223707269766163792d6e6f74652d76312d753132382d61756469742d6669656c642d76311a05424e32353422a1010a1b6465706f7369742d61756469742d6669656c642d753132382d76311240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611a4062626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262229f010a197370656e642d61756469742d6669656c642d753132382d76311240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611a406262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626222a7010a216a6f696e73706c69742d3278322d61756469742d6669656c642d753132382d76311240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611a406262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626222af010a2962617463682d6a6f696e73706c69742d31367833322d61756469742d6669656c642d753132382d76311240616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161611a4062626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262",
+  "network_digest": "f923fa736d66201a92cd24b3f5fbce82a69d070a2f377210b35f69fe025de7df",
+  "network_nonce": "0102030000000000000000000000000000000000000000000000000000000000",
+  "records": [
+    {
+      "epoch": "1",
+      "response": {
+        "record": "AAEAAAAAAAAAATw8Ziz1QgfbitDyR1HUSRwSqrWxXMVEBWvDSrzcgtGXAAIIrDbrVvohqHKLXSU0vinKecC+4+XFaIvyxpfb+nXqJxjZK/QK8a9C7NKaRY7REdrlK7rBm3zTxMv2aCNhS8sLAAAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFWH/g2zhnTWKTrekwZnpTDd8dJrm8qJ38fkZWv5VP58leXID96CySSVXLhzRa/nt/OAFH7nhM3dLPCV6hy19iwQy0giZoIE1TmMvV8WPB3rdy6XPFTJzvIkTMLuZ70X4",
+        "store_key": "FgAAAAAAAAAB",
+        "state_height": "20"
+      },
+      "schedule": {
+        "active_epoch": "1",
+        "next_activation_height": "0",
+        "next_epoch": "0",
+        "halted": false,
+        "state_height": "20"
+      }
+    },
+    {
+      "epoch": "2",
+      "response": {
+        "record": "AAEAAAAAAAAAAjw8Ziz1QgfbitDyR1HUSRwSqrWxXMVEBWvDSrzcgtGXAAIIrDbrVvohqHKLXSU0vinKecC+4+XFaIvyxpfb+nXqJxjZK/QK8a9C7NKaRY7REdrlK7rBm3zTxMv2aCNhS8sLAAAAAAAAAAUAAAAAAAAAAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDaqn5rJcKObcjdHUjpzGHNBwFcHXwbjUWQ629R1TRtwBZmyvvwow2ouevq+Eih2gZ6iSKW8QQxiOFwVAK21oUwOM9EpD7lfjwDWq0JjMhuWpM/kPRnvIc28IsVkcVOqb",
+        "store_key": "FgAAAAAAAAAC",
+        "state_height": "20"
+      },
+      "schedule": {
+        "active_epoch": "2",
+        "next_activation_height": "0",
+        "next_epoch": "0",
+        "halted": false,
+        "state_height": "20"
+      }
+    },
+    {
+      "epoch": "18446744073709551615",
+      "response": {
+        "record": "AAH//////////zw8Ziz1QgfbitDyR1HUSRwSqrWxXMVEBWvDSrzcgtGXAAIIrDbrVvohqHKLXSU0vinKecC+4+XFaIvyxpfb+nXqJxjZK/QK8a9C7NKaRY7REdrlK7rBm3zTxMv2aCNhS8sLAAAAAAAAAAUAAAAAAAAAAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACGuYvpdaU7yWVCg83/Edirs4/PTttbaojga3JF9xIj2EXUisXgRGSOqyzyIMQZT8q45PxRW+2+xVcpYMWizAuQgAx9PQYkO/ZxtjAicTTwZn0RAgFJSVYFCDFS/vco0X9",
+        "store_key": "Fv//////////",
+        "state_height": "20"
+      },
+      "schedule": {
+        "active_epoch": "18446744073709551615",
+        "next_activation_height": "0",
+        "next_epoch": "0",
+        "halted": false,
+        "state_height": "20"
+      }
+    }
+  ],
+  "scan_pages": [
+    {
+      "summaries": [
+        {
+          "global_sequence": "1",
+          "height": "2",
+          "tx_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "event_type": "deposit",
+          "nullifiers": [],
+          "output_count": 1,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
+        }
+      ],
+      "outputs": [
+        {
+          "global_sequence": "1",
+          "height": "2",
+          "output_index": 0,
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=",
+          "commitment": "EVLPrwMRzANLzEuMWhgHPZxGYR12BOeGgL+dsj7ooRQ=",
+          "ciphertext": null,
+          "encrypted_note": "Urb1M8UqufoHPj/Bp5aIXgACAQCfvCYs8eDty534WrOXmR8px2FtDTkuMXVZ42JhR/0UGXyohaH3ub3l6kCvNd9BHRkl8/FJ8dN6fsYVXpK2+R1FcCZLyrwVuQ4jMrv+IZJKQ79jChbiHQAua42DWzvy7d35YlfGm1h6cLbcV5svTZpDYNGn8yQWFh3zzOqPqJZp0obHHqM/77Ec1bJxot870rO+ZqAd3YDOnJQ5/9amGbj5e0pQxB9Rtsgmo73eRx7ewgtRCjYc8jynetKLU1Y6Ar22+Wb4UgPUi23YhI/8aoe5TmAQrKGQCZCwWMD5x/Z06tpM2ebIksWD9qie11313otn5bl4vO1jXeIdSGjMFSd0/8zvm/8YD0efD4YfzBkm1LTd7hysUUsyp1/iH0XW0Yc1h9f8P6ANo5B3cq1R61osuRhrhb90/4hTBIXzoZdHPV3XtbJvWgcvzJPAooKR7nufCYd9bEJhcPB0Jkmesq0tUmFutS5lcyQwPYD6RuGBdnSDl/F9VGmGgU2zpymsI+2H5w==",
+          "view_tag": null,
+          "leaf_index": "10",
+          "leaf_index_found": true,
+          "user_privacy_policy": 0,
+          "user_disclosure_mode": "",
+          "user_disclosure_digest": null,
+          "user_disclosure_target_pubkey": null,
+          "user_disclosure_payload": null,
+          "full_disclosure_digest": null,
+          "audit_disclosure_payload": null,
+          "self_view_disclosure_payload": null,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "tx_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "event_type": "deposit"
+        }
+      ],
+      "next_cursor": {
+        "height": "2",
+        "global_sequence": "1",
+        "output_index": 0
+      },
+      "has_more": true,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    },
+    {
+      "summaries": [
+        {
+          "global_sequence": "2",
+          "height": "3",
+          "tx_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "event_type": "shielded_transfer",
+          "nullifiers": [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHg=",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHk="
+          ],
+          "output_count": 2,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="
+        }
+      ],
+      "outputs": [
+        {
+          "global_sequence": "2",
+          "height": "3",
+          "output_index": 0,
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI=",
+          "commitment": "L4LZq6uK4TpqZI5JzC58wPt8gFRKrwW1e3pVu3DcsiA=",
+          "ciphertext": "Urb1M8UqufoHPj/Bp5aIXgACAgBhN8IFw8JlwSBqmMljXntjJsG7/acxqf+YhwMkrSejlQBXoJsAwmQVdVceoYBcc9P+No2MY3/b+iAnYY3vIjTqwzSXt3ldWQwZbiPGVWlLCZc4TB1111dRTpT/EyG5yvPqHRidZZxPkLafJ0bl9x8e2GTUY2a1mPOyE6iTvzXEYktLZEhwAHuaaNTJCUFAVe6TNHj/e3M6zVKI4XBnM7IWqy1mHUVT+fwmSO1Ukm80H8dPICYdwkgcv1716DnR7n9LmTWmTF969Ks8XYliTwQdVEHYh3tWaGVTMWJ7Z0mNQJHFMe/i3PGyW2sXbevbmRa2Dj+aZNxF6gLgFI19W6oqU2ZRWSMdCt0RMOAKQQGpJ9TvsHAZM50nZShriwJOGqQ91GWud/Vh+jZYmPQWjOKOq1G8wJhxkC/DcjZ/GoF4dMpKANEJMLSb81UoC3tqW8LKG32zfjj1ksZYlFIaoksbNUom0IfLfgCY26SrtThvCVVTk/dJRpYnhYEmWl1w1/2tKCO69dhcMRapeWrG7UVHUBRRvLLAu+dqeIk9DXQqVmCC",
+          "encrypted_note": null,
+          "view_tag": "KhE=",
+          "leaf_index": "20",
+          "leaf_index_found": true,
+          "user_privacy_policy": 0,
+          "user_disclosure_mode": "USER_DISCLOSURE_MODE_NONE",
+          "user_disclosure_digest": null,
+          "user_disclosure_target_pubkey": null,
+          "user_disclosure_payload": null,
+          "full_disclosure_digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAk=",
+          "audit_disclosure_payload": null,
+          "self_view_disclosure_payload": null,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "tx_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "event_type": "shielded_transfer"
+        }
+      ],
+      "next_cursor": {
+        "height": "3",
+        "global_sequence": "2",
+        "output_index": 0
+      },
+      "has_more": true,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    },
+    {
+      "summaries": [
+        {
+          "global_sequence": "2",
+          "height": "3",
+          "tx_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "event_type": "shielded_transfer",
+          "nullifiers": [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHg=",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHk="
+          ],
+          "output_count": 2,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI="
+        }
+      ],
+      "outputs": [
+        {
+          "global_sequence": "2",
+          "height": "3",
+          "output_index": 1,
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI=",
+          "commitment": "Ep5YXJQrcEOKTN2Ir0dq93CgkKYeX9XQJyy9+F1Z4Wk=",
+          "ciphertext": "Urb1M8UqufoHPj/Bp5aIXgACAgBMwFYV8j5nsFLtnXfqZgvn+Zwv4d5eFZbF5FmHhP3iARdjCux5KYaP8Y/RRKAApZP6vrWDRo83O9iEhrcN4aulpwiad4QjTBA35ZRk+t+Qeyvs/+r/g2CofCawekeW9wVA+mi2Emw5GZviRoiXJk1y6GDZjNzNimJokubH3ey7nPWdTb+5psm3Jbm0NkHKvv81EvX8roiz9kmQth7ken6DLF9Wrq80X/osKJ7Vg8fwKmY7KGGq5gL6cozLyNNFuk84tRXic0gyyE+Gw+prdA0qpsgnZDva6X6obmHWMWEesKUiJBjrH+G7KI25wyxDm39pUQrwoE4cLDnPhD/c6EY3XZBTMwPpZm8RD+8lL8vqCIISApvDrxmv3MkU/7ZvNmSQ+ehR9PIdgZLo2k6G+m5dmvBbz+t1oF/K7+mt+lkvNWaLOLC9rsKSBIL46IuIIuETtKAXgR8ApG942SScc5EpwigP4+UIp+S5I/auNGbg/WUb2OA99Y118oJ90Yp6ZuVy7ZrraQBdmvr/Wh/g5X0TWN2kEUB9gKu3GgL5vwQgayoj",
+          "encrypted_note": null,
+          "view_tag": "DkU=",
+          "leaf_index": "21",
+          "leaf_index_found": true,
+          "user_privacy_policy": 0,
+          "user_disclosure_mode": "",
+          "user_disclosure_digest": null,
+          "user_disclosure_target_pubkey": null,
+          "user_disclosure_payload": null,
+          "full_disclosure_digest": null,
+          "audit_disclosure_payload": null,
+          "self_view_disclosure_payload": null,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "tx_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "event_type": "shielded_transfer"
+        }
+      ],
+      "next_cursor": {
+        "height": "3",
+        "global_sequence": "2",
+        "output_index": 1
+      },
+      "has_more": true,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    },
+    {
+      "summaries": [
+        {
+          "global_sequence": "3",
+          "height": "4",
+          "tx_hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "event_type": "batch_transfer",
+          "nullifiers": [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAII="
+          ],
+          "output_count": 2,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM="
+        }
+      ],
+      "outputs": [
+        {
+          "global_sequence": "3",
+          "height": "4",
+          "output_index": 0,
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM=",
+          "commitment": "HX9y9nWiUmpjkENpH+ByGwc1eOwgGRBDdwxYf4nsbKU=",
+          "ciphertext": "Urb1M8UqufoHPj/Bp5aIXgACAgANEEdVbSjhYj9JNeI3bb65GjFt0+4RFWRzdyN/WyPBGGzYQFRhbLN2UzGUq0W2coez2JhAem4zmBG91OEszVCSfU1kkcHwG+UglxB4ZK/BJ4GvUxYEAUrH8Fe7uFk8a8ZuH4xU1ppFu0Cd0MVzdf+KT9DzLZMy5HnKWSEiPFRFi1MvjMAmey4aWpEF1p61gr+zUPjmSddQGBlox9HNUW0pG0y76J6FakGPVMAsZ0opQg79AUGEgWykIzsep2LbqnW7PatkMZYga/TgqH0l0uBA5qURq/NEs3oNaDbbIATS75Q4t9EXza/nHg6hrk5uNeLx8yOUC5CV14gWKMBdjS7lo43N9XxRYUztYltXB9NQOAn4JsF+AocSPmzjFIxQSGCTaKSvGmffnoIzlcV5Yf0a7cBymD/vwttkEFmyuAKHK0ldDkQ4BfYNlYORKFFOs93eH7DFESI9N7fSXrIsz5EJfoAb60WZxoiiRIFO5SYf0QIxkgbkwrFyBso/DEMact1bKWEm2HEwwFQb1/21hhEPyGvG6RCf9Q9qHngtNIdnyVAa",
+          "encrypted_note": null,
+          "view_tag": "G34=",
+          "leaf_index": "30",
+          "leaf_index_found": true,
+          "user_privacy_policy": 0,
+          "user_disclosure_mode": "USER_DISCLOSURE_MODE_NONE",
+          "user_disclosure_digest": null,
+          "user_disclosure_target_pubkey": null,
+          "user_disclosure_payload": null,
+          "full_disclosure_digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAk=",
+          "audit_disclosure_payload": null,
+          "self_view_disclosure_payload": null,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "tx_hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "event_type": "batch_transfer"
+        }
+      ],
+      "next_cursor": {
+        "height": "4",
+        "global_sequence": "3",
+        "output_index": 0
+      },
+      "has_more": true,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    },
+    {
+      "summaries": [
+        {
+          "global_sequence": "3",
+          "height": "4",
+          "tx_hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "event_type": "batch_transfer",
+          "nullifiers": [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAII="
+          ],
+          "output_count": 2,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM="
+        }
+      ],
+      "outputs": [
+        {
+          "global_sequence": "3",
+          "height": "4",
+          "output_index": 1,
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM=",
+          "commitment": "EYZKbXYiN1lANCweC5ZL0qOID8ATcHOUKK9rbmcXIM0=",
+          "ciphertext": "Urb1M8UqufoHPj/Bp5aIXgACAgDGi2R/ff+vl+t9UbyFu8RZ2OtrMPzLs1VzH9xrkrYYiDpJWKlpGgmZxjauy+Nz8r1RDltSdHM/PM44MrozuveqepoHG9/3nRS3mb0tw+wiE7Cu0CwwsjjAZzFFsgBX1pY92EMocu6E6xILxIw2Vo+ZxcurgQ1J4MYKdyJSyRWRb1CwJ3I9G1Iuap3qgxEg+DZTk2ER0i+VCj/ahSKSo09c4esx6mSQ0axJP9ie8GKyKDlBxjvX642ZSIURTzNb7oL92g7xkuIZlKjdA22/+4dwNe0wbqpiByjIwkfv2X6Xe7wPQyvrPedHBnPHgh3SbVpP3+0u+6d60HCL5ehQAaurlXqyMstPguDzpqc2CK4eGvLHUdPSE5Kru0f7A5cQHJ23aaCwFAy4FaPLEYXT9/LL14M6wOpnDFS/6gZ0M5ZBhT+9jIog1ye4WPSRmfRB1KZedMeK+ZW9tE900ao4FiX+hdpSh6cGp7EKBYesfgfr7uyOLR6GmG91Vw+uNCAwnEn9MOoB3VPBIdX9sLVoLLeH9nvnCIVHbhwUbCKa9qjuqTGB",
+          "encrypted_note": null,
+          "view_tag": "FF4=",
+          "leaf_index": "31",
+          "leaf_index_found": true,
+          "user_privacy_policy": 0,
+          "user_disclosure_mode": "USER_DISCLOSURE_MODE_NONE",
+          "user_disclosure_digest": null,
+          "user_disclosure_target_pubkey": null,
+          "user_disclosure_payload": null,
+          "full_disclosure_digest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAk=",
+          "audit_disclosure_payload": null,
+          "self_view_disclosure_payload": null,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "tx_hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "event_type": "batch_transfer"
+        }
+      ],
+      "next_cursor": {
+        "height": "4",
+        "global_sequence": "3",
+        "output_index": 1
+      },
+      "has_more": true,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    },
+    {
+      "summaries": [
+        {
+          "global_sequence": "4",
+          "height": "5",
+          "tx_hash": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+          "event_type": "withdraw",
+          "nullifiers": [
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIw="
+          ],
+          "output_count": 0,
+          "circuit_set_id": "privacy-note-v1-u128-audit-field-v1",
+          "payload_version": "privacy-fixed-v2",
+          "scan_schema_version": "privacy-scan-v2",
+          "audit_key_id": "3c3c662cf54207db8ad0f24751d4491c12aab5b15cc544056bc34abcdc82d197",
+          "audit_key_epoch": "1",
+          "audit_target_pubkey": "CKw261b6Iahyi10lNL4pynnAvuPlxWiL8saX2/p16icY2Sv0CvGvQuzSmkWO0RHa5Su6wZt808TL9mgjYUvLCw==",
+          "effect_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ="
+        }
+      ],
+      "outputs": [],
+      "next_cursor": {
+        "height": "5",
+        "global_sequence": "4",
+        "output_index": 0
+      },
+      "has_more": false,
+      "output_limit": 0,
+      "event_limit": 0,
+      "max_encoded_bytes": "0",
+      "scanned_event_count": 1,
+      "encoded_bytes": "0",
+      "scan_schema_version": "privacy-scan-v2"
+    }
+  ],
+  "tag": "v0.6.1"
+}
