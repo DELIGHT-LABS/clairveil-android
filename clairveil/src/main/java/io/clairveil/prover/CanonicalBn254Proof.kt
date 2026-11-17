@@ -1,7 +1,7 @@
 package io.clairveil.prover
 
-import io.clairveil.core.ClairveilErrorCode
-import io.clairveil.core.ClairveilException
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 import java.math.BigInteger
 
 internal object CanonicalBn254Proof {

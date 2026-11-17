@@ -1,6 +1,5 @@
 package io.clairveil.prover
 
-import io.clairveil.core.ClairveilException
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -8,9 +7,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.EmptyCoroutineContext
-import kotlin.coroutines.startCoroutine
 
 class ProverHttpTransportTest {
     @Test
@@ -25,9 +21,9 @@ class ProverHttpTransportTest {
         try {
             val error = assertThrows(ClairveilProverHttpException::class.java) {
                 runSuspend {
-                    JavaNetProverHttpTransport().postJson(
-                        url = server.url("/v1/prover/deposit").toString(),
-                        body = "{}",
+                    JavaNetProverHttpTransport().postJsonBytes(
+                        url = server.url("/v2/prover/audit-field").toString(),
+                        body = "{}".encodeToByteArray(),
                         headers = emptyMap(),
                         timeoutMillis = 1_000
                     )
@@ -53,9 +49,9 @@ class ProverHttpTransportTest {
         try {
             val error = assertThrows(ClairveilProverHttpException::class.java) {
                 runSuspend {
-                    JavaNetProverHttpTransport().postJson(
-                        url = server.url("/v1/prover/deposit").toString(),
-                        body = "{}",
+                    JavaNetProverHttpTransport().postJsonBytes(
+                        url = server.url("/v2/prover/audit-field").toString(),
+                        body = "{}".encodeToByteArray(),
                         headers = emptyMap(),
                         timeoutMillis = 1_000
                     )
@@ -71,11 +67,11 @@ class ProverHttpTransportTest {
 
     @Test
     fun rejectsPlainHttpForNonLoopbackProver() {
-        assertThrows(ClairveilException::class.java) {
+        assertThrows(IllegalArgumentException::class.java) {
             runSuspend {
-                JavaNetProverHttpTransport().postJson(
-                    url = "http://prover.example/v1/prover/deposit",
-                    body = "{}",
+                JavaNetProverHttpTransport().postJsonBytes(
+                    url = "http://prover.example/v2/prover/audit-field",
+                    body = "{}".encodeToByteArray(),
                     headers = emptyMap(),
                     timeoutMillis = 1_000
                 )
@@ -88,23 +84,22 @@ class ProverHttpTransportTest {
         val server = MockWebServer()
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """{"version":"v1","status":"ok","service":"clairveil-proverd","routes":["/healthz","/readyz","/v1/prover/deposit"],"circuits":["deposit-v1"]}"""
+                """{"version":"v1","status":"ok","service":"clairveil-proverd","routes":["/healthz","/readyz","/v2/prover/audit-field"],"circuits":["deposit-audit-field-u128-v1"]}"""
             )
         )
         server.enqueue(
             MockResponse().setResponseCode(503).setBody(
-                """{"version":"v1","status":"unavailable","service":"clairveil-proverd","routes":["/healthz","/readyz","/v1/prover/deposit"],"circuits":["deposit-v1"],"error":"artifacts unavailable"}"""
+                """{"version":"v1","status":"unavailable","service":"clairveil-proverd","routes":["/healthz","/readyz","/v2/prover/audit-field"],"circuits":["deposit-audit-field-u128-v1"],"error":"artifacts unavailable"}"""
             )
         )
         server.start()
         try {
-            val client = HttpClairveilProverClient(server.url("/").toString())
+            val client = io.clairveil.prover.v2.HttpAuditFieldProver(server.url("/").toString())
 
             val health = runSuspend { client.health() }
             val readiness = runSuspend { client.readiness() }
 
-            assertTrue(health.supportsDeposit)
-            assertFalse(health.supportsTransfer)
+            assertTrue(health.supportsAuditField)
             assertEquals("unavailable", readiness.status)
             assertFalse(readiness.isReady)
             assertEquals("artifacts unavailable", readiness.error)
@@ -113,18 +108,5 @@ class ProverHttpTransportTest {
         }
     }
 
-    private fun <T> runSuspend(block: suspend () -> T): T {
-        var outcome: Any? = null
-        block.startCoroutine(
-            object : Continuation<T> {
-                override val context = EmptyCoroutineContext
-
-                override fun resumeWith(result: Result<T>) {
-                    outcome = result
-                }
-            }
-        )
-        @Suppress("UNCHECKED_CAST")
-        return (outcome as Result<T>).getOrThrow()
-    }
+    private fun <T> runSuspend(block: suspend () -> T): T = kotlinx.coroutines.runBlocking { block() }
 }
