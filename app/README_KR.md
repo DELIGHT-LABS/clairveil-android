@@ -35,4 +35,27 @@ bash tools/sample-app-local.sh test
 
 실기기 테스트는 앱의 지갑 흐름과 Android Keystore·SQLite 저장을 대상으로 하며 [호스트에서 실행하는 실제 체인 E2E](../docs/COSMOS_V2_LOCAL_E2E_KR.md)와 별개입니다.
 예제의 암호화 파티션은 최대 16 MiB입니다. 운영 지갑은 SDK의 원자적 저장 계약을 지키는 인덱스 기반 저장소가 적합합니다.
-배포된 EVM V2 어댑터나 운영 릴레이 서버는 이 앱에 포함되어 있지 않습니다.
+## 마루 테스트넷 입금 확인
+
+**Setup → Replay confirmed 50 tOKRW deposit**은 프로필 없이 실행할 수 있습니다. 앱은 공개 거래의 호출 데이터 해시를 대조하고
+원래 발신자·금액·가스 한도로 거래 직전 블록 22,691,116에서 `eth_call`을 수행합니다. 성공하면 화면에 해당 블록 번호가 표시됩니다.
+이는 2026-11-07에 확정된 입금 재현입니다. [공개 거래](https://explorer-testnet.maroo.io/blockscout/api/v2/transactions/0xa5a31130d2abc491cff263887ca7687a99a629a7e8974da36e532e151dc26782)
+
+**Setup → Simulate new deposit from profile**은 일회용 노트를 만들어 현재 상태에서 새 입금을 시뮬레이션합니다. 다음 자료가 필요합니다.
+
+- 운영자가 제공한 `privacy_zk_manifest.json`과 같은 설정으로 생성된 네 회로의 `*_vk.bin`
+- 그 설정의 proving key와 회로를 구동하고 `/readyz`와 `/v2/prover/audit-field`를 제공하는 신뢰할 프로버. 원격은 HTTPS, 직접 구동하는 개발용 프로버는 HTTP 루프백도 지원합니다.
+- 시뮬레이션할 공개 EVM 주소와 atokrw 단위 정수 금액. 양수 금액은 해당 주소의 테스트넷 잔액 범위여야 합니다.
+
+다음 명령은 위 파일에서 가져오기용 JSON을 만듭니다. 예시는 금액 1 atokrw입니다.
+
+```sh
+node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1 maroo-simulation.json
+```
+
+필요한 경우 프로필에 선택 필드 `prover_token`을 추가합니다. 앱에서 파일을 선택하면 마루 배포에 고정된 네 검증키 해시를 검사합니다.
+화면에 표시된 프로버와 금액을 확인한 뒤 진행하면 앱이 일회용 노트의 비공개 증명 입력을 해당 프로버에 보냅니다.
+앱은 반환된 증명을 로컬에서 Groth16으로 검증한 뒤 실제 송신자·금액으로 `eth_call`을 수행합니다. 두 버튼 모두 서명이나 자금 이동 없이 실행됩니다.
+
+2026-11-18 확인 기준 공개 노드의 `manifest_available` 값은 `false`였습니다. 로컬넷에서 새로 만든 키는 테스트넷에 고정된 키와 다릅니다.
+[마루 회로 설정](https://api-testnet.maroo.io/clairveil/privacy/v1/circuit_config) · [배포 ABI 0.1.0](https://app.unpkg.com/@maroo-chain/contracts@0.1.0/files/dist/abi/precompiles/privacy/IPrivacy.js)

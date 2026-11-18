@@ -13,8 +13,8 @@ SDK는 `EvmV2Submitter`를 제공하고 배포 담당자는 검토된 `EvmV2AbiA
 - 성공 영수증과 해당 배포의 proof/effect 이벤트 결합 검사.
 
 예전 Solidity tuple로 V2 ABI를 추측하지 않으며 제거한 V1 precompile 코드를 fallback으로 쓰지 않습니다.
-운영자가 제공하는 호환 V2 계약을 구성한 뒤 쓰기를 활성화해야 합니다. Maroo 지원도 실제 배포 버전을
-독립적으로 확인해야 합니다.
+마루 테스트넷의 직접 호출은 샘플의 `MarooPrivacyAbi`가 `@maroo-chain/contracts@0.1.0` 기준으로 인코딩합니다.
+[샘플 실행 안내](../app/README_KR.md#마루-테스트넷-입금-확인)에서 확정 입금 재현과 새 증명 시뮬레이션을 실행할 수 있습니다.
 
 SDK는 RPC/signer chain ID, 신뢰 privacy chain identity, signer 변경, 오래된 runtime·만료,
 미사용 증거, destination과 value를 확인합니다. Native deposit의 value는 proof의 금액·자산·principal과

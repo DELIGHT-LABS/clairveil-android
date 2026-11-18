@@ -17,6 +17,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.clairveil.sample.maroo.MarooTestnet
 import io.clairveil.sample.presentation.SampleViewModel
 import io.clairveil.sample.ui.HistoryScreen
 import io.clairveil.sample.ui.NotesScreen
@@ -39,22 +40,44 @@ class MainActivity : ComponentActivity() {
     private var selected = 0
     private var approvalId: String? = null
     private var approval: AlertDialog? = null
-    private val importProfile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            lifecycleScope.launch {
-                try {
-                    val raw = withContext(Dispatchers.IO) {
-                        contentResolver.openInputStream(uri)!!.use { input ->
-                            val output = ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                            while (true) { val count = input.read(buffer); if (count < 0) break; require(output.size() + count <= 2097152) { "Profile exceeds size limit" }; output.write(buffer, 0, count) }
-                            output.toByteArray()
+    private val importProfile = profilePicker(false)
+    private val importMaroo = profilePicker(true)
+
+    private fun profilePicker(maroo: Boolean) = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            require(output.size() + count <= 2097152) { "Profile exceeds 2 MiB" }
+                            output.write(buffer, 0, count)
                         }
+                        output.toByteArray()
                     }
-                    model.importProfile(raw)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled } catch (_: Exception) { AlertDialog.Builder(this@MainActivity).setTitle("Import failed").setMessage("Select a valid development profile under 2 MB.").setPositiveButton("OK", null).show() }
+                }
+                if (maroo) {
+                    val profile = try {
+                        withContext(Dispatchers.Default) { MarooTestnet.SimulationProfile.parse(raw) }
+                    } finally { raw.fill(0) }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Simulate Maroo deposit?")
+                        .setMessage("Send a disposable note witness to ${profile.proverOrigin} and simulate ${profile.amount} atokrw from ${profile.sender} on Maroo testnet. No signature is required.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Trust and simulate") { _, _ -> model.simulateMaroo(profile) }.show()
+                } else model.importProfile(raw)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val detail = if (maroo) "Select a Maroo simulation profile with the four matching verification keys and manifest."
+                    else "Select a valid development profile under 2 MiB."
+                AlertDialog.Builder(this@MainActivity).setTitle("Import failed").setMessage(detail).setPositiveButton("OK", null).show()
             }
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.light(Color.WHITE, Color.DKGRAY), SystemBarStyle.light(Color.WHITE, Color.DKGRAY))
@@ -77,7 +100,10 @@ class MainActivity : ComponentActivity() {
             TransactionScreen(ui, model),
             NotesScreen(ui),
             HistoryScreen(ui, model),
-            SettingsScreen(ui, model) { importProfile.launch(arrayOf("application/json", "text/plain", "*/*")) }
+            SettingsScreen(ui, model,
+                { importProfile.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                { importMaroo.launch(arrayOf("application/json", "text/plain", "*/*")) }
+            )
         )
         screens.forEach { body.addView(it.view, FrameLayout.LayoutParams(-1, -1)) }
         val bottom = ui.row()
