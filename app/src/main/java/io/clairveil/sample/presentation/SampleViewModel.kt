@@ -7,6 +7,7 @@ import io.clairveil.core.crypto.SecretBytes32
 import io.clairveil.core.encoding.Bech32
 import io.clairveil.sample.data.SampleDatabase
 import io.clairveil.sample.data.SampleVault
+import io.clairveil.sample.maroo.MarooTestnet
 import io.clairveil.sample.wallet.DevelopmentAccount
 import io.clairveil.sample.wallet.DisclosureInspector
 import io.clairveil.sample.wallet.SampleProfile
@@ -80,6 +81,31 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
             candidate?.close()
         }
     }
+    fun replayMaroo() = marooCheck("Replaying historical deposit") {
+        MarooTestnet.replayDeposit()
+        "Historical eth_call returned true at block ${MarooTestnet.HISTORICAL_BLOCK - 1}."
+    }
+
+    fun simulateMaroo(profile: MarooTestnet.SimulationProfile) = marooCheck("Preparing new Maroo deposit") {
+        MarooTestnet.simulateDeposit(profile)
+        "New proof verified locally. Maroo eth_call returned true for ${profile.amount} atokrw."
+    }
+
+    private fun marooCheck(label: String, check: suspend () -> String) {
+        val previousPhase = mutable.value.phase
+        launchWork(label) {
+            mutate { it.copy(marooResult = label) }
+            val result = try {
+                withContext(Dispatchers.IO) { check() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                "Maroo check failed: " + (error.message?.take(240) ?: error.javaClass.simpleName)
+            }
+            mutate { it.copy(marooResult = result, phase = previousPhase) }
+        }
+    }
+
     fun refresh() = launchWork("Synchronizing") { refreshInternal() }
     fun rescan() = launchWork("Rescanning") { session().notes.resetScan(); refreshInternal() }
     private suspend fun refreshInternal() = withContext(Dispatchers.IO) {
@@ -107,7 +133,7 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
         val reservations = s.reservations.listReservations()
         val updatedHistory = s.journal.list()
         mutate {
-            it.copy(connected = true, proverReady = ready, phase = phase, transparent = bank, shielded = balance, reservations = reservations, history = updatedHistory, diagnostics = "chain=${s.profile.config.chainId}\nheight=${runtime.stateHeight}\naudit_epoch=${runtime.auditKey.epoch}\nhalted=${runtime.schedule.halted}\ntree_root=${tree?.root?.toHex() ?: "--"}\ntree_size=${tree?.size ?: "--"}\nreserve=${reserve?.moduleBalance ?: "--"}\nreserve_invariant=${reserve?.invariantHolds ?: "--"}\ncursor=${cursor.height}/${cursor.globalSequence}/${cursor.outputIndex}\nprover_ready=$ready\nprofile=${s.profile.id}\nevm_v2=adapter_required", revision = it.revision + 1)
+            it.copy(connected = true, proverReady = ready, phase = phase, transparent = bank, shielded = balance, reservations = reservations, history = updatedHistory, diagnostics = "chain=${s.profile.config.chainId}\nheight=${runtime.stateHeight}\naudit_epoch=${runtime.auditKey.epoch}\nhalted=${runtime.schedule.halted}\ntree_root=${tree?.root?.toHex() ?: "--"}\ntree_size=${tree?.size ?: "--"}\nreserve=${reserve?.moduleBalance ?: "--"}\nreserve_invariant=${reserve?.invariantHolds ?: "--"}\ncursor=${cursor.height}/${cursor.globalSequence}/${cursor.outputIndex}\nprover_ready=$ready\nprofile=${s.profile.id}\nevm_v2=maroo_testnet_direct_abi", revision = it.revision + 1)
         }
     }
     private suspend fun <T> optionalQuery(block: suspend () -> T): T? = try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { null }

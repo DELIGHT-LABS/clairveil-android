@@ -12,8 +12,8 @@ The SDK provides `EvmV2Submitter`; deployment owners supply a reviewed `EvmV2Abi
 - Successful receipt and deployment-specific proof/effect event validation.
 
 No built-in V2 ABI is guessed from an old Solidity tuple. Removed V1 precompile code is not a fallback.
-Supply the operator's actual compatible V2 contract before enabling writes; current Maroo compatibility requires
-independent deployment confirmation.
+The sample's `MarooPrivacyAbi` implements the four direct calls in `@maroo-chain/contracts@0.1.0`.
+See the [Maroo testnet sample](../app/README.md#maroo-testnet) for historical replay and fresh deposit simulation.
 
 The SDK checks RPC and signer chain IDs, trusted privacy chain identity, sender stability, stale runtime/expiry,
 unspent evidence, destination and value. Native deposit value must equal its proof-bound amount/asset and principal;
