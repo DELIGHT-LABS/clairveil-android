@@ -10,6 +10,7 @@ import java.math.BigInteger
 internal data class SampleState(
     val session: SampleSession? = null,
     val busy: Boolean = false,
+    val marooResult: String = "",
     val phase: String = "No profile",
     val connected: Boolean = false,
     val proverReady: Boolean = false,

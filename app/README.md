@@ -38,5 +38,18 @@ by hash and scan, never by automatically signing again.
 
 The device test drives the app's wallet flows and tests encrypted SQLite/Keystore storage. It is distinct from the
 [host-side real-chain E2E](../docs/COSMOS_V2_LOCAL_E2E.md). The example stores encrypted partitions of up to 16 MiB;
-large production wallets should use indexed storage implementing the SDK's atomic contracts. No deployed EVM V2
-adapter or production relay service is bundled.
+large production wallets should use indexed storage implementing the SDK's atomic contracts.
+
+## Maroo testnet
+
+**Setup → Replay confirmed 50 tOKRW deposit** repeats the public deposit at block 22,691,116, immediately before its inclusion, with a sender-aware `eth_call`. It works without a wallet profile.
+
+**Setup → Simulate new deposit from profile** creates a disposable note, proves it with the selected prover, verifies the proof on-device and simulates the deposit at the latest state. Both actions are unsigned. The sample adapter implements the four direct V2 calls in [IPrivacy 0.1.0](https://app.unpkg.com/@maroo-chain/contracts@0.1.0/files/dist/abi/precompiles/privacy/IPrivacy.js).
+
+Place the operator's `privacy_zk_manifest.json` and four matching VK files in one directory. The following command prepares the import file. Supply the sender's public EVM address and a base-unit amount within its testnet balance. Add the optional `prover_token` field to the profile if required by the selected operator.
+
+```sh
+node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1 maroo-simulation.json
+```
+
+Use HTTPS for a remote prover or an HTTP loopback origin for a local test prover. The app checks the operator files against the recorded network and circuit pins. The prover must hold the matching proving keys and receive the disposable note witness. On 2026-11-18 the [testnet circuit configuration](https://api-testnet.maroo.io/clairveil/privacy/v1/circuit_config) reported `manifest_available: false`.

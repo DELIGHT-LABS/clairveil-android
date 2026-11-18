@@ -39,13 +39,16 @@ public class JavaNetEvmRpcClient(
         return Hex.decode(result)
     }
 
-    override suspend fun simulate(from: String, call: EvmCall): ByteArray {
+    override suspend fun simulate(from: String, call: EvmCall): ByteArray = simulateAt(from, call, "latest")
+
+    /** Sender-aware eth_call against a specific block, e.g. the parent of a recorded transaction. */
+    public suspend fun simulateAt(from: String, call: EvmCall, blockTag: String): ByteArray {
         val value = call.valueWei.toBigInteger()
         require(value.signum() >= 0)
         val tx = JSONObject().put("from", from).put("to", call.to).put("data", "0x" + Hex.encode(call.data))
             .put("value", "0x" + value.toString(16))
         call.gasLimit?.let { tx.put("gas", it.toQuantityHex()) }
-        return Hex.decode(resultString("eth_call", JSONArray().put(tx).put("latest")))
+        return Hex.decode(resultString("eth_call", JSONArray().put(tx).put(blockTag)))
     }
 
     override suspend fun getChainId(): Long = resultString("eth_chainId", JSONArray()).hexToBigInteger().also {
