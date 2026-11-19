@@ -38,9 +38,7 @@ bash tools/sample-app-local.sh test
 
 ## 마루 로컬 지갑에서 전송과 노트 확인
 
-Mac에서 `bash tools/maroo-local.sh`를 실행합니다. 처음 실행할 때 인접한 `../maroo`에서 v0.11.1 소스를 찾고, 해당 커밋이 없으면 공식 저장소에서 릴리스를 내려받습니다. 다른 로컬 체크아웃을 사용하려면 `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`를 실행합니다. 이후 실행에서는 빌드 디렉터리에 준비된 소스를 재사용합니다.
-
-런처는 `maroo-1`의 블록 높이가 0보다 큰지, EVM 체인 ID가 815인지 확인합니다. 프라이버시 REST의 네트워크 nonce와 초기 높이가 로컬 제네시스와 일치하고 프로버의 audit-field 경로도 준비되면 `READY`를 표시합니다.
+마루 v0.11.1 로컬 노드(`maroo-1`, EVM 체인 ID `815`)와 해당 체인의 개발용 회로·키를 로드한 클레어베일 v0.6.1 프로버를 사용합니다. 샘플의 프라이버시 조회 포트는 `1317`, EVM 거래 포트는 `8545`, 프로버 포트는 `28080`입니다.
 
 USB 디버깅을 켠 기기를 연결하고 `./gradlew :app:installDebug`로 샘플 앱을 설치합니다. 기기에서 로컬 서비스에 접속할 수 있도록 포트를 연결합니다.
 
