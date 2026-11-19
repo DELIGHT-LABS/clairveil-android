@@ -45,6 +45,39 @@ class SampleLiveFlowTest {
         }
     }
 
+    @Test fun marooDepositTransferAndRecipientNote() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("marooWallet") == "true")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val initial = await(scenario) { !it.busy && it.connected && it.proverReady }
+            require(initial.session?.profile?.isMarooLocal == true) { "Requires the local Maroo wallet" }
+            fun select(id: String): SampleState {
+                scenario.onActivity { it.model.selectAccount(id) }
+                return await(scenario) { !it.busy && it.connected && it.session?.account?.id == id }
+            }
+            val bobBefore = select("bob")
+            val bobAddress = requireNotNull(bobBefore.session).account.material.shieldedAddress
+            val previousBobCommitments = bobBefore.notes.map { it.commitment }.toSet()
+            val alice = select("alice")
+            val asset = requireNotNull(alice.session).asset
+            val deposited = execute(scenario, TransactionDraft(TransactionDraft.Mode.DEPOSIT, BaseUnits.of(10),
+                "", emptyList(), emptyList(), true, true, false, null))
+            assertEquals(requireNotNull(alice.available) + BigInteger.TEN, deposited.available)
+            val payment = TransferRecipient(bobAddress, asset, BaseUnits.of(3))
+            val transferred = execute(scenario, TransactionDraft(TransactionDraft.Mode.TRANSFER, BaseUnits.of(3),
+                bobAddress.encoded, listOf(payment), listOf(TransferDisclosureOptions.allPrivate()), true, true, false, null))
+            assertEquals(requireNotNull(deposited.available) - BigInteger.valueOf(3), transferred.available)
+            val tx = transferred.history.first { it.getString("action") == "TRANSFER" }
+            assertEquals("confirmed", tx.getString("status"))
+            assertTrue(tx.getString("hash").matches(Regex("0x[0-9a-fA-F]{64}")))
+            val bob = select("bob")
+            assertEquals(requireNotNull(bobBefore.available) + BigInteger.valueOf(3), bob.available)
+            val received = bob.notes.single { it.commitment !in previousBobCommitments &&
+                it.state == NoteSpendState.VERIFIED_UNSPENT && it.note.amount == BaseUnits.of(3) &&
+                it.source?.height == tx.getLong("height") }
+            println("Confirmed transfer ${tx.getString("hash")} at ${received.source?.height}, Bob received 3 aokrw")
+        }
+    }
+
     @Test fun actualWalletScreensAndDurableStoresExecuteEveryCosmosFlow() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
         var scenario = ActivityScenario.launch(MainActivity::class.java)
