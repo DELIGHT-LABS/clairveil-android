@@ -28,7 +28,7 @@ internal class MarooLocalWallet(val profile: SampleProfile, private val queries:
             val limit = profile.config.gasLimit.toBigInteger()
             require(estimate.signum() > 0 && estimate <= limit) { "Estimated gas exceeds the local block limit" }
             val gas = minOf(limit, estimate + (estimate + BigInteger.valueOf(4)) / BigInteger.valueOf(5))
-            // The Maroo launcher sets this validator minimum even when the fee oracle quotes less.
+            // Use the local Maroo validator gas price floor when the fee oracle quotes less.
             val price = rpc.gasPrice().max(BigInteger.valueOf(8_000_000_000_000L))
             val fee = gas * price
             require(fee <= maxFee) { "Estimated EVM fee exceeds the local profile limit" }
