@@ -16,6 +16,14 @@ import org.json.JSONObject
 import java.net.URI
 
 internal class SampleProfile private constructor(val json: JSONObject, val config: ClairveilCosmosConfig, val trust: V2RuntimeTrust, val artifacts: AuditVerifierArtifacts, val prover: String, val symbol: String, val id: String) {
+    val isMarooLocal = json.optString("transport") == "maroo-local-evm"
+    val feeLabel get() = if (isMarooLocal) "Maximum EVM fee" else "Fee"
+    init {
+        if (isMarooLocal) {
+            require(config.chainId == "maroo-1" && config.denom == "aokrw" && config.accountPrefix == "maroo" && config.shieldedAddressPrefix == "clairs")
+            require(config.restEndpoint == "http://127.0.0.1:1317" && prover == "http://127.0.0.1:28080")
+        }
+    }
     suspend fun accounts(): List<DevelopmentAccount> {
         val accounts = mutableListOf<DevelopmentAccount>()
         try {
@@ -27,11 +35,13 @@ internal class SampleProfile private constructor(val json: JSONObject, val confi
                 val label = row.getString("label")
                 val signer = DevelopmentSigner(SecretBytes32.fromHex(row.getString("private_key_hex")))
                 try {
-                    val address = signer.address(config.accountPrefix)
+                    val address = if (isMarooLocal) signer.evmAddress() else signer.address(config.accountPrefix)
                     require(address == row.getString("address")) { "Development account address mismatch" }
-                    val pub = signer.publicKey()
-                    val signature = signer.signRootMessage(ClairveilCosmosAccounts.rootSigningMessageForPublicKey(pub, config.accountPrefix))
-                    val material = try { ClairveilCosmosAccounts.deriveFromRootSignature(pub, signature, config.accountPrefix, config.shieldedAddressPrefix, config.chainId) } finally { signature.fill(0) }
+                    val material = if (isMarooLocal) signer.marooMaterial() else {
+                        val pub = signer.publicKey()
+                        val signature = signer.signRootMessage(ClairveilCosmosAccounts.rootSigningMessageForPublicKey(pub, config.accountPrefix))
+                        try { ClairveilCosmosAccounts.deriveFromRootSignature(pub, signature, config.accountPrefix, config.shieldedAddressPrefix, config.chainId) } finally { signature.fill(0) }
+                    }
                     accounts += DevelopmentAccount(id, label, address, signer, material)
                 } catch (error: Throwable) { signer.close(); throw error }
             }

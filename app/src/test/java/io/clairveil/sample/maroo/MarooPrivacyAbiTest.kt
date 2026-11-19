@@ -22,7 +22,7 @@ import java.math.BigInteger
 import java.security.MessageDigest
 
 class MarooPrivacyAbiTest {
-    private val abi = MarooPrivacyAbi
+    private val abi = MarooPrivacyAbi.testnet
     private val sender = MarooTestnet.HISTORICAL_SENDER
     private val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/maroo/deposit-22691117.json")).bufferedReader().use { it.readText() })
     private fun blob(name: String) = Hex.decode(fixture.getString(name))

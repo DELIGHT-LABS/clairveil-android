@@ -36,7 +36,7 @@ internal class SampleTransactionRunner(
                         else -> BigInteger.ZERO
                     }
                     val fee = session.profile.config.feeAmount.removeSuffix(session.profile.config.denom).toBigInteger()
-                    require(session.bank(payer.address) >= principal + fee) { "Fee payer has insufficient transparent funds" }
+                    require(session.maroo != null || session.bank(payer.address) >= principal + fee) { "Fee payer has insufficient transparent funds" }
                     val result = if (step.canRelay) {
                         session.journal.status(step.operationId, "relay_exporting")
                         val proof = step.handoff()
