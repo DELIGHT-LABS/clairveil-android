@@ -45,19 +45,21 @@ large production wallets should use indexed storage implementing the SDK's atomi
 
 Run `bash tools/maroo-local.sh` on the Mac. On first launch it looks for the pinned v0.11.1 commit in `../maroo` and downloads the release from the official repository if that commit is unavailable. To use another local checkout, run `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`. Later launches reuse the prepared source in the build directory.
 
-`READY` requires a positive block height on `maroo-1`, EVM chain ID 815, a privacy REST network nonce and initial height matching the local genesis, and a ready prover advertising the audit-field route. Connect an Android device with USB debugging enabled, then use a second terminal.
+`READY` requires a positive block height on `maroo-1`, EVM chain ID 815, a privacy REST network nonce and initial height matching the local genesis, and a ready prover advertising the audit-field route.
+
+Install the sample app on a USB-connected Android device with `./gradlew :app:installDebug`. Forward the local services to the device:
 
 ```sh
-bash tools/maroo-wallet-device.sh <device-serial>
+adb reverse tcp:1317 tcp:1317
+adb reverse tcp:8545 tcp:8545
+adb reverse tcp:28080 tcp:28080
 ```
 
-The script installs the debug app, forwards the three local service ports and provisions the genesis-matched verification keys and funded development accounts through app-private storage. Open Wallet and check for `maroo-1`, `Node: connected` and `Prover: ready`.
+Open **Setup → Import profile** and select the local Maroo development profile matching the running genesis. In **Wallet**, check for `maroo-1`, `Node: connected` and `Prover: ready`.
 
 1. Select Alice. In **Send → Deposit → Base units**, enter `10` and approve. Open **Notes** and look for a `10 aokrw` note marked `VERIFIED_UNSPENT`.
 2. Select **Send → Transfer → Base units**, enter `3` and use **Fill development address** for Bob. Leave Auto-plan enabled and approve each step. With a single input note, the SDK can first prepare a zero-amount helper note.
 3. Switch to Bob in **Wallet**. Use **Refresh & scan** and open **Notes** to see the `3 aokrw` output. Alice spends her original input and receives change. **History** shows the EVM hash and block height of each confirmed step.
-
-Append `--test-transfer` to the device command to run this scenario automatically. Each run deposits 10 local aokrw for Alice and transfers 3 to Bob. The test checks both balance changes and matches Bob’s newly verified unspent note to the confirmed transaction height.
 
 In **History**, `confirmed` means the receipt and the expected privacy event match. `included_unverified` means the chain included the transaction but the wallet could not verify the expected event. Older transactions can acquire this status when their owner refreshes. A reverted transaction appears as `failed_on_chain`. The wallet releases submitted inputs for a direct transaction once their signed transaction hash matches and all inputs are verified unspent at or after the revert block.
 
