@@ -40,6 +40,23 @@ The device test drives the app's wallet flows and tests encrypted SQLite/Keystor
 [host-side real-chain E2E](../docs/COSMOS_V2_LOCAL_E2E.md). The example stores encrypted partitions of up to 16 MiB;
 large production wallets should use indexed storage implementing the SDK's atomic contracts.
 
+
+## Transfer and scan notes on local Maroo
+
+Run `bash tools/maroo-local.sh` on the Mac and wait for `READY`. Connect an Android device with USB debugging enabled, then use a second terminal.
+
+```sh
+bash tools/maroo-wallet-device.sh <device-serial>
+```
+
+The script installs the debug app, forwards the three local service ports and provisions the genesis-matched verification keys and funded development accounts through app-private storage. Open Wallet and check for `maroo-1`, `Node: connected` and `Prover: ready`.
+
+1. Select Alice. In **Send → Deposit → Base units**, enter `10` and approve. Open **Notes** and look for a `10 aokrw` note marked `VERIFIED_UNSPENT`.
+2. Select **Send → Transfer → Base units**, enter `3` and use **Fill development address** for Bob. Leave Auto-plan enabled and approve each step. With a single input note, the SDK can first prepare a zero-amount helper note.
+3. Switch to Bob in **Wallet**. Use **Refresh & scan** and open **Notes** to see the `3 aokrw` output. Alice spends her original input and receives change. **History** shows the EVM hash and block height of each confirmed step.
+
+Append `--test-transfer` to the device command to run this scenario automatically. Each run deposits 10 local aokrw for Alice and transfers 3 to Bob. The test checks both balance changes and matches Bob’s newly verified unspent note to the confirmed transaction height.
+
 ## Maroo testnet
 
 **Setup → Replay confirmed 50 tOKRW deposit** repeats the public deposit at block 22,691,116, immediately before its inclusion, with a sender-aware `eth_call`. It works without a wallet profile.

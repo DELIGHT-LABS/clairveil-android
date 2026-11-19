@@ -2,6 +2,10 @@
 # Provision a local Maroo sample wallet over USB. Keep development signers in private storage.
 set -euo pipefail
 umask 077
+mode="${2:-}"
+[[ "$#" -le 2 && ( -z "$mode" || "$mode" == "--test-transfer" ) ]] || {
+    echo "Usage: bash tools/maroo-wallet-device.sh [serial [--test-transfer]]" >&2; exit 2
+}
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 lab="$root/build/maroo-local-v0111"
@@ -37,4 +41,13 @@ done
 if [[ "$i" -eq 45 ]]; then
     echo "The app has not consumed the profile. Check the message on the Wallet screen." >&2
     exit 1
+fi
+if [[ "$mode" == "--test-transfer" ]]; then
+    ./gradlew :app:assembleDebugAndroidTest --console=plain
+    "${device[@]}" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+    "${device[@]}" shell am instrument -w -e marooWallet true \
+        -e class 'io.clairveil.sample.SampleLiveFlowTest#marooDepositTransferAndRecipientNote' \
+        io.clairveil.sample.test/androidx.test.runner.AndroidJUnitRunner | tee "$temp/device-result.txt"
+    grep -Eq '^OK \(1 test\)' "$temp/device-result.txt"
+    "${device[@]}" shell am start -W -n io.clairveil.sample/.MainActivity
 fi
