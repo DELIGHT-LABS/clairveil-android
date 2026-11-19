@@ -40,21 +40,23 @@ bash tools/sample-app-local.sh test
 
 Mac에서 `bash tools/maroo-local.sh`를 실행합니다. 처음 실행할 때 인접한 `../maroo`에서 v0.11.1 소스를 찾고, 해당 커밋이 없으면 공식 저장소에서 릴리스를 내려받습니다. 다른 로컬 체크아웃을 사용하려면 `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`를 실행합니다. 이후 실행에서는 빌드 디렉터리에 준비된 소스를 재사용합니다.
 
-런처는 `maroo-1`의 블록 높이가 0보다 큰지, EVM 체인 ID가 815인지 확인합니다. 프라이버시 REST의 네트워크 nonce와 초기 높이가 로컬 제네시스와 일치하고 프로버의 audit-field 경로도 준비되면 `READY`를 표시합니다. USB 디버깅을 허용한 Android 기기를 연결한 뒤 다른 터미널에서 실행합니다.
+런처는 `maroo-1`의 블록 높이가 0보다 큰지, EVM 체인 ID가 815인지 확인합니다. 프라이버시 REST의 네트워크 nonce와 초기 높이가 로컬 제네시스와 일치하고 프로버의 audit-field 경로도 준비되면 `READY`를 표시합니다.
+
+USB 디버깅을 켠 기기를 연결하고 `./gradlew :app:installDebug`로 샘플 앱을 설치합니다. 기기에서 로컬 서비스에 접속할 수 있도록 포트를 연결합니다.
 
 ```sh
-bash tools/maroo-wallet-device.sh <기기_시리얼>
+adb reverse tcp:1317 tcp:1317
+adb reverse tcp:8545 tcp:8545
+adb reverse tcp:28080 tcp:28080
 ```
 
-스크립트는 디버그 앱을 설치하고 REST, EVM, 프로버의 포트를 연결합니다. 앱은 로컬 제네시스와 일치하는 검증키 및 개발 계정을 앱 전용 저장소에서 한 번 읽습니다. Wallet에 `maroo-1`, `Node: connected`, `Prover: ready`가 표시되면 시작할 수 있습니다.
+**Setup → Import profile**에서 실행 중인 제네시스에 맞는 마루 로컬 개발 프로필을 선택합니다. **Wallet**에 `maroo-1`, `Node: connected`, `Prover: ready`가 표시되면 거래를 시작할 수 있습니다.
 
 1. **Wallet**에서 Alice를 고릅니다. **Send → Deposit → Base units**에서 `10`을 입력하고 준비와 서명을 승인합니다. **Notes**에서 `10 aokrw`와 `VERIFIED_UNSPENT`를 확인합니다.
 2. **Send → Transfer → Base units**에서 `3`을 입력합니다. Alice로 **Fill development address**를 누르면 Bob의 보호 주소가 채워집니다. Auto-plan을 켜 두고 각 단계에 서명합니다. 입력 노트가 한 장이면 SDK가 먼저 금액 0인 보조 노트를 만들 수 있습니다.
 3. **Wallet**의 계정을 Bob으로 바꾸고 **Refresh & scan → Notes**에서 `3 aokrw` 노트를 확인합니다. Alice는 입력 노트를 사용하고 거스름돈을 받습니다. **History**에는 확정된 각 단계의 EVM 거래 해시와 블록 높이가 표시됩니다.
 
 **History**의 `confirmed`는 영수증과 예상 프라이버시 이벤트가 일치한다는 뜻입니다. `included_unverified`는 체인에서 거래를 찾았지만 예상 이벤트를 확인할 수 없다는 뜻입니다. 이전 버전에서 만든 거래도 계정을 새로고침하면 이 상태로 표시될 수 있습니다. 체인에서 실패한 거래는 `failed_on_chain`으로 표시됩니다. 직접 제출한 거래의 입력 예약은 해당 거래 해시가 일치하고 실패 블록 높이 또는 그 이후에 모든 입력이 미사용으로 확인되면 풀립니다.
-
-같은 시나리오를 실기기에서 자동 실행하려면 설치 명령 끝에 `--test-transfer`를 붙입니다. 실행할 때마다 Alice가 로컬 자금 10 aokrw를 입금하고 Bob에게 3 aokrw를 보냅니다. 테스트는 두 계정의 잔액 변화, 거래 확정 높이, Bob의 새 미사용 노트를 확인합니다.
 
 ## 마루 테스트넷 입금 확인
 
