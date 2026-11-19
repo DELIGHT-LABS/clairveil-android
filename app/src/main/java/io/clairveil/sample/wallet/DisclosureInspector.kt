@@ -14,9 +14,18 @@ import io.clairveil.core.types.Bytes32
 
 internal object DisclosureInspector {
     suspend fun inspect(session: SampleSession, hash: String, privateKey: SecretBytes32?, selfView: Boolean): String {
-        val normalized = hash.removePrefix("0x").uppercase()
-        require(normalized.matches(Regex("[0-9A-F]{64}"))) { "Expected a Cosmos transaction hash" }
-        val tx = session.receipt(normalized)
+        require(hash.matches(Regex("(0x)?[0-9a-fA-F]{64}"))) { "Invalid transaction hash" }
+        // Scan events and the hash copied from Notes use the Cosmos transaction hash.
+        val normalized = if (session.maroo != null && hash.startsWith("0x")) {
+            val receipt = session.maroo.receipt(hash)
+            val query = java.net.URLEncoder.encode("ethereum_tx.ethereumTxHash='${hash.lowercase()}'", "UTF-8")
+            val matches = session.get("/cosmos/tx/v1beta1/txs?query=$query&limit=2").getJSONArray("tx_responses")
+            require(matches.length() == 1) { "EVM transaction is not uniquely indexed yet" }
+            val match = matches.getJSONObject(0)
+            require(match.getString("height").toLong() == receipt.height)
+            match.getString("txhash").uppercase().also { require(it.matches(Regex("[0-9A-F]{64}"))) }
+        } else hash.removePrefix("0x").uppercase()
+        val tx = session.client.queries.getCommittedTx(normalized)
         require(tx.code == 0) { "Transaction did not execute successfully" }
         val height = requireNotNull(tx.height)
         val runtime = session.wallet.runtime()
