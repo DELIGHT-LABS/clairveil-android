@@ -14,9 +14,10 @@ adb_bin="${adb_bin:-${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools/ad
 serial="${1:-${ANDROID_SERIAL:-$("$adb_bin" -d get-serialno)}}"
 device=("$adb_bin" -s "$serial")
 [[ -n "$serial" && "$("${device[@]}" get-state)" == device ]]
-curl -fsS --max-time 5 http://127.0.0.1:28080/readyz >/dev/null
-curl -fsS --max-time 5 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 |
-    node -e 'const fs=require("node:fs"); if (JSON.parse(fs.readFileSync(0)).result !== "0x32f") throw Error("Expected local EVM 815")'
+bash tools/maroo-local-ready.sh "$lab/node/config/genesis.json" || {
+    echo "Local Maroo is not ready. Wait for READY in the maroo-local.sh terminal." >&2
+    exit 1
+}
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 node tools/maroo-wallet-profile.cjs "$lab" "$temp/profile.json"
