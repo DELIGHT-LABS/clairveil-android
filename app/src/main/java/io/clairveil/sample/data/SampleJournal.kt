@@ -5,7 +5,7 @@ import io.clairveil.operation.PrivacySubmissionObserver
 import io.clairveil.wallet.ClairveilTransactionRecord
 import org.json.JSONObject
 
-internal class SampleJournal(private val db: SampleDatabase, private val namespace: String) {
+internal class SampleJournal(private val db: SampleDatabase, private val namespace: String, private val evm: Boolean = false) {
     suspend fun open(record: ClairveilTransactionRecord, owner: String): PrivacySubmissionObserver {
         db.update(namespace) { state ->
             check(!state.has(record.operationId))
@@ -15,7 +15,8 @@ internal class SampleJournal(private val db: SampleDatabase, private val namespa
     }
     fun observer(id: String): PrivacySubmissionObserver = object : PrivacySubmissionObserver {
         override suspend fun beforeBroadcast(signedTransaction: ByteArray, expectedTxHash: String) {
-            check(Hex.encode(SampleCrypto.sha256(signedTransaction)).equals(expectedTxHash, true))
+            val digest = if (evm) "0x" + Hex.encode(SampleCrypto.keccak256(signedTransaction)) else Hex.encode(SampleCrypto.sha256(signedTransaction))
+            check(digest.equals(expectedTxHash, true))
             edit(id) { row ->
                 check(row.optString("hash").isEmpty()) { "This operation already has a broadcast attempt" }
                 row.put("hash", expectedTxHash).put("tx_bytes_hash", Hex.encode(SampleCrypto.sha256(signedTransaction))).put("status", "broadcasting")

@@ -19,15 +19,18 @@ import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 
 /** Direct IPrivacy calls as published in @maroo-chain/contracts 0.1.0. */
-internal object MarooPrivacyAbi : EvmV2AbiAdapter {
+internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainId: Long, chain: String) : EvmV2AbiAdapter {
     override val abiId = "@maroo-chain/contracts@0.1.0/IPrivacy"
-    val asset = AssetId("atokrw")
     val deployment = EvmPrivacyDeployment(
-        450815L, "maroo-testnet-1", "0x100000000000000000000000000000000000000b", abiId, asset.toFieldBytes()
+        evmChainId, chain, "0x100000000000000000000000000000000000000b", abiId, asset.toFieldBytes()
     )
-    private const val OUTPUT = "(bytes,bytes,bytes,uint32,uint32,bytes,bytes,bytes,bytes,bytes)"
-    private const val AUDIT = "(bytes,uint64,bytes)"
-    private const val TRANSFER = "(bytes,bytes,bytes[],$OUTPUT[],uint64,$AUDIT)"
+    companion object {
+        val testnet = MarooPrivacyAbi(AssetId("atokrw"), 450815L, "maroo-testnet-1")
+        val local = MarooPrivacyAbi(AssetId("aokrw"), 815L, "maroo-1")
+        private const val OUTPUT = "(bytes,bytes,bytes,uint32,uint32,bytes,bytes,bytes,bytes,bytes)"
+        private const val AUDIT = "(bytes,uint64,bytes)"
+        private const val TRANSFER = "(bytes,bytes,bytes[],$OUTPUT[],uint64,$AUDIT)"
+    }
 
     override fun encode(verified: VerifiedAuditProof, sender: String): EvmCall {
         require(verified.snapshot.runtime.trust.chainId == deployment.privacyChainId) { "Proof belongs to another network" }

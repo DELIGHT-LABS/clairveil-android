@@ -153,7 +153,7 @@ internal class TransactionScreen(private val ui: SampleViews, private val model:
                 appendLine("Private witness to: ${s.profile.prover}")
                 appendLine("Approval lifetime: ${draft.expirySeconds} seconds")
                 if (recipients.isNotEmpty()) appendLine("Self-view disclosure: ${draft.selfView}")
-                appendLine("Fee per transaction: ${s.profile.config.feeAmount}")
+                appendLine("${s.profile.feeLabel} per transaction: ${s.profile.config.feeAmount}")
                 if (selected == TransactionDraft.Mode.RELAY_WITHDRAW) appendLine("Final withdrawal payer: ${availableRelayers.single { it.id == draft.relayerId }.address}. Helpers are user-paid.")
                 append(if (!draft.autoSign) "Each transaction requires separate approval." else if (draft.autoPlan) "Authorize up to 32 signed transactions for this request." else "Authorize one signed transaction.")
             }
