@@ -35,6 +35,23 @@ bash tools/sample-app-local.sh test
 
 실기기 테스트는 앱의 지갑 흐름과 Android Keystore·SQLite 저장을 대상으로 하며 [호스트에서 실행하는 실제 체인 E2E](../docs/COSMOS_V2_LOCAL_E2E_KR.md)와 별개입니다.
 예제의 암호화 파티션은 최대 16 MiB입니다. 운영 지갑은 SDK의 원자적 저장 계약을 지키는 인덱스 기반 저장소가 적합합니다.
+
+## 마루 로컬 지갑에서 전송과 노트 확인
+
+Mac에서 `bash tools/maroo-local.sh`를 실행하고 `READY`를 기다립니다. USB 디버깅을 허용한 Android 기기를 연결한 뒤 다른 터미널에서 실행합니다.
+
+```sh
+bash tools/maroo-wallet-device.sh <기기_시리얼>
+```
+
+스크립트는 디버그 앱을 설치하고 REST, EVM, 프로버의 포트를 연결합니다. 앱은 로컬 제네시스와 일치하는 검증키 및 개발 계정을 앱 전용 저장소에서 한 번 읽습니다. Wallet에 `maroo-1`, `Node: connected`, `Prover: ready`가 표시되면 시작할 수 있습니다.
+
+1. **Wallet**에서 Alice를 고릅니다. **Send → Deposit → Base units**에서 `10`을 입력하고 준비와 서명을 승인합니다. **Notes**에서 `10 aokrw`와 `VERIFIED_UNSPENT`를 확인합니다.
+2. **Send → Transfer → Base units**에서 `3`을 입력합니다. Alice로 **Fill development address**를 누르면 Bob의 보호 주소가 채워집니다. Auto-plan을 켜 두고 각 단계에 서명합니다. 입력 노트가 한 장이면 SDK가 먼저 금액 0인 보조 노트를 만들 수 있습니다.
+3. **Wallet**의 계정을 Bob으로 바꾸고 **Refresh & scan → Notes**에서 `3 aokrw` 노트를 확인합니다. Alice는 입력 노트를 사용하고 거스름돈을 받습니다. **History**에는 확정된 각 단계의 EVM 거래 해시와 블록 높이가 표시됩니다.
+
+같은 시나리오를 실기기에서 자동 실행하려면 설치 명령 끝에 `--test-transfer`를 붙입니다. 실행할 때마다 Alice가 로컬 자금 10 aokrw를 입금하고 Bob에게 3 aokrw를 보냅니다. 테스트는 두 계정의 잔액 변화, 거래 확정 높이, Bob의 새 미사용 노트를 확인합니다.
+
 ## 마루 테스트넷 입금 확인
 
 **Setup → Replay confirmed 50 tOKRW deposit**은 프로필 없이 실행할 수 있습니다. 앱은 공개 거래의 호출 데이터 해시를 대조하고
