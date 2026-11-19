@@ -37,6 +37,11 @@ internal class SampleTransactionRunner(
                     }
                     val fee = session.profile.config.feeAmount.removeSuffix(session.profile.config.denom).toBigInteger()
                     require(session.maroo != null || session.bank(payer.address) >= principal + fee) { "Fee payer has insufficient transparent funds" }
+                    session.maroo?.abi?.let { abi ->
+                        val call = abi.encode(step.proof, payer.address)
+                        val event = abi.expectedEvent(step.proof.intent, payer.address, call)
+                        session.journal.edit(step.operationId) { it.put("expected_maroo_event", event) }
+                    }
                     val result = if (step.canRelay) {
                         session.journal.status(step.operationId, "relay_exporting")
                         val proof = step.handoff()
