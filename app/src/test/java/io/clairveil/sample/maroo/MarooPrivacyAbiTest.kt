@@ -76,6 +76,32 @@ class MarooPrivacyAbiTest {
         }
     }
 
+    @Test fun recoveryChecksSavedEventAfterRestartAndHandlesOlderRows() {
+        val hash = MarooTestnet.HISTORICAL_HASH
+        val expected = JSONObject(abi.expectedEvent(deposit, sender, call(deposit)).toString())
+        val event = JSONObject(expected.toString()).put("address", abi.deployment.address)
+        val receipt = JSONObject().put("status", "0x1").put("transactionHash", hash)
+            .put("from", sender).put("to", abi.deployment.address).put("blockNumber", "0x2a")
+            .put("logs", JSONArray().put(event))
+        fun classify() = abi.classifyReceipt(hash, sender, expected, receipt)
+        assertEquals(MarooReceiptOutcome(hash, 42L, "confirmed"), classify())
+        assertEquals("included_unverified", abi.classifyReceipt(hash, sender, null, receipt).status)
+        event.put("removed", true)
+        assertEquals("included_unverified", classify().status)
+        event.put("removed", false).put("data", "0x")
+        assertEquals("included_unverified", classify().status)
+        receipt.put("logs", JSONArray())
+        assertEquals("included_unverified", classify().status)
+        receipt.put("status", "0x0")
+        assertEquals("failed_on_chain", classify().status)
+        for (key in listOf("from", "to", "transactionHash", "blockNumber", "status")) {
+            val old = receipt.getString(key)
+            receipt.put(key, if (key == "blockNumber") "0x0" else "0xf")
+            assertThrows(RuntimeException::class.java) { classify() }
+            receipt.put(key, old)
+        }
+    }
+
     // Independently read Solidity offsets. Array element offsets are relative to the first element head.
     private fun ByteArray.word(pos: Int) = BigInteger(1, copyOfRange(pos, pos + 32)).intValueExact()
     private fun ByteArray.child(base: Int, field: Int) = base + word(base + 32 * field)

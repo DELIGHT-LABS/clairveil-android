@@ -57,6 +57,8 @@ The script installs the debug app, forwards the three local service ports and pr
 
 Append `--test-transfer` to the device command to run this scenario automatically. Each run deposits 10 local aokrw for Alice and transfers 3 to Bob. The test checks both balance changes and matches Bob’s newly verified unspent note to the confirmed transaction height.
 
+In **History**, `confirmed` means the receipt and the expected privacy event match. `included_unverified` means the chain included the transaction but the wallet could not verify the expected event. Older transactions can acquire this status when their owner refreshes. A reverted transaction appears as `failed_on_chain`. The wallet releases submitted inputs for a direct transaction once their signed transaction hash matches and all inputs are verified unspent at or after the revert block.
+
 ## Maroo testnet
 
 **Setup → Replay confirmed 50 tOKRW deposit** repeats the public deposit at block 22,691,116, immediately before its inclusion, with a sender-aware `eth_call`. It works without a wallet profile.
