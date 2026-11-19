@@ -3,6 +3,7 @@ package io.clairveil.sample.presentation
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.clairveil.core.amount.Amount128
 import io.clairveil.core.crypto.SecretBytes32
 import io.clairveil.core.encoding.Bech32
 import io.clairveil.sample.data.SampleDatabase
@@ -91,6 +92,24 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
         "New proof verified locally. Maroo eth_call returned true for ${profile.amount} atokrw."
     }
 
+    fun simulateMarooLocal() = marooCheck("Simulating local deposit") {
+        val s = session()
+        val local = requireNotNull(s.maroo)
+        require(local.rpc.getChainId() == local.abi.deployment.evmChainId) { "Unexpected local EVM network" }
+        val expiry = System.currentTimeMillis() / 1000 + 900
+        s.wallet.prepareDeposit(s.asset, Amount128.parse("1").toBaseUnits(), expiry).use { step ->
+            try {
+                step.proof.requireFresh(s.profile.artifacts.snapshot(s.wallet.runtime()), System.currentTimeMillis() / 1000)
+                val call = local.abi.encode(step.proof, s.account.address)
+                local.abi.validateSimulation(local.rpc.simulate(s.account.address, call))
+            } finally {
+                step.discard()
+                s.journal.status(step.operationId, "discarded")
+            }
+        }
+        "Local eth_call verified 1 aokrw. Use Send → Deposit to create a note."
+    }
+
     private fun marooCheck(label: String, check: suspend () -> String) {
         val previousPhase = mutable.value.phase
         launchWork(label) {
@@ -133,7 +152,7 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
         val reservations = s.reservations.listReservations()
         val updatedHistory = s.journal.list()
         mutate {
-            it.copy(connected = true, proverReady = ready, phase = phase, transparent = bank, shielded = balance, reservations = reservations, history = updatedHistory, diagnostics = "chain=${s.profile.config.chainId}\nheight=${runtime.stateHeight}\naudit_epoch=${runtime.auditKey.epoch}\nhalted=${runtime.schedule.halted}\ntree_root=${tree?.root?.toHex() ?: "--"}\ntree_size=${tree?.size ?: "--"}\nreserve=${reserve?.moduleBalance ?: "--"}\nreserve_invariant=${reserve?.invariantHolds ?: "--"}\ncursor=${cursor.height}/${cursor.globalSequence}/${cursor.outputIndex}\nprover_ready=$ready\nprofile=${s.profile.id}\nevm_v2=maroo_testnet_direct_abi", revision = it.revision + 1)
+            it.copy(connected = true, proverReady = ready, phase = phase, transparent = bank, shielded = balance, reservations = reservations, history = updatedHistory, diagnostics = "chain=${s.profile.config.chainId}\nheight=${runtime.stateHeight}\naudit_epoch=${runtime.auditKey.epoch}\nhalted=${runtime.schedule.halted}\ntree_root=${tree?.root?.toHex() ?: "--"}\ntree_size=${tree?.size ?: "--"}\nreserve=${reserve?.moduleBalance ?: "--"}\nreserve_invariant=${reserve?.invariantHolds ?: "--"}\ncursor=${cursor.height}/${cursor.globalSequence}/${cursor.outputIndex}\nprover_ready=$ready\nprofile=${s.profile.id}\nwallet_transport=${if (s.maroo != null) "maroo_local_evm_815" else "cosmos"}", revision = it.revision + 1)
         }
     }
     private suspend fun <T> optionalQuery(block: suspend () -> T): T? = try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
@@ -146,9 +165,13 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
         val summary = buildString {
             appendLine("Step $number / ${step.action}")
             appendLine("Fee payer: ${payer.label}\n${payer.address}")
-            appendLine("Fee: ${s.profile.config.feeAmount}\nGas limit: ${s.profile.config.gasLimit}")
+            appendLine("${s.profile.feeLabel}: ${s.profile.config.feeAmount}\nGas limit: ${s.profile.config.gasLimit}")
             step.details.publicAmount?.let { appendLine("Public amount (base): $it") }
-            if (step.details.principal.isNotEmpty()) appendLine("Principal: ${Bech32.encode(s.profile.config.accountPrefix, step.details.principal)}")
+            if (step.details.principal.isNotEmpty()) {
+                val principal = if (s.maroo != null) "0x" + io.clairveil.core.encoding.Hex.encode(step.details.principal)
+                    else Bech32.encode(s.profile.config.accountPrefix, step.details.principal)
+                appendLine("Principal: $principal")
+            }
             appendLine("Inputs: ${step.details.inputCount}")
             step.details.payments.forEachIndexed { i, p ->
                 appendLine("Output $i: ${p.amount} ${s.asset.value}\n${p.address.encoded}")

@@ -34,7 +34,7 @@ internal class NotesScreen(private val ui: SampleViews) : SampleScreen {
                 list.addView(ui.text("${note.note.amount.value} ${state.session?.asset?.value.orEmpty()}", 17f, bold = true))
                 list.addView(ui.text("${note.state.name}\nHeight: ${note.source?.height ?: "--"}", 12f))
                 list.addView(ui.text("Commitment\n${note.commitment.toHex()}\nNullifier\n${note.nullifier?.toHex().orEmpty()}", 12f, mono = true))
-                val hash = note.source?.txHash
+                val hash = note.source?.txHash?.let { if (state.session?.maroo != null) it.removePrefix("0x").uppercase() else it }
                 if (hash != null) list.addView(ui.button("Copy transaction hash", "note-tx-copy") { ui.copy("Transaction hash", hash) })
                 ui.divider(list)
             }
