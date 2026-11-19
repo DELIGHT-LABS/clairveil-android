@@ -14,6 +14,7 @@ import io.clairveil.sample.wallet.DisclosureInspector
 import io.clairveil.sample.wallet.SampleProfile
 import io.clairveil.sample.wallet.SampleSession
 import io.clairveil.sample.wallet.SampleTransactionRunner
+import io.clairveil.sample.wallet.reconcileMarooHistory
 import io.clairveil.sample.wallet.TransactionDraft
 import io.clairveil.wallet.ClairveilPreparedTransaction
 import kotlinx.coroutines.CancellationException
@@ -129,7 +130,17 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
     fun rescan() = launchWork("Rescanning") { session().notes.resetScan(); refreshInternal() }
     private suspend fun refreshInternal() = withContext(Dispatchers.IO) {
         val s = session()
-        val balance = s.wallet.refreshBalance(s.asset)
+        var balance = s.wallet.refreshBalance(s.asset)
+        val history = s.journal.list()
+        val maroo = s.maroo
+        if (maroo != null) {
+            if (s.reconcileMarooHistory(maroo, history, balance)) balance = s.wallet.refreshBalance(s.asset)
+        } else {
+            for (row in history.filter { it.optString("hash").isNotEmpty() && it.optString("status") in setOf("unknown", "submitted", "broadcasting") }) {
+                val receipt = optionalQuery { s.receipt(row.getString("hash")) } ?: continue
+                s.journal.status(row.getString("id"), if (receipt.code == 0) "confirmed" else "failed_on_chain", requireNotNull(receipt.height))
+            }
+        }
         val runtime = balance.runtime
         val phase = when {
             !balance.scanComplete -> "Scan has more pages"
@@ -144,11 +155,6 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
         val reserve = optionalQuery { s.client.queries.getReserve(s.profile.config.denom) }
         val ready = optionalQuery { s.prover.readiness().let { it.isReady && it.supportsAuditField } } == true
         val cursor = balance.cursor
-        val history = s.journal.list()
-        for (row in history.filter { it.optString("hash").isNotEmpty() && it.optString("status") in setOf("unknown", "submitted", "broadcasting") }) {
-            val receipt = optionalQuery { s.receipt(row.getString("hash")) } ?: continue
-            s.journal.status(row.getString("id"), if (receipt.code == 0) "confirmed" else "failed_on_chain", requireNotNull(receipt.height))
-        }
         val reservations = s.reservations.listReservations()
         val updatedHistory = s.journal.list()
         mutate {
