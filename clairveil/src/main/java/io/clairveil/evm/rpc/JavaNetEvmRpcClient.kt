@@ -43,12 +43,34 @@ public class JavaNetEvmRpcClient(
 
     /** Sender-aware eth_call against a specific block, e.g. the parent of a recorded transaction. */
     public suspend fun simulateAt(from: String, call: EvmCall, blockTag: String): ByteArray {
+        return Hex.decode(resultString("eth_call", JSONArray().put(transactionArgs(from, call)).put(blockTag)))
+    }
+
+    private fun transactionArgs(from: String, call: EvmCall): JSONObject {
         val value = call.valueWei.toBigInteger()
         require(value.signum() >= 0)
         val tx = JSONObject().put("from", from).put("to", call.to).put("data", "0x" + Hex.encode(call.data))
             .put("value", "0x" + value.toString(16))
         call.gasLimit?.let { tx.put("gas", it.toQuantityHex()) }
-        return Hex.decode(resultString("eth_call", JSONArray().put(tx).put(blockTag)))
+        return tx
+    }
+
+    public suspend fun pendingNonce(address: String): BigInteger =
+        resultString("eth_getTransactionCount", JSONArray().put(address).put("pending")).hexToBigInteger()
+
+    public suspend fun gasPrice(): BigInteger = resultString("eth_gasPrice", JSONArray()).hexToBigInteger()
+
+    public suspend fun estimateGas(from: String, call: EvmCall): BigInteger =
+        resultString("eth_estimateGas", JSONArray().put(transactionArgs(from, call))).hexToBigInteger()
+
+    public suspend fun minedReceipt(txHash: String): JSONObject? {
+        require(TX_HASH.matches(txHash))
+        val response = request("eth_getTransactionReceipt", JSONArray().put(txHash))
+        require(response.has("result")) { "Missing EVM receipt result" }
+        if (response.isNull("result")) return null
+        return response.getJSONObject("result").also {
+            require(it.getString("transactionHash").equals(txHash, true) && it.getString("status") in setOf("0x0", "0x1"))
+        }
     }
 
     override suspend fun getChainId(): Long = resultString("eth_chainId", JSONArray()).hexToBigInteger().also {
@@ -64,10 +86,6 @@ public class JavaNetEvmRpcClient(
         onAccepted(txHash)
         val receipt = waitForReceipt(txHash)
         if (receipt == null && receiptPolls > 0) throw ClairveilException(ClairveilErrorCode.QUERY_UNAVAILABLE, "Receipt pending for accepted EVM transaction $txHash")
-        if (receipt != null) {
-            require(receipt.getString("transactionHash").equals(txHash, true)) { "Unexpected EVM receipt hash" }
-            require(receipt.getString("status") in setOf("0x0", "0x1")) { "Invalid EVM receipt status" }
-        }
         if (receipt != null && receipt.optString("status").equals("0x0", ignoreCase = true)) {
             val reason = resolvedFailureReason(txHash, receipt) ?: revertReason(txHash, receipt)
             throw ClairveilException(
@@ -202,10 +220,8 @@ public class JavaNetEvmRpcClient(
     }
 
     private suspend fun waitForReceipt(txHash: String): JSONObject? {
-        if (txHash.isBlank()) return null
         repeat(receiptPolls) {
-            val response = request("eth_getTransactionReceipt", JSONArray().put(txHash))
-            if (!response.isNull("result")) return response.getJSONObject("result")
+            minedReceipt(txHash)?.let { receipt -> return receipt }
             if (it + 1 < receiptPolls) delay(receiptPollDelayMillis)
         }
         return null
