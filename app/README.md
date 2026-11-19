@@ -43,11 +43,9 @@ large production wallets should use indexed storage implementing the SDK's atomi
 
 ## Transfer and scan notes on local Maroo
 
-Run `bash tools/maroo-local.sh` on the Mac. On first launch it looks for the pinned v0.11.1 commit in `../maroo` and downloads the release from the official repository if that commit is unavailable. To use another local checkout, run `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`. Later launches reuse the prepared source in the build directory.
+Use a running Maroo v0.11.1 local node (`maroo-1`, EVM chain ID `815`) and a Clairveil v0.6.1 prover loaded with that chain’s development artifacts. The sample uses port `1317` for privacy queries, `8545` for EVM transactions and `28080` for the prover.
 
-`READY` requires a positive block height on `maroo-1`, EVM chain ID 815, a privacy REST network nonce and initial height matching the local genesis, and a ready prover advertising the audit-field route.
-
-Install the sample app on a USB-connected Android device with `./gradlew :app:installDebug`. Forward the local services to the device:
+Install the sample app on a USB-connected Android device with `./gradlew :app:installDebug`. Forward the local service ports to the device.
 
 ```sh
 adb reverse tcp:1317 tcp:1317
