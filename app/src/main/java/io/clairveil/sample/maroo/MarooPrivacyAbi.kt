@@ -14,6 +14,7 @@ import io.clairveil.evm.rpc.EvmCall
 import io.clairveil.evm.transaction.v2.EvmV2AbiAdapter
 import io.clairveil.prover.v2.VerifiedAuditProof
 import org.bouncycastle.crypto.digests.KeccakDigest
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
@@ -83,6 +84,10 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
         val receipt = JSONObject(requireNotNull(result.rawResponse))
         require(receipt.getString("status") == "0x1" && receipt.getString("transactionHash").equals(result.txHash, true))
         require(receipt.getString("from").equals(sender, true) && receipt.getString("to").equals(deployment.address, true))
+        validateExpectedEvent(expectedEvent(intent, sender, call), receipt)
+    }
+
+    internal fun expectedEvent(intent: AuditProofIntent, sender: String, call: EvmCall): JSONObject {
         val payer = address(ClairveilEvmAddressCodec.evmAddressBytes(sender)).data
         val indexed = mutableListOf(payer, payer)
         val signature: String
@@ -107,16 +112,21 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
             }
         }
         val topics = (listOf(hash(signature.encodeToByteArray())) + indexed).map { "0x" + Hex.encode(it) }
+        return JSONObject().put("topics", JSONArray(topics)).put("data", "0x" + Hex.encode(arguments(data)))
+    }
+
+    internal fun validateExpectedEvent(expected: JSONObject, receipt: JSONObject) {
+        val topics = expected.getJSONArray("topics")
         val logs = receipt.getJSONArray("logs")
         val event = (0 until logs.length()).map(logs::getJSONObject).singleOrNull {
             it.optString("address").equals(deployment.address, true) &&
-                it.optJSONArray("topics")?.optString(0).equals(topics.first(), true)
+                it.optJSONArray("topics")?.optString(0).equals(topics.getString(0), true)
         }
         requireNotNull(event) { "Expected one matching Maroo privacy event" }
         val observed = event.getJSONArray("topics")
-        require((!event.has("removed") || event.get("removed") == false) && observed.length() == topics.size &&
-            topics.indices.all { observed.getString(it).equals(topics[it], true) } &&
-            event.getString("data").equals("0x" + Hex.encode(arguments(data)), true)) { "Maroo event differs from the verified effects" }
+        require((!event.has("removed") || event.get("removed") == false) && observed.length() == topics.length() &&
+            (0 until topics.length()).all { observed.getString(it).equals(topics.getString(it), true) } &&
+            event.getString("data").equals(expected.getString("data"), true)) { "Maroo event differs from the verified effects" }
     }
 
     private fun coin(intent: AuditProofIntent) = bytes((requireNotNull(intent.publicAmount).value.toString() + asset.value).encodeToByteArray())
