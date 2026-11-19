@@ -38,7 +38,9 @@ bash tools/sample-app-local.sh test
 
 ## 마루 로컬 지갑에서 전송과 노트 확인
 
-Mac에서 `bash tools/maroo-local.sh`를 실행하고 `READY`를 기다립니다. USB 디버깅을 허용한 Android 기기를 연결한 뒤 다른 터미널에서 실행합니다.
+Mac에서 `bash tools/maroo-local.sh`를 실행합니다. 처음 실행할 때 인접한 `../maroo`에서 v0.11.1 소스를 찾고, 해당 커밋이 없으면 공식 저장소에서 릴리스를 내려받습니다. 다른 로컬 체크아웃을 사용하려면 `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`를 실행합니다. 이후 실행에서는 빌드 디렉터리에 준비된 소스를 재사용합니다.
+
+런처는 `maroo-1`의 블록 높이가 0보다 큰지, EVM 체인 ID가 815인지 확인합니다. 프라이버시 REST의 네트워크 nonce와 초기 높이가 로컬 제네시스와 일치하고 프로버의 audit-field 경로도 준비되면 `READY`를 표시합니다. USB 디버깅을 허용한 Android 기기를 연결한 뒤 다른 터미널에서 실행합니다.
 
 ```sh
 bash tools/maroo-wallet-device.sh <기기_시리얼>

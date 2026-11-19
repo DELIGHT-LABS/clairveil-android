@@ -32,8 +32,20 @@ trap 'exit 143' TERM
 
 if [[ ! -d "$src" ]]; then
     staging="$(mktemp -d "$lab/source.XXXXXX")"
-    git -C "$root/../maroo" archive "$commit" | tar -x -C "$staging"
-    mv "$staging" "$src"
+    checkout="${MAROO_SOURCE_DIR:-$root/../maroo}"
+    if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2>/dev/null; then
+        if [[ -n "${MAROO_SOURCE_DIR:-}" ]]; then
+            echo "MAROO_SOURCE_DIR must contain Maroo v0.11.1 ($commit): $checkout" >&2
+            exit 1
+        fi
+        echo "Fetching Maroo v0.11.1 for the local chain"
+        checkout="$staging/checkout"
+        git clone --depth 1 --branch v0.11.1 https://github.com/DELIGHT-LABS/maroo.git "$checkout"
+    fi
+    mkdir "$staging/source"
+    git -C "$checkout" archive "$commit" | tar -x -C "$staging/source"
+    mv "$staging/source" "$src"
+    rm -rf -- "$staging"
     staging=
 fi
 cd "$src"
@@ -92,13 +104,8 @@ marood start --home "$node_home" --pruning nothing --minimum-gas-prices 80000000
 node_pid=$!
 echo "Starting Maroo and Clairveil. Logs: $lab/node.log and $lab/prover.log"
 while kill -0 "$node_pid" 2>/dev/null && kill -0 "$prover_pid" 2>/dev/null; do
-    if curl -fsS --max-time 2 http://127.0.0.1:26657/status 2>/dev/null |
-        jq -e '.result.node_info.network == "maroo-1" and (.result.sync_info.latest_block_height | tonumber) > 0' >/dev/null &&
-        curl -fsS --max-time 2 http://127.0.0.1:28080/readyz >/dev/null 2>&1 &&
-        curl -fsS --max-time 2 -H 'Content-Type: application/json' \
-            -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 2>/dev/null |
-            jq -e '.result | strings | test("^0x[0-9a-fA-F]+$")' >/dev/null; then
-        echo "READY  maroo-1  EVM http://127.0.0.1:8545  prover http://127.0.0.1:28080"
+    if bash "$root/tools/maroo-local-ready.sh" "$node_home/config/genesis.json" 2>/dev/null; then
+        echo "READY  maroo-1  EVM 815 http://127.0.0.1:8545  REST http://127.0.0.1:1317  prover http://127.0.0.1:28080"
         while kill -0 "$node_pid" 2>/dev/null && kill -0 "$prover_pid" 2>/dev/null; do sleep 2; done
         break
     fi

@@ -43,7 +43,9 @@ large production wallets should use indexed storage implementing the SDK's atomi
 
 ## Transfer and scan notes on local Maroo
 
-Run `bash tools/maroo-local.sh` on the Mac and wait for `READY`. Connect an Android device with USB debugging enabled, then use a second terminal.
+Run `bash tools/maroo-local.sh` on the Mac. On first launch it looks for the pinned v0.11.1 commit in `../maroo` and downloads the release from the official repository if that commit is unavailable. To use another local checkout, run `MAROO_SOURCE_DIR=/path/to/maroo bash tools/maroo-local.sh`. Later launches reuse the prepared source in the build directory.
+
+`READY` requires a positive block height on `maroo-1`, EVM chain ID 815, a privacy REST network nonce and initial height matching the local genesis, and a ready prover advertising the audit-field route. Connect an Android device with USB debugging enabled, then use a second terminal.
 
 ```sh
 bash tools/maroo-wallet-device.sh <device-serial>
