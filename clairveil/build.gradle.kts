@@ -1,3 +1,7 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -107,6 +111,7 @@ val generateNativeNotices = tasks.register<Exec>("generateNativeNotices") {
     inputs.files(verifierModule.file("go.mod"), verifierModule.file("go.sum"), verifierModule.file("NOTICE.md"))
     val script = rootProject.layout.projectDirectory.file("tools/generate-native-notices.sh")
     inputs.file(script)
+    inputs.files(rootProject.file("LICENSE"), rootProject.file("NOTICE"))
     inputs.property("goVersion", goVersion)
     outputs.dir(nativeNotices)
     commandLine("bash", script.asFile.absolutePath, nativeNotices.get().asFile.absolutePath)
@@ -146,14 +151,47 @@ tasks.withType<Test>().configureEach {
     jvmArgs("-Djava.library.path=${verifierHost.get().asFile.absolutePath}")
 }
 tasks.withType<Zip>().configureEach {
-    if (name == "releaseSourcesJar") {
+    if (name == "sourceReleaseJar") {
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
         eachFile { duplicatesStrategy = DuplicatesStrategy.EXCLUDE }
+        from(rootProject.files("LICENSE", "NOTICE")) { into("META-INF") }
         from(verifierModule) {
             exclude("**/*_test.go")
             into("native/auditverifier")
         }
     }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val aar = variant.artifacts.get(SingleArtifact.AAR)
+    tasks.register("verifyReleaseNotices") {
+        group = "verification"
+        description = "Checks that the distributed AAR and source JAR retain the upstream attribution."
+        val sources = tasks.named<Zip>("sourceReleaseJar").flatMap { it.archiveFile }
+        val notice = rootProject.layout.projectDirectory.file("NOTICE")
+        inputs.files(aar, sources, notice)
+        doLast {
+            val expected = notice.asFile.readBytes()
+            ZipFile(sources.get().asFile).use { jar ->
+                val entry = checkNotNull(jar.getEntry("META-INF/NOTICE")) { "Missing NOTICE in sources" }
+                check(jar.getInputStream(entry).use { it.readBytes() }.contentEquals(expected)) { "Incorrect source NOTICE" }
+                checkNotNull(jar.getEntry("native/auditverifier/cmd/jni/bridge.c")) { "Missing native sources" }
+            }
+            ZipFile(aar.get().asFile).use { archive ->
+                val classes = checkNotNull(archive.getEntry("classes.jar")) { "Missing classes.jar" }
+                ZipInputStream(archive.getInputStream(classes)).use { jar ->
+                    checkNotNull(generateSequence { jar.nextEntry }.firstOrNull { it.name == "META-INF/clairveil-native/CLAIRVEIL_NOTICE" }) {
+                        "Missing upstream NOTICE in AAR"
+                    }
+                    check(jar.readBytes().contentEquals(expected)) { "Incorrect AAR NOTICE" }
+                }
+            }
+        }
+    }
+}
+
+tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().configureEach {
+    dependsOn("verifyReleaseNotices")
 }
 
 publishing {

@@ -1,47 +1,55 @@
-# 배포와 R8
+# SDK 설치와 패키징
 
-## Artifact
+[English](DISTRIBUTION_AND_R8.md) · [지갑 연동 가이드](WALLET_API_KR.md)
 
-Android library 모듈 하나를 `io.clairveil:clairveil-android`로 배포합니다.
-같은 AAR에 Cosmos/EVM adapter와 공통 wallet 흐름을 포함합니다.
-[모듈 경계](MODULE_DESIGN_KR.md)로 추후 분리 가능성을 유지하되 지금 별도 artifact를 배포하지 않습니다.
+Android 라이브러리 하나(`:clairveil`)에 지갑, Cosmos, EVM API가 들어 있습니다. 예제인 `:app`은 배포하지 않습니다. Maven으로 완성된 AAR을 받는 앱에는 Go나 Android NDK가 필요 없습니다.
 
-Maven은 runtime 의존성을 전이적으로 해결합니다. 로컬 AAR만 쓰면
-`org.bouncycastle:bcprov-jdk18on:1.78.1`과 `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0`도 필요합니다.
-Wallet API가 Room·Hilt·체인 SDK·web3 의존성을 강제하지 않습니다.
+**원격 배포처는 JitPack으로 예정돼 있습니다.** Android 첫 릴리스 태그는 `v0.1.0`입니다. 별도 앱이 JitPack에서 해당 태그의 AAR을 실제로 내려받는 것을 확인한 뒤 원격 설치 좌표를 안내합니다. 아래 절차는 그전에 쓸 수 있는 로컬 설치이며, JitPack이나 Maven Central에 올라가는 것은 아닙니다.
 
-## Native 검증기
+## 소스에서 설치하기
 
-AAR에 arm64-v8a, armeabi-v7a, x86_64, x86의 `libclairveil_audit_verifier.so`를 포함합니다.
-AAR 사용자에게 Go·NDK는 필요 없습니다. SDK 소스 빌드에는 호환 Go, 설정한 Android NDK와 JNI header가 있는
-JDK가 필요하며 macOS/Linux JVM 테스트도 같은 verifier를 host용으로 빌드합니다.
-
-`verifyAuditVerifierBinaries`는 ABI마다 JNI export와 16 KB ELF LOAD 정렬을 확인합니다.
-이 구조 검사가 16 KB-page 기기에서 실제 실행했다는 의미는 아닙니다.
-[Native proof 검증](NATIVE_PROOF_VERIFICATION_KR.md)에서 버전·입력 규격·라이선스·한계를 확인하세요.
-
-Source JAR에는 Go/C 소스·go.mod/go.sum·출처를 포함하고 AAR에는
-`META-INF/clairveil-native` 아래 의존성/runtime 라이선스를 포함합니다.
-테스트·현재/역사적 conformance fixture·full witness·R1CS·proving key는 릴리스 산출물에서 제외합니다.
-검증기는 공개 데이터만 처리하며 향후 비밀 메모리 kernel이 아닙니다.
-
-## 축소
-
-Consumer rule은 signature/annotation metadata와 native member/class 이름을 보존합니다.
-Native 이름 rule을 제거하거나 SDK 전체를 blanket keep하지 않습니다.
-DTO를 reflection으로 발견하는 대신 명시적 계약을 사용합니다.
-단위 테스트나 비축소 AAR 빌드만으로 minified 기기 실행까지 검증했다고 판단하지 않습니다.
-
-## 빌드와 배포
+1. SDK를 내려받은 저장소에서 JDK 17, Android SDK 36, NDK `27.0.12077973`, 호환되는 Go 도구를 준비합니다(네이티브 모듈 선언: `go 1.25.13`). 다음 명령은 **내 컴퓨터의** Maven 저장소에 라이브러리를 설치합니다.
 
 ```sh
-./gradlew :clairveil:ktlintCheck :clairveil:lintDebug
-./gradlew :clairveil:testDebugUnitTest :clairveil:testReleaseUnitTest
-./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries
-./gradlew :clairveil:assembleRelease :clairveil:releaseSourcesJar
 ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-Publication은 일반 테스트에 포함하지 않는 별도 명시적 작업입니다.
-V1 privacy API 제거로 source/binary 호환성이 깨지므로 배포·마이그레이션에 반영해야 합니다.
-패키징 성공만으로 운영 setup·검토된 native 비밀 backend·실제 chain E2E·EVM V2 배포 완료를 선언하지 않습니다.
+2. 라이브러리를 사용할 프로젝트의 `settings.gradle.kts`에서 **이 모듈만** 로컬 Maven을 보게 설정합니다.
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }
+    }
+}
+```
+
+3. 앱 모듈의 `dependencies`에 [라이브러리 빌드 설정](../clairveil/build.gradle.kts)에 적힌 Android 패키지 버전을 추가합니다. 이 체크아웃의 값은 다음과 같습니다.
+
+```kotlin
+implementation("io.clairveil:clairveil-android:0.1.0-alpha01")
+```
+
+SDK 저장소 안의 샘플 앱처럼 쓸 때는 `implementation(project(":clairveil"))`면 충분합니다. Maven을 쓰면서 `@aar`를 붙이거나 바이너리만 복사하지 마세요. Maven 메타데이터가 Bouncy Castle, Kotlin, 코루틴 의존성까지 가져옵니다. 로컬 Maven은 개발용이지 원격 배포나 재현 가능한 CI 설정이 아닙니다. `v0.6.1` 같은 프로토콜 버전과 Android 패키지 버전은 **별개**입니다.
+
+## 배포물에 들어가는 것
+
+| 포함 | 제외 |
+| --- | --- |
+| 지갑·체인 어댑터, 앱에 적용할 R8 규칙 | 샘플 앱, 지갑 키, 엔드포인트, 로컬 프로필 |
+| arm64-v8a·armeabi-v7a·x86·x86_64용 네이티브 증명 검증기 | 증명 서버, 증명 생성 키, R1CS, 비공개 입력, 테스트 데이터 |
+| `META-INF/clairveil-native` 아래 Clairveil 원본 고지와 네이티브 의존성 고지, 소스 JAR 안의 Go/C 코드와 라이선스 고지 | 운영용 비밀 연산 구현 |
+
+R8은 라이브러리의 규칙을 읽습니다. JNI 진입점 이름은 보존하되 SDK 전체를 예외 처리하지 마세요. AAR 파일만 직접 쓰는 경우에는 [빌드 파일](../clairveil/build.gradle.kts)의 런타임 의존성도 직접 추가해야 합니다.
+
+## 배포 전 확인
+
+```sh
+./gradlew :clairveil:testReleaseUnitTest :app:testDebugUnitTest
+./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries
+./gradlew :clairveil:assembleRelease :clairveil:verifyReleaseNotices
+```
+
+`verifyAuditVerifierBinaries`는 ABI 네 개의 JNI 심벌과 16 KB ELF 정렬을 검사합니다. 16 KB 페이지 기기에서 실제로 실행한 결과와는 다릅니다. 배포 범위를 설명할 때는 [네이티브 검증](NATIVE_PROOF_VERIFICATION_KR.md)과 [검증 범위](VALIDATION_SUMMARY_KR.md)를 함께 보세요.
