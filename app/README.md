@@ -1,76 +1,47 @@
-# Clairveil SDK sample
+# Run the sample wallet
 
-This unpublished app is a wallet integration example for the reference Cosmos V2 localnet. The SDK prepares one
-verified transaction at a time; the app owns approval, the development signers, encrypted storage and submission records.
-Do not import a real wallet or use these keys, artifacts or the in-process relayer in production.
+[한국어](README_KR.md) · [SDK integration](../docs/WALLET_API.md)
 
-## Run on a physical device
+Use disposable accounts only. The sample owns the signers, approvals and encrypted storage; it is not a production wallet. An ordinary Gradle build neither signs a transaction nor provisions a device.
 
-Start the [local node and trusted Prover](../docs/COSMOS_V2_LOCAL_E2E.md). In a second terminal, connect one
-USB device, enable USB debugging and accept its authorization prompt. With several devices, set `ANDROID_SERIAL`.
+## Start on a Cosmos local chain
+
+1. Start the [reference node and prover](../docs/COSMOS_V2_LOCAL_E2E.md).
+2. Connect a USB device and authorize debugging. If more than one is connected, set `ANDROID_SERIAL`. From the repository root:
 
 ```sh
-# Optional read-only validation of the actual profile, signers, network pins and Prover; no device required.
-bash tools/sample-app-local.sh check
 bash tools/sample-app-local.sh install
-# Optional: broadcasts transactions with disposable funds on the local chain.
-bash tools/sample-app-local.sh test
 ```
 
-The script installs the debug APK without clearing application data, forwards the two local ports with
-`adb reverse`, and provisions a private development profile. Never share the generated profile: it contains
-local signing keys. The app moves it into its Android Keystore-encrypted vault after a successful import.
-Ordinary Gradle builds neither provision a device nor broadcast any transactions.
+The script installs the debug app, forwards the local ports and imports a private development profile. It does not clear app data. To check the setup without a device, run `bash tools/sample-app-local.sh check`; to exercise transactions with disposable funds, run `bash tools/sample-app-local.sh test`.
 
-| Screen | What to check |
+| Screen | Try it |
 | --- | --- |
-| Wallet | Compare the ordinary bank balance with `refreshBalance`, the module reserve and the scan cursor. An unfinished scan or unknown spent evidence is shown separately from a real zero. Refresh resumes the checkpoint. |
-| Send | Deposit, transfer, batch, withdraw or use a distinct local relayer for the final withdrawal. |
-| Notes | Inspect recovered notes, spent evidence and reservations. A genesis rescan keeps the submission journal and reservations. |
-| History | Copy a transaction hash; verify a public, recipient-encrypted or self-view disclosure. |
-| Setup | Inspect trust pins and configure the REST and trusted Prover origins. A different Prover does not inherit the previous bearer token. |
+| Wallet / Notes | Refresh after a deposit. The scan finds the new note; a verified zero is different from an incomplete scan. |
+| Send | Transfer, batch or withdraw. With auto-sign off, approve each step. Zero-note, merge and split fees belong to the user; only the final withdrawal can be sponsored. |
+| History | Copy a hash, inspect a Disclosure, or check a pending receipt. An uncertain result is not a reason to sign again. |
+| Setup | Check the network and prover. Changing the prover does not transfer its bearer token. |
 
-With **Auto-plan off** one action runs. With it on, the app can prepare the next step after confirmation
-and rescan. **Auto-sign off** requires approval for each step; with it on the upfront approval covers the
-specified request only, with one expiry and a 32-transaction ceiling. Zero-note/merge/split helpers always
-use the user signer; only the final relayed withdrawal uses the relayer. An uncertain broadcast is reconciled
-by hash and scan, never by automatically signing again.
+## Local Maroo EVM
 
-The device test drives the app's wallet flows and tests encrypted SQLite/Keystore storage. It is distinct from the
-[host-side real-chain E2E](../docs/COSMOS_V2_LOCAL_E2E.md). The example stores encrypted partitions of up to 16 MiB;
-large production wallets should use indexed storage implementing the SDK's atomic contracts.
-
-
-## Transfer and scan notes on local Maroo
-
-Use a running Maroo v0.11.1 local node (`maroo-1`, EVM chain ID `815`) and a Clairveil v0.6.1 prover loaded with that chain’s development artifacts. The sample uses port `1317` for privacy queries, `8545` for EVM transactions and `28080` for the prover.
-
-Install the sample app on a USB-connected Android device with `./gradlew :app:installDebug`. Forward the local service ports to the device.
+Use a Maroo v0.11.1 local node and a v0.6.1 prover with the **same development setup**. Forward the device ports and generate a profile:
 
 ```sh
+./gradlew :app:installDebug
 adb reverse tcp:1317 tcp:1317
 adb reverse tcp:8545 tcp:8545
 adb reverse tcp:28080 tcp:28080
+node tools/maroo-wallet-profile.cjs "$LOCAL_CHAIN_DIR"
 ```
 
-Open **Setup → Import profile** and select the local Maroo development profile matching the running genesis. In **Wallet**, check for `maroo-1`, `Node: connected` and `Prover: ready`.
-
-1. Select Alice. In **Send → Deposit → Base units**, enter `10` and approve. Open **Notes** and look for a `10 aokrw` note marked `VERIFIED_UNSPENT`.
-2. Select **Send → Transfer → Base units**, enter `3` and use **Fill development address** for Bob. Leave Auto-plan enabled and approve each step. With a single input note, the SDK can first prepare a zero-amount helper note.
-3. Switch to Bob in **Wallet**. Use **Refresh & scan** and open **Notes** to see the `3 aokrw` output. Alice spends her original input and receives change. **History** shows the EVM hash and block height of each confirmed step.
-
-In **History**, `confirmed` means the receipt and the expected privacy event match. `included_unverified` means the chain included the transaction but the wallet could not verify the expected event. Older transactions can acquire this status when their owner refreshes. A reverted transaction appears as `failed_on_chain`. The wallet releases submitted inputs for a direct transaction once their signed transaction hash matches and all inputs are verified unspent at or after the revert block.
+Import `.clairveil-private/maroo-wallet-profile.json` in **Setup**. This file contains local signing keys. In **Wallet**, check that the chain is `maroo-1` and both services are ready; deposit with Alice, send to Bob, then refresh Bob's notes. `included_unverified` means inclusion was seen but the expected privacy event was not verified.
 
 ## Maroo testnet
 
-**Setup → Replay confirmed 50 tOKRW deposit** repeats the public deposit at block 22,691,116, immediately before its inclusion, with a sender-aware `eth_call`. It works without a wallet profile.
-
-**Setup → Simulate new deposit from profile** creates a disposable note, proves it with the selected prover, verifies the proof on-device and simulates the deposit at the latest state. Both actions are unsigned. The sample adapter implements the four direct V2 calls in [IPrivacy 0.1.0](https://app.unpkg.com/@maroo-chain/contracts@0.1.0/files/dist/abi/precompiles/privacy/IPrivacy.js).
-
-Place the operator's `privacy_zk_manifest.json` and four matching VK files in one directory. The following command prepares the import file. Supply the sender's public EVM address and a base-unit amount within its testnet balance. Add the optional `prover_token` field to the profile if required by the selected operator.
+**Replay confirmed deposit** repeats a recorded call; **Simulate new deposit** creates a disposable note and simulates it without broadcasting. Neither proves that this app has submitted a new testnet transaction. For the latter, obtain the operator's manifest and four matching verification keys, a trusted prover origin, and the sender's public EVM address:
 
 ```sh
-node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1 maroo-simulation.json
+node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1
 ```
 
-Use HTTPS for a remote prover or an HTTP loopback origin for a local test prover. The app checks the operator files against the recorded network and circuit pins. The prover must hold the matching proving keys and receive the disposable note witness. On 2026-11-18 the [testnet circuit configuration](https://api-testnet.maroo.io/clairveil/privacy/v1/circuit_config) reported `manifest_available: false`.
+Import `.clairveil-private/maroo-simulation.json`. Add an optional `prover_token` only to that private file, never to source or app assets. Use HTTPS for remote proving; HTTP is allowed only on loopback. Never share either generated profile. By default profiles live in the ignored directory; explicit output may also go under `clairveil/build/` or to a private location outside the checkout.

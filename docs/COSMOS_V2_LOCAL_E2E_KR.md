@@ -14,7 +14,7 @@ commit `fad307abddd0daa1c880f2e423668f5c58a0e578`로 빌드합니다.
 
 ## 실행
 
-SDK 빌드 도구, 고정 upstream과 호환되는 Go, `git`, `jq`, `curl`, `lsof`가 필요합니다.
+SDK 빌드 도구, 고정 upstream과 호환되는 Go, Node.js 18 이상, `git`, `jq`, `curl`, `lsof`가 필요합니다.
 기본 upstream은 형제 디렉터리의 `clairveil`입니다. 다른 경로에 해당 태그가 있다면
 `CLAIRVEIL_UPSTREAM`을 지정합니다.
 
@@ -63,6 +63,7 @@ bash tools/cosmos-v2-e2e.sh stop
 | `CLAIRVEIL_E2E_GRPC_PORT` | `29090` |
 | `CLAIRVEIL_E2E_P2P_PORT` | `28656` |
 
+노드 상태와 증명 파일은 Git이 무시하는 `.clairveil-private/` 또는 `clairveil/build/`, 아니면 저장소 밖의 비공개 폴더에 두세요.
 `serve`, `test`, `stop`에 같은 변수를 지정합니다. 사용 중인 포트는 오류로 처리하고 다른 서비스를
 종료하지 않습니다. 포트와 수수료·gas 설정은 테스트 호스트의 정책이지 SDK 네트워크 기본값이 아닙니다.
 생성되는 `endpoints.json`에 실제 origin이 있고, `audit-config.json`은 노드 응답과 별개로 nonce,

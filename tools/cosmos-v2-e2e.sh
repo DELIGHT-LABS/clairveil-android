@@ -53,6 +53,7 @@ case "${1:-up}" in
     *) echo "Usage: bash tools/cosmos-v2-e2e.sh {up|serve|test|stop}" >&2; exit 1 ;;
 esac
 
+node "$root/tools/private-output.cjs" "$state" "$artifacts"
 for port in "$rpc_port" "$rest_port" "$prover_port" "$grpc_port" "$p2p_port"; do
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
         echo "Port $port is occupied; set CLAIRVEIL_E2E_*_PORT to unused ports." >&2

@@ -15,7 +15,7 @@ The script does not change the upstream checkout or download/reuse remote trust 
 ## Run
 
 Install the SDK build toolchain, a Go version compatible with the pinned upstream,
-`git`, `jq`, `curl` and `lsof`. The default upstream checkout is a sibling named
+Node.js 18 or newer, `git`, `jq`, `curl` and `lsof`. The default upstream checkout is a sibling named
 `clairveil`; set `CLAIRVEIL_UPSTREAM` to use a different path containing the tag.
 
 In a dedicated terminal:
@@ -65,6 +65,7 @@ always executes rather than accepting a cached success. There is no mock-Prover 
 | `CLAIRVEIL_E2E_GRPC_PORT` | `29090` |
 | `CLAIRVEIL_E2E_P2P_PORT` | `28656` |
 
+Keep state and artifacts in the ignored `.clairveil-private/` or `clairveil/build/` directories, or in a private location outside the SDK checkout.
 Use the same variables for `serve`, `test` and `stop`. Occupied ports cause an error;
 the harness never stops another service. These ports and local fee/gas choices belong
 to the test host, not SDK network defaults. Generated `endpoints.json` contains the

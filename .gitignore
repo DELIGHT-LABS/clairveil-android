@@ -200,3 +200,20 @@ fabric.properties
 # Docs & Specs
 openspec/
 /worklog
+
+# Local wallet state, prover tokens and disposable validator keys
+/.clairveil-private/
+.env
+.env.*
+!.env.example
+maroo-simulation.json
+maroo-wallet-profile.json
+sample-profile.json
+local-bootstrap.json
+wallets.json
+validator.json
+priv_validator_key.json
+node_key.json
+keyring-test/
+privacy_*_pk.bin
+privacy_*_r1cs.bin
