@@ -28,8 +28,7 @@ The wallet API assembles the records. The byte formats below matter if you imple
 
 `privacy-fixed-v2` uses binary version 2, 16-byte unsigned amounts, canonical BN254 Fr fields,
 validated nonidentity prime-subgroup keys, strict UTF-8 memos of at most 128 bytes and zero padding.
-Decoders reject old domains, versions, reserved bits, trailing bytes, invalid points and noncanonical
-fields. They do not guess a V1 or JSON fallback; the old runtime path is removed.
+Decoders reject unknown domains or versions, reserved bits, trailing bytes, invalid points and noncanonical fields.
 
 `V2NoteCipher.recover` additionally checks owner, expected commitment and the output-index-bound
 transfer view tag. A successfully decrypted note alone is not chain inclusion or unspent evidence.
@@ -62,8 +61,7 @@ implicitly included in the proof. Withdraw recipient, not its relayer/creator, i
 
 ## Mandatory Audit Suite 2
 
-Mandatory audit is **not** the historical per-output ECIES audit disclosure. It is a transaction-wide
-Suite 2 field cipher whose ciphertext root is part of the proof's public inputs.
+One Suite 2 envelope covers the entire transaction. Its ciphertext root is part of the proof's public inputs.
 
 - `AuditKeyV2` validates a 64-byte public point and its suite-bound key ID.
 - `AuditContextV2` validates PI0..20, widths, kind/counts and key identity. The network digest binds
@@ -84,19 +82,11 @@ Suite 2 field cipher whose ciphertext root is part of the proof's public inputs.
   checks metadata/shape, not proof validity. Registry trust, activation/expiry and chain policy must
   come from validated runtime configuration before constructing the context.
 
-`AuditFieldCipher.developmentJvm()` is explicitly **development/conformance-only**. Its Poseidon2,
-SAFE schedule, encryption and decryption match the frozen Go vectors, but JVM `BigInteger` field
-and curve arithmetic is variable-time. No client automatically selects it. Production audit needs
-a reviewed constant-time native provider; this repository does not yet ship one. The reused JVM
-ECIES/key derivation also does not claim the upstream native constant-time/secure-memory profile.
-`close()` clears owned byte arrays, not immutable numbers, exported copies or all JVM memory.
-No secret-memory or full `v0.6.1` production-readiness claim is made by this work.
+`AuditFieldCipher.developmentJvm()` is for development and conformance tests. Its JVM field and curve operations are variable-time. For production, supply a reviewed constant-time provider. `close()` clears owned byte arrays, not exported data, immutable numbers or other runtime copies.
 
 ## Storage Contract
 
-Stored notes use only `AUDIT_V2`. The legacy serializer and independent cursor setters are removed.
-A note has one canonical randomness field, no legacy rho/blinding aliases, and recipient keys are derived from
-its shielded address. Notes redact their default string representation.
+Store notes under the `AUDIT_V2` profile. A note contains one randomness field; its shielded address supplies the recipient keys. Decrypted notes must not be logged.
 
 For V2 persistence use `StoredNoteRecordCodec`, **row version 3**. The row version is independent
 of binary payload version 2 and reservation schema versions. Bind a dedicated partition first:
@@ -140,7 +130,7 @@ No automatic V1-to-V2 fund conversion or chain migration is provided.
 ## Reference Validation
 
 `conformance/audit_v2/final_{deposit,spend,join,batch}.json` are unmodified upstream frozen KATs
-from `x/privacy/crypto/auditfield/testdata` at the commit above. They cover exact envelope bytes,
+from `x/privacy/crypto/auditfield/testdata` at Clairveil v0.6.1. They cover exact envelope bytes,
 cipher roots and decrypted fields. Test-only deterministic encryption uses scalar 101 and the
 fixture nonce; this is not a public deterministic encryption API.
 
@@ -156,5 +146,4 @@ bash tools/generate-v2-fixture.sh /path/to/clairveil
 
 Android tests additionally cover corruption, wrong keys/context/output index, all frame kinds,
 sentinels, padding/UTF-8, ownership/change, batch padding/overflow, explicit secret lifetimes,
-database reloads and atomic partition rejection. These are local unit/conformance checks, not a
-node/prover E2E result, proof-success claim or side-channel certification.
+database reloads and atomic partition rejection. For live-chain coverage, see [validation](VALIDATION_SUMMARY.md).

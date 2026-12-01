@@ -115,5 +115,4 @@ The reference note/reservation stores are in-memory. Row/checkpoint reconstructi
 durable public journal are exercised, not Room/SQLCipher, cross-process database transactions
 or actual Android process death. The 16/32 test is correctness evidence, not a throughput benchmark.
 Relay uses a separate local signer to submit a verified handoff object, not an authenticated
-network relay protocol/server. Production setup approval, native secret-memory hardening,
-EVM deployment integration and physical-device/minified-runtime testing remain separate.
+network relay protocol/server. For device verification and its limits, see [test coverage](VALIDATION_SUMMARY.md).

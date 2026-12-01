@@ -1,7 +1,8 @@
 # V2 거래
 
-기준은 Clairveil v0.6.1, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`입니다.
-실행 경로는 V2 하나입니다. 앱에서 계층을 직접 조립하기보다 [지갑 연동](WALLET_API_KR.md)부터 참고하세요.
+[English](V2_TRANSACTIONS.md) · [지갑 연동](WALLET_API_KR.md)
+
+지갑은 승인 한 번에 거래 하나를 준비합니다. Cosmos와 EVM은 노트 선택, 예약, 증명 검증을 공통으로 사용합니다.
 
 ## 공통 흐름
 
@@ -10,9 +11,7 @@ immutable audit intent/PI23 생성, 입력 전체 원자 예약, 신뢰 Prover �
 Backend의 출력은 원래 결제·Disclosure 요청과 일치해야 합니다.
 Blinding·witness·preparation은 시도 후 닫고 공개 effect만 immutable 상태로 남깁니다.
 
-`ClairveilV2OperationPreparer`는 공통 저수준 spend lifecycle이지 또 다른 앱용 planner가 아닙니다.
-`ClairveilV2Submitter`는 검증 완료 effect와 제출 observer만 받습니다.
-앱이 Cosmos/EVM별 witness·예약 흐름을 따로 만들지 않습니다.
+`ClairveilV2OperationPreparer`가 예약과 증명 생성을 조율합니다. 체인별 `ClairveilV2Submitter`는 검증된 거래 내용과 제출 기록용 observer를 받습니다.
 
 ## 메시지 결합
 
@@ -22,8 +21,6 @@ Creator는 실제 signer입니다. Deposit principal은 creator와 같아야 하
 EVM도 검토된 [배포별 V2 adapter](EVM_PRECOMPILE_KR.md)로 같은 규칙을 적용합니다.
 
 Fee/gas, nonce 조정, 승인 UI와 custody는 앱 책임입니다.
-Wire fixture는 Go 메시지 네 종류와 Cosmos 전체 서명 frame을 정확히 비교합니다.
-실제 Groth16 proof 검증은 합성 codec/lifecycle frame 테스트와 별도로 수행합니다.
 
 ## Lifecycle
 
@@ -67,4 +64,4 @@ Relay로 준비한 최종 withdraw만 `handoff()`를 허용합니다. 신선도�
 Payload hash는 artifact와 PI23의 Android journal 식별자이지 체인 tx hash가 아닙니다.
 
 중단 상태에서도 읽기 복구는 가능합니다. 노드의 `manifest_available`은 독립적으로 검증한 로컬 V2 artifact를
-막는 조건이 아닙니다. V1 state는 별도 격리하고 자동 이행하지 않습니다.
+막는 조건이 아닙니다. 저장 기록의 복구와 이관은 [저장과 복구](WALLET_RECOVERY_KR.md)를 참고하세요.
