@@ -4,7 +4,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 const state = path.resolve(process.argv[2]);
-const output = path.resolve(process.argv[3]);
+const { writeProfile } = require("./private-output.cjs");
 const read = name => JSON.parse(fs.readFileSync(path.join(state, name), "utf8"));
 const audit = read("audit-config.json");
 const endpoints = read("endpoints.json");
@@ -35,6 +35,5 @@ const profile = {
     verifying_keys: keys,
     accounts: ["alice", "bob", "relayer"].map(id => ({ id, label: id === "relayer" ? "Local relayer" : id[0].toUpperCase() + id.slice(1), ...accounts[id] }))
 };
-fs.writeFileSync(output, JSON.stringify(profile, null, 2), { mode: 0o600 });
-fs.chmodSync(output, 0o600);
+const output = writeProfile(process.argv[3], "sample-profile.json", JSON.stringify(profile, null, 2), true);
 process.stdout.write("Prepared disposable sample profile: " + output + "\n");

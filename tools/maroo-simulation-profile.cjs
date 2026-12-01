@@ -4,9 +4,10 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { writeProfile } = require("./private-output.cjs");
 const [directory, origin, sender, amount, destination] = process.argv.slice(2);
-assert(destination && process.argv.length === 7,
-    "Usage: node tools/maroo-simulation-profile.cjs ARTIFACT_DIR PROVER_ORIGIN SENDER AMOUNT_ATOKRW OUTPUT.json");
+assert(process.argv.length === 6 || process.argv.length === 7,
+    "Usage: node tools/maroo-simulation-profile.cjs ARTIFACT_DIR PROVER_ORIGIN SENDER AMOUNT_ATOKRW [PRIVATE_OUTPUT.json]");
 const prover = new URL(origin);
 const loopback = prover.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(prover.hostname);
 assert((prover.protocol === "https:" || loopback) && !prover.username && !prover.password &&
@@ -34,4 +35,4 @@ const profile = JSON.stringify({
     manifest_base64: manifest.toString("base64"), verifying_keys: verifyingKeys
 }, null, 2);
 assert(Buffer.byteLength(profile) + 1 <= 2 * 1024 * 1024, "Profile exceeds the Android import limit");
-fs.writeFileSync(destination, profile + "\n", { mode: 0o600, flag: "wx" });
+writeProfile(destination, "maroo-simulation.json", profile + "\n");

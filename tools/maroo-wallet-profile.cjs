@@ -1,11 +1,12 @@
-// Prepare only the public Maroo local_node.sh development accounts, funded in this genesis.
+// Prepare disposable development accounts funded by this local genesis.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 
+const { writeProfile } = require("./private-output.cjs");
 const [lab, output] = process.argv.slice(2);
-assert(lab && output, "Usage: node tools/maroo-wallet-profile.cjs LOCAL_CHAIN_DIR NEW_PRIVATE_FILE");
+assert(lab && process.argv.length <= 4, "Usage: node tools/maroo-wallet-profile.cjs LOCAL_CHAIN_DIR [PRIVATE_OUTPUT.json]");
 const read = file => fs.readFileSync(path.join(lab, file));
 const genesis = JSON.parse(read("node/config/genesis.json"));
 assert.equal(genesis.chain_id, "maroo-1");
@@ -44,4 +45,4 @@ const profile = {
     endpoints: { rest: "http://127.0.0.1:1317", prover: "http://127.0.0.1:28080" },
     manifest_base64: manifestRaw.toString("base64"), verifying_keys: verifyingKeys, accounts
 };
-fs.writeFileSync(output, JSON.stringify(profile), { flag: "wx", mode: 0o600 });
+writeProfile(output, "maroo-wallet-profile.json", JSON.stringify(profile));
