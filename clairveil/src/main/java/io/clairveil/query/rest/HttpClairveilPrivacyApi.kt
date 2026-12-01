@@ -356,23 +356,9 @@ public class HttpClairveilPrivacyApi(
         )
     }
 
-    private fun parseBytes32Array(array: JSONArray?): List<Bytes32> {
-        if (array == null) return emptyList()
-        return List(array.length()) { index -> parseFieldElement(array.getString(index)) }
-    }
-
-    private fun parseBytes32JsonArray(array: JSONArray?): List<Bytes32> {
-        if (array == null) return emptyList()
-        return List(array.length()) { index -> Bytes32.from(decodeJsonBytes32(array.getString(index))) }
-    }
-
     private fun parseMerkleSiblingArray(array: JSONArray?): List<Bytes32> {
         if (array == null) return emptyList()
-        return List(array.length()) { index -> parseMerkleSibling(array.getString(index)) }
-    }
-
-    private fun parseMerkleSibling(value: String): Bytes32 {
-        return parseFieldElement(value)
+        return List(array.length()) { index -> parseFieldElement(array.getString(index)) }
     }
 
     private fun parseFieldElement(value: String): Bytes32 {
@@ -419,32 +405,6 @@ public class HttpClairveilPrivacyApi(
         return null
     }
 
-    private fun JSONObject.optStrictBooleanCompat(vararg keys: String): Boolean? {
-        for (key in keys) {
-            if (!has(key) || isNull(key)) continue
-            return when (val value = opt(key)) {
-                is Boolean -> value
-                is String -> when (value.trim().lowercase()) {
-                    "true" -> true
-                    "false" -> false
-                    else -> null
-                }
-                else -> null
-            }
-        }
-        return null
-    }
-
-    private fun JSONObject.optBytesAny(vararg keys: String): ByteArray {
-        for (key in keys) {
-            if (!has(key) || isNull(key)) continue
-            val value = optString(key, "")
-            if (value.isBlank()) continue
-            return decodeJsonBytes(value, preferHex = key.contains("hex", ignoreCase = true))
-        }
-        return ByteArray(0)
-    }
-
     private fun JSONObject.optBytes32Any(vararg keys: String): ByteArray {
         for (key in keys) {
             if (!has(key) || isNull(key)) continue
@@ -455,21 +415,7 @@ public class HttpClairveilPrivacyApi(
         return ByteArray(0)
     }
 
-    private fun decodeJsonBytes(value: String, preferHex: Boolean = false): ByteArray {
-        val clean = value.trim()
-        if (clean.isBlank()) return ByteArray(0)
-        val hex = clean.removePrefix("0x").removePrefix("0X")
-        val looksHex = hex.length % 2 == 0 && hex.all { it.digitToIntOrNull(16) != null }
-        if (clean.startsWith("0x", ignoreCase = true) || (preferHex && looksHex)) {
-            return Hex.decode(clean)
-        }
-        return runCatching { Base64.decode(clean) }
-            .getOrElse {
-                if (looksHex) Hex.decode(clean) else throw it
-            }
-    }
-
-    private fun decodeJsonBytes32(value: String, preferHex: Boolean = false): ByteArray {
+    private fun decodeJsonBytes32(value: String, preferHex: Boolean): ByteArray {
         val clean = value.trim()
         val hex = clean.removePrefix("0x").removePrefix("0X")
         val looksCanonicalHex = hex.length == Bytes32.SIZE * 2 && hex.all { it.digitToIntOrNull(16) != null }

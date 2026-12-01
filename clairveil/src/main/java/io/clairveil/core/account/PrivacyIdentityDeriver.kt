@@ -7,8 +7,8 @@ import io.clairveil.core.error.ClairveilErrorCode
 import io.clairveil.core.error.clairveilRequire
 import io.clairveil.core.types.Bytes32
 
-internal class PrivacyIdentityDeriver {
-    internal fun derivePrivacyMaterial(rootSeed: RootSeed, addressPrefix: String = "clairs", context: String = "clairveil"): PrivacyMaterial {
+internal object PrivacyIdentityDeriver {
+    internal fun derivePrivacyMaterial(rootSeed: RootSeed, addressPrefix: String): PrivacyMaterial {
         val seed = rootSeed.toByteArray()
         val temporary = mutableListOf<SecretBytes32>()
         fun secret(bytes: ByteArray): SecretBytes32 =
