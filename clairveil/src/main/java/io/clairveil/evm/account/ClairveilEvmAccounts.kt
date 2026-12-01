@@ -33,21 +33,14 @@ public object ClairveilEvmAccounts {
         core: ClairveilCore = ClairveilCore()
     ): PrivacyMaterial {
         val accountAddress = accountAddressFromEvmAddress(evmAddress, accountPrefix)
-        val message = ClairveilCore.buildRootSigningMessage(accountAddress, transparentPublicKey)
         val normalizedSignature = normalizeRootSignature(rootSignature)
-        val rootSeed = ClairveilCore.computeRootSeed(accountAddress, transparentPublicKey, normalizedSignature)
-        val material = try {
+        val rootSeed = try {
+            ClairveilCore.computeRootSeed(accountAddress, transparentPublicKey, normalizedSignature)
+        } finally { normalizedSignature.fill(0) }
+        return try {
             RootSeed.fromBytes(rootSeed).use { core.derivePrivacyMaterial(it, shieldedAddressPrefix, accountAddress) }
-        } catch (error: Throwable) {
-            normalizedSignature.fill(0)
-            throw error
         } finally { rootSeed.fill(0) }
-        normalizedSignature.fill(0)
-        return material
     }
-
-    private fun normalizeEvmAddress(value: String): String =
-        "0x${Hex.encode(Hex.decode(value).asEvmAddressBytes("evmAddress"))}"
 
     private fun normalizeRootSignature(value: ByteArray): ByteArray =
         if (value.size == 65) value.copyOf(64) else value.copyOf()

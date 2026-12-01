@@ -5,9 +5,9 @@ import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.crypto.GoClairveilCompat
 import io.clairveil.core.error.ClairveilErrorCode
-import io.clairveil.core.error.clairveilError
+import io.clairveil.core.error.clairveilRequire
 
-internal class NoteFactory {
+internal object NoteFactory {
     internal fun createNote(
         assetId: AssetId,
         amount: BaseUnits,
@@ -15,10 +15,8 @@ internal class NoteFactory {
         memo: String? = null,
         source: NoteSource? = null
     ): ClairveilNote {
-        val spendPublicKey = recipient.spendPublicKey
-            ?: clairveilError(ClairveilErrorCode.INVALID_ADDRESS, "Shielded address is missing a spend public key")
-        val viewPublicKey = recipient.viewPublicKey
-            ?: clairveilError(ClairveilErrorCode.INVALID_ADDRESS, "Shielded address is missing a view public key")
+        clairveilRequire(recipient.spendPublicKey != null, ClairveilErrorCode.INVALID_ADDRESS) { "Shielded address is missing a spend public key" }
+        clairveilRequire(recipient.viewPublicKey != null, ClairveilErrorCode.INVALID_ADDRESS) { "Shielded address is missing a view public key" }
         val randomness = GoClairveilCompat.randomFieldElement()
         return ClairveilNote(
             assetId = assetId,

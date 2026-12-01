@@ -37,17 +37,13 @@ public object ClairveilCosmosAccounts {
         core: ClairveilCore = ClairveilCore()
     ): PrivacyMaterial {
         val transparentAddress = accountAddressFromPublicKey(transparentPublicKey, accountPrefix)
-        val rootSigningMessage = ClairveilCore.buildRootSigningMessage(transparentAddress, transparentPublicKey)
         val normalizedSignature = normalizeRootSignature(rootSignature)
-        val rootSeed = ClairveilCore.computeRootSeed(transparentAddress, transparentPublicKey, normalizedSignature)
-        val material = try {
+        val rootSeed = try {
+            ClairveilCore.computeRootSeed(transparentAddress, transparentPublicKey, normalizedSignature)
+        } finally { normalizedSignature.fill(0) }
+        return try {
             RootSeed.fromBytes(rootSeed).use { core.derivePrivacyMaterial(it, shieldedAddressPrefix, chainId) }
-        } catch (error: Throwable) {
-            normalizedSignature.fill(0)
-            throw error
         } finally { rootSeed.fill(0) }
-        normalizedSignature.fill(0)
-        return material
     }
 
     private fun normalizeRootSignature(value: ByteArray): ByteArray =

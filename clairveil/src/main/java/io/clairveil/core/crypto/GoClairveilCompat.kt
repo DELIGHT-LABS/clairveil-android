@@ -77,8 +77,6 @@ internal object GoClairveilCompat {
 
     fun derivePublicKey(scalar: BigInteger): EdwardsPoint = scalarMultiply(basePoint, scalar)
 
-    fun encodePointHex(point: EdwardsPoint): String = Hex.encode(encodePoint(point))
-
     fun encodePoint(point: EdwardsPoint): ByteArray {
         val yBytes = canonicalBytes(point.y)
         if (isLexicographicallyLargest(point.x)) {
@@ -284,8 +282,6 @@ internal object GoClairveilCompat {
     }
 
     fun canonicalBytes(value: BigInteger): ByteArray = fr(value).toFixedBytes()
-
-    fun canonicalHex(value: BigInteger): String = Hex.encode(canonicalBytes(value))
 
     fun scalarBytes(value: BigInteger): ByteArray = value.mod(curveOrder).toFixedBytes()
 

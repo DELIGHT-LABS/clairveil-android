@@ -24,7 +24,7 @@ public class JvmClairveilCryptography private constructor() :
     ClairveilCryptography,
     io.clairveil.core.note.v2.V2NoteRecoveryProvider by V2NoteCipher() {
     override val auditEncryption: io.clairveil.core.audit.v2.AuditEncryptionProvider = AuditFieldCipher.developmentJvm()
-    override fun createNote(asset: AssetId, amount: BaseUnits, recipient: ShieldedAddress, memo: String?): ClairveilNote = NoteFactory().createNote(asset, amount, recipient, memo)
+    override fun createNote(asset: AssetId, amount: BaseUnits, recipient: ShieldedAddress, memo: String?): ClairveilNote = NoteFactory.createNote(asset, amount, recipient, memo)
     override fun prepareOutput(kind: AuditKind, note: ClairveilNote, owner: PrivacyMaterial, index: Int, disclosure: TransferDisclosureOptions, selfView: Boolean): V2OutputPreparation =
         V2OutputBuilder().prepare(kind, note, owner, index, disclosure, selfView)
     override suspend fun witness(prepared: AuditProofPreparation, owner: PrivacyMaterial, inputs: List<SpendableNote>, outputs: List<ClairveilNote>, preparations: List<V2OutputPreparation>): GnarkAuditWitness =
