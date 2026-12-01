@@ -22,7 +22,7 @@ Endpoint는 앱이 지정합니다. `ClairveilV2RuntimeLoader`는 관측한 chai
 | `GET /clairveil/privacy/v2/audit/configuration` | 확정된 `state_height` 선택 |
 | `GET /clairveil/privacy/v2/audit/key_schedule` | 같은 높이 |
 | `GET /clairveil/privacy/v2/audit/keys/{epoch}` | 같은 높이의 활성 epoch |
-| 기존 `circuit_config` / `disclosure_config` | 신뢰 기준·V2 계약 대조 및 노드 준비 정보 |
+| `circuit_config` / `disclosure_config` | 신뢰 기준·V2 계약 대조 및 노드 준비 정보 |
 
 높이 고정 요청은 `x-cosmos-block-height`를 사용합니다. 기본 HTTP 구현은 응답의 이 헤더 또는
 `grpc-metadata-x-cosmos-block-height`로 높이를 확인합니다. 두 헤더 또는 중복 값이 있으면 모두 요청한 높이와 일치해야 합니다.
@@ -38,7 +38,7 @@ uint64 전체를 지원합니다. 높이·scan sequence는 음수가 아닌 sign
 없으므로 신뢰할 조회 제공자가 필요합니다.
 
 `schedule.halted`와 노드의 `manifestAvailable` 진단 값을 구분합니다.
-해당 태그의 manifest 플래그는 V2 proving 준비 상태가 아니므로 독립적으로 검증한 로컬 VK를 막으면 안 됩니다.
+manifest 플래그는 V2 proving 준비 상태가 아니므로 독립적으로 검증한 로컬 VK를 막으면 안 됩니다.
 중단은 새 spend를 막지만 읽기 복구를 막지 않고, 과거 scan 키가 현재 active epoch와 같을 필요도 없습니다.
 
 `CommitmentPathsAtRoot`의 `snapshotHeight`는 root 생성 높이이지 조회 블록 높이가 아닙니다.
@@ -86,33 +86,20 @@ val inventory = wallet.inventory(asset)
 저장 암호화, 프로세스 간 transaction·locking, 복구 UI, reserve 잔액, 자산 표시 정보와 일반 서명은
 앱 책임입니다. Row codec 자체는 평문입니다.
 
-## 비밀 수명과 이관
+## 비밀값 소유권
 
-`ShieldedAddress`에는 공개키만 둡니다. `PrivacyMaterial`은 root seed를 필수로 받고
-root/spend/view/disclosure를 각각 독립적인 `SecretBytes32`로 소유합니다. 암묵적인 0 seed는 없습니다.
-Material의 명시적 copy는 비밀 buffer도 독립 복사합니다.
-Deposit 복구는 `V2NoteCipher`를 사용하며 legacy decoder·암묵적인 seed 기본값은 없습니다.
-계정 wrapper DTO에 root signature를 보관하지 않습니다.
+`ShieldedAddress`에는 공개키만 들어 있습니다. `PrivacyMaterial`은 루트 키, 지출 키, 조회 키, 선택적 공개 키를 소유하고, 복사본은 독립된 버퍼를 갖습니다. 사용 후에는 원본 `RootSeed`와 `PrivacyMaterial`을 각각 닫으세요. `useBytes`는 오류가 나도 임시 복사본을 지웁니다. 앱으로 내보낸 배열은 앱이 지워야 합니다. JVM 문자열은 지울 수 없으므로 `exportHex()`를 피하고, 루트 서명·노트 평문·비공개 증명 입력은 로그에 남기지 마세요.
 
-`SecretBytes32`, material과 정확히 32바이트인 `RootSeed`는 로그 가리기와 `close()`를 지원합니다.
-`useBytes`는 성공·실패 모두 임시 배열을 정리합니다. Export 배열은 호출자가 소유하고 `exportHex()`의
-문자열은 지울 수 없습니다. Account root signature와 prover export도 비밀이므로 기록하거나 신뢰하지
-않는 서비스에 보내지 않습니다.
+`rootFingerprint`는 `SHA256("clairveil.root-fingerprint.v1" || seed)`로 계산하는 로컬 식별자입니다. 백업이나 체인 ID, 암호화 키가 아닙니다. 입금 노트 복구용 AES 키인 `SHA256(seed)`를 식별자로 노출하지 마세요. [저장 데이터 이관](WALLET_RECOVERY_KR.md) 시 이전 인덱스도 비공개로 다뤄야 합니다.
 
-SDK 전용 `rootFingerprint`는 이제 `clairveil.root-fingerprint.v1 || seed`의 해시여서 deposit AES 키인
-`SHA256(seed)`와 구분됩니다. 체인 식별자·백업·암호화 키가 아닙니다. 이전 fingerprint로 인덱싱한 앱
-메타데이터는 이관해야 합니다. 이전 값은 민감하며 이번 변경으로 과거 노출까지 없앨 수는 없습니다.
-
-소유한 AES/KDF 키와 평문은 가능한 경로에서 정리하지만 JVM BigInteger, 문자열, JIT/GC/provider
-복사본과 export는 확실히 지울 수 없습니다. Scalar 연산도 아직 가변 시간입니다. 노출을 줄이는
-보강이지 secure-memory·상수 시간·전체 운영 준비 보장은 아닙니다.
+JVM의 문자열과 불변 숫자, 런타임이 만든 복사본은 확실히 지울 수 없습니다. 운영 환경에서 개인키 연산에는 보안 검토를 거친 구현을 사용하세요.
 
 ## Fixture
 
 `privacy_runtime_v2_go_v0_6_1.json`은 해당 태그의 Go protobuf JSON·바이너리 marshal, key/소유 증명
 API와 공개 Go key-record parser로 생성합니다. Genesis/예약 활성화/uint64 최대 epoch 및 합성
 deposit, 분할 transfer/batch, 출력 없는 withdraw 응답과 Go 복구 암호문을 포함합니다. 실제 실행된
-거래나 유효한 거래 proof가 아닌 오프라인 계약 fixture입니다. 기존 노트·Disclosure와 감사 KAT 4개도 유지합니다.
+거래나 유효한 거래 proof가 아닌 오프라인 계약 fixture입니다.
 
 ```sh
 bash tools/generate-runtime-fixture.sh /path/to/clairveil

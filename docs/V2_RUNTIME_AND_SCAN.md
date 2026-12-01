@@ -22,7 +22,7 @@ The host supplies endpoints. `ClairveilV2RuntimeLoader` checks the observed chai
 | `GET /clairveil/privacy/v2/audit/configuration` | Select committed `state_height` |
 | `GET /clairveil/privacy/v2/audit/key_schedule` | Same height |
 | `GET /clairveil/privacy/v2/audit/keys/{epoch}` | Same height, active epoch |
-| Existing `circuit_config` / `disclosure_config` | Cross-check pins, V2 contract and node readiness |
+| `circuit_config` / `disclosure_config` | Cross-check pins, V2 contract and node readiness |
 
 Snapshot requests use `x-cosmos-block-height`. The default HTTP transport requires the response to echo the requested
 height in that header or `grpc-metadata-x-cosmos-block-height`. If both or repeated values are present, all must agree.
@@ -38,7 +38,7 @@ Epoch uses full uint64 through `BigInteger`; heights and scan sequences support 
 No light-client/storage-proof verification is implemented. A trusted query provider is still required.
 
 Read `schedule.halted` and node `manifestAvailable` diagnostics separately.
-In this tag the manifest flag is not V2 proving readiness and must not disable independently validated local VKs.
+The manifest flag is not V2 proving readiness and must not disable independently validated local VKs.
 Halt blocks new spends but not read-only recovery. Historical scan keys need not equal today's active epoch.
 
 For `CommitmentPathsAtRoot`, `snapshotHeight` is the root creation height, not the query block height.
@@ -56,7 +56,7 @@ val inventory = wallet.inventory(asset)
 ```
 
 The host controls scheduling, cancellation, encrypted stores and UI. The wallet assembles the shared reader and
-reservation reconciliation. Advanced read-only consumers can still use `ClairveilV2Reader` directly.
+reservation reconciliation. Advanced read-only consumers can use `ClairveilV2Reader` directly.
 `JvmClairveilCryptography.forDevelopmentOnly()` is explicit development code, not a constant-time production backend.
 Do not reuse an already-bound V1 partition.
 
@@ -87,25 +87,13 @@ Do not reuse an already-bound V1 partition.
 Encrypted storage, cross-process transactions/locking, recovery UX, reserve balances, asset display
 metadata and ordinary signing remain host responsibilities. The row codec is plaintext.
 
-## Secret Lifecycle And Migration
+## Secret ownership
 
-`ShieldedAddress` now contains public keys only. `PrivacyMaterial` requires an explicit root seed,
-owns separate `SecretBytes32` root/spend/view/disclosure buffers and has no implicit zero seed.
-Explicit material copies own independent secret buffers. V2 deposit recovery uses `V2NoteCipher`, with no
-legacy decoder or implicit default seed. Root signatures are not retained in account wrapper DTOs.
+`ShieldedAddress` holds public keys. `PrivacyMaterial` owns the root, spend, view and disclosure secrets; a material copy owns independent buffers. Close material and its source `RootSeed` when finished. `useBytes` clears its temporary copy even on failure. Wipe arrays exported to the app after use, and avoid `exportHex()`: a JVM string cannot be wiped. Never log root signatures, decrypted notes or witnesses.
 
-`SecretBytes32`, material and the exact-32-byte `RootSeed` support redacted logging and `close()`.
-`useBytes` wipes temporary copies on success/failure. Exported arrays belong to the caller;
-`exportHex()` deliberately creates a non-erasable String. Account root signatures/prover exports are
-sensitive too. Never log or transmit these to untrusted services.
+`rootFingerprint` is `SHA256("clairveil.root-fingerprint.v1" || seed)`, a local identifier. It is not a backup, chain identity or encryption key. The deposit recovery AES key is `SHA256(seed)`: never log or expose it as an identifier. Keep old indexes private when [migrating wallet data](WALLET_RECOVERY.md).
 
-SDK-only `rootFingerprint` now hashes `clairveil.root-fingerprint.v1 || seed`, separating it from
-the deposit AES key `SHA256(seed)`. It is not a chain identity, backup or encryption key. Migrate
-host metadata indexed by old fingerprints. Old values were sensitive; this change cannot undo exposure.
-
-Owned AES/KDF keys and plaintext are cleared where possible. JVM BigInteger, Strings, JIT/GC/provider
-copies and exported data cannot be reliably erased. Scalar arithmetic remains variable-time.
-This reduces exposure; it is not secure-memory, constant-time or full production-readiness assurance.
+JVM strings, immutable numbers and runtime copies cannot be reliably erased. Use a reviewed secret backend for production private-key operations.
 
 ## Fixtures
 
@@ -113,7 +101,6 @@ This reduces exposure; it is not secure-memory, constant-time or full production
 public Go key-record parser. It covers genesis/scheduled/max-uint64 keys and synthetic deposit,
 split transfer/batch and zero-output withdraw feed responses with Go recovery ciphertexts.
 These are offline contract fixtures, not executed transactions or valid transaction proof fixtures.
-The existing note/disclosure vectors and four audit KATs remain unchanged.
 
 ```sh
 bash tools/generate-runtime-fixture.sh /path/to/clairveil
