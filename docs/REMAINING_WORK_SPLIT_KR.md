@@ -1,4 +1,6 @@
-# Remaining Work Split (KR)
+# v0.4.0 작업 분담 기록
+
+> 과거 브랜치의 작업 기록입니다. 현재 SDK의 지원 범위나 연동 방법은 [문서 안내](README_KR.md)를 기준으로 보세요.
 
 이 문서는 Clairveil `v0.4.0`, 현재 Clairveil JS main, Clairveil-compatible Maroo privacy ABI 기준으로
 `clairveil-android`가 맞춰야 하는 runtime/SDK 작업의 현재 상태와 후속 작업 경계를 정리합니다.

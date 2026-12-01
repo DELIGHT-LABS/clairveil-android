@@ -1,74 +1,30 @@
-# Architecture
+# How the wallet SDK fits together
 
-## Responsibilities
+[한국어](ARCHITECTURE_KR.md) · [Wallet guide](WALLET_API.md) · [Package map](PACKAGE_LAYOUT.md)
+
+The wallet API has two paths. A reader observes the chain and updates the account's local notes. A spending wallet is also a reader, with the extra ability to prepare **one** transaction for approval.
+
+| Owner | Responsibility |
+| --- | --- |
+| Host wallet | Unlock account material; choose the network, trusted prover and fees; keep keys, encrypted storage, journal and approval UI. Supply a relay service only when offering sponsorship. |
+| Shared SDK | Check the network against pinned settings, discover notes, verify unspent evidence, reserve inputs, construct the intended effects and verify the returned proof locally. |
+| Cosmos or EVM adapter | Turn the same verified effect into chain-specific bytes. Use the host signer, check acceptance and verify the committed result. EVM needs the ABI for the actual deployment. |
+| Node and trusted prover | The node supplies the chain view. The prover receives private inputs and returns a proof; it does not hold transaction signing authority. |
+
+## Reading is not spending
+
+`ClairveilWalletReader.open(...).refreshBalance(asset)` needs unlocked privacy material and a note recovery backend, but no chain signer or prover. A scan commits notes and cursor together. Only explicit nullifier evidence establishes whether a note is unspent. The node is trusted for its chain view; this is not a light client.
+
+## One approval per transaction
 
 ```text
-Host wallet
-  keys / approval / encrypted DB / durable journal / fee policy / relay service
-       |
-Cosmos client or EVM client
-       |
-ClairveilWallet (also a ClairveilWalletReader)
-  refreshBalance / prepare one transaction
-       |
-Shared V2 runtime + scan + selection + reservation + proof preparation
-       |
-Trusted secret backend -> one trusted prover -> bundled Groth16 verification
-       |
-Verified immutable public effect
-       |
-Cosmos V2 submitter OR reviewed EVM V2 ABI submitter
-       |
-Host chain signer -> durable attempt -> broadcast -> durable acceptance
-       |
-Validated scan/nullifier evidence -> reconciliation
+prepare → verify proof → review → sign → record attempt → broadcast → confirm → scan
 ```
 
-The Android artifact is a wallet SDK, not a DApp, custody daemon, database product or generic chain wallet.
-For read-only surfaces, `ClairveilWalletReader.open` enters the shared scan pipeline directly, without a chain signer, proof backend or ABI. Advanced consumers still have `synchronize` and `inventory`. A prepared intent is journaled separately from the signed broadcast attempt.
-No background signing, network-specific endpoint, default chain ID, relay server or automatic transaction loop is provided.
+The prover sees private data **before** review, so the app obtains consent before preparation. The bundled native verifier receives only public inputs, proof and verification key. It does not replace the secret-handling backend. The supplied JVM secret implementation is for development only.
 
-## Layers
+An approval covers the actual outputs of the step, including change. A zero note or merge is a separate user-paid transaction. A relayer can pay only for the final withdrawal. A timeout keeps the inputs reserved until journal and chain evidence agree; never retry by signing again. [Transaction lifecycle](V2_TRANSACTIONS.md) · [Recovery](WALLET_RECOVERY.md)
 
-- `core`: current note/amount/address/disclosure/audit formats and public proof contracts.
-- `query`: transport-independent read contract, REST decoder and authenticated runtime loading.
-- `storage`: atomic V2 scan/checkpoint interface and strict version-3 plaintext row codec; encryption is host-owned.
-- `reservation`: atomic multi-input lifecycle, leases, broadcast identity and conservative recovery.
-- `prover`: exact witness/HTTP contract, independent artifact pins and native public-data verification.
-- `operation`: shared V2 proof-ready/submission/handoff lifecycle.
-- `wallet`: app API and internal assembly/selection; neither chain adapter owns another planner.
-- `cosmos` / `evm`: chain-specific encoding, simulation, signing and receipt contracts only.
+## Where to change the code
 
-There is one V2 execution path. V1 writers, codecs, proof routes and event/log scanning fallbacks are removed.
-Current versioned hash domains and cursor/circuit identifiers remain byte-for-byte compatible with v0.6.1.
-
-## Safety Boundaries
-
-A successful query is evidence from the configured trusted provider, not a light-client proof.
-Runtime pins cover chain/genesis/circuit identity and audit-key schedule/PoP. Spend preparation refreshes verified
-unspent status and paths at a fixed snapshot, reserves all inputs atomically, fixes effects, builds a witness and
-locally verifies the returned proof under pinned VKs/PI23. Halt, expiry, rotation and namespace drift are rechecked.
-
-The secret backend cannot silently change requested note amount/asset/recipient/memo or output Disclosure policy.
-Only public VK, public witness and proof cross the bundled verifier JNI boundary.
-The development JVM secret backend is not constant-time and is never selected implicitly.
-
-Each prepared handle represents one transaction. Helpers require the user's signer; only final withdrawal permits
-relay handoff. Before external broadcast, store signed-byte identity/expected hash; store acceptance before polling.
-Unknown outcomes retain reservations until reconciliation. No receipt adds local notes or marks them spent by itself.
-
-## App API
-
-See [wallet integration](WALLET_API.md). The normal path is `client.wallet(...)`, `synchronize()`,
-`prepare*()`, inspect/approve, `submit()` or `discard()`.
-Advanced ports are retained without weakening the normal path's mandatory local verifier.
-
-## Boundaries and Status
-
-One module/AAR remains. `verifySdkBoundaries` compiles shared sources and each chain separately.
-Core cannot depend on wallet/prover/chain layers, and one chain cannot depend on the other.
-A future extraction can relocate these boundaries without changing the app workflow.
-
-Cosmos V2 is encoded here. EVM requires an authenticated downstream V2 ABI adapter, not the old V1 ABI.
-Production private-memory/native arithmetic, live chain/prover E2E and a relay service remain separate work.
-[Validation](VALIDATION_SUMMARY.md) distinguishes real proof tests from lifecycle mocks and live evidence.
+The SDK ships one AAR. Shared code cannot depend on either chain adapter, and Cosmos and EVM do not depend on one another. `verifySdkBoundaries` compiles these source sets independently. See [module boundaries](MODULE_DESIGN.md) for the dependency rules and [validation](VALIDATION_SUMMARY.md) for what has actually been tested.
