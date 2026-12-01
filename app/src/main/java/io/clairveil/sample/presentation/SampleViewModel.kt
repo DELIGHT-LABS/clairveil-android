@@ -14,8 +14,8 @@ import io.clairveil.sample.wallet.DisclosureInspector
 import io.clairveil.sample.wallet.SampleProfile
 import io.clairveil.sample.wallet.SampleSession
 import io.clairveil.sample.wallet.SampleTransactionRunner
-import io.clairveil.sample.wallet.reconcileMarooHistory
 import io.clairveil.sample.wallet.TransactionDraft
+import io.clairveil.sample.wallet.reconcileMarooHistory
 import io.clairveil.wallet.ClairveilPreparedTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -174,8 +174,11 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
             appendLine("${s.profile.feeLabel}: ${s.profile.config.feeAmount}\nGas limit: ${s.profile.config.gasLimit}")
             step.details.publicAmount?.let { appendLine("Public amount (base): $it") }
             if (step.details.principal.isNotEmpty()) {
-                val principal = if (s.maroo != null) "0x" + io.clairveil.core.encoding.Hex.encode(step.details.principal)
-                    else Bech32.encode(s.profile.config.accountPrefix, step.details.principal)
+                val principal = if (s.maroo != null) {
+                    "0x" + io.clairveil.core.encoding.Hex.encode(step.details.principal)
+                } else {
+                    Bech32.encode(s.profile.config.accountPrefix, step.details.principal)
+                }
                 appendLine("Principal: $principal")
             }
             appendLine("Inputs: ${step.details.inputCount}")

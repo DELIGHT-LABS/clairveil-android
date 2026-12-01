@@ -24,7 +24,9 @@ internal object DisclosureInspector {
             val match = matches.getJSONObject(0)
             require(match.getString("height").toLong() == receipt.height)
             match.getString("txhash").uppercase().also { require(it.matches(Regex("[0-9A-F]{64}"))) }
-        } else hash.removePrefix("0x").uppercase()
+        } else {
+            hash.removePrefix("0x").uppercase()
+        }
         val tx = session.client.queries.getCommittedTx(normalized)
         require(tx.code == 0) { "Transaction did not execute successfully" }
         val height = requireNotNull(tx.height)

@@ -44,36 +44,43 @@ class MainActivity : ComponentActivity() {
     private val importMaroo = profilePicker(true)
 
     private fun profilePicker(maroo: Boolean) = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) lifecycleScope.launch {
-            try {
-                val raw = withContext(Dispatchers.IO) {
-                    requireNotNull(contentResolver.openInputStream(uri)).use { input ->
-                        val output = ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            require(output.size() + count <= 2097152) { "Profile exceeds 2 MiB" }
-                            output.write(buffer, 0, count)
+        if (uri != null) {
+            lifecycleScope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) {
+                        requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                require(output.size() + count <= 2097152) { "Profile exceeds 2 MiB" }
+                                output.write(buffer, 0, count)
+                            }
+                            output.toByteArray()
                         }
-                        output.toByteArray()
                     }
+                    if (maroo) {
+                        val profile = try {
+                            withContext(Dispatchers.Default) { MarooTestnet.SimulationProfile.parse(raw) }
+                        } finally { raw.fill(0) }
+                        AlertDialog.Builder(this@MainActivity).setTitle("Simulate Maroo deposit?")
+                            .setMessage("Send a disposable note witness to ${profile.proverOrigin} and simulate ${profile.amount} atokrw from ${profile.sender} on Maroo testnet. No signature is required.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Trust and simulate") { _, _ -> model.simulateMaroo(profile) }.show()
+                    } else {
+                        model.importProfile(raw)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val detail = if (maroo) {
+                        "Select a Maroo simulation profile with the four matching verification keys and manifest."
+                    } else {
+                        "Select a valid development profile under 2 MiB."
+                    }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Import failed").setMessage(detail).setPositiveButton("OK", null).show()
                 }
-                if (maroo) {
-                    val profile = try {
-                        withContext(Dispatchers.Default) { MarooTestnet.SimulationProfile.parse(raw) }
-                    } finally { raw.fill(0) }
-                    AlertDialog.Builder(this@MainActivity).setTitle("Simulate Maroo deposit?")
-                        .setMessage("Send a disposable note witness to ${profile.proverOrigin} and simulate ${profile.amount} atokrw from ${profile.sender} on Maroo testnet. No signature is required.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Trust and simulate") { _, _ -> model.simulateMaroo(profile) }.show()
-                } else model.importProfile(raw)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val detail = if (maroo) "Select a Maroo simulation profile with the four matching verification keys and manifest."
-                    else "Select a valid development profile under 2 MiB."
-                AlertDialog.Builder(this@MainActivity).setTitle("Import failed").setMessage(detail).setPositiveButton("OK", null).show()
             }
         }
     }
@@ -100,7 +107,9 @@ class MainActivity : ComponentActivity() {
             TransactionScreen(ui, model),
             NotesScreen(ui),
             HistoryScreen(ui, model),
-            SettingsScreen(ui, model,
+            SettingsScreen(
+                ui,
+                model,
                 { importProfile.launch(arrayOf("application/json", "text/plain", "*/*")) },
                 { importMaroo.launch(arrayOf("application/json", "text/plain", "*/*")) }
             )

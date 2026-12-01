@@ -45,7 +45,10 @@ internal class MarooLocalWallet(val profile: SampleProfile, private val queries:
 
     suspend fun receipt(hash: String): CosmosTxResult {
         val receipt = requireNotNull(rpc.minedReceipt("0x" + hash.removePrefix("0x"))) { "Receipt pending" }
-        return CosmosTxResult(hash, receipt.getString("blockNumber").removePrefix("0x").toLong(16),
-            if (receipt.getString("status") == "0x1") 0 else 1)
+        return CosmosTxResult(
+            hash,
+            receipt.getString("blockNumber").removePrefix("0x").toLong(16),
+            if (receipt.getString("status") == "0x1") 0 else 1
+        )
     }
 }
