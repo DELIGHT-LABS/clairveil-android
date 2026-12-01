@@ -3,12 +3,12 @@ name: Android CI
 on:
   pull_request:
     branches:
+      - main
       - develop
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: read
 
 env:
   GRADLE_OPTS: >-
@@ -27,6 +27,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check sample profile safety
+        run: node --test tools/test/private-output.test.cjs
 
       - name: Set up JDK
         uses: actions/setup-java@v4
