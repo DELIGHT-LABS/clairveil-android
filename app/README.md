@@ -38,7 +38,7 @@ Import `.clairveil-private/maroo-wallet-profile.json` in **Setup**. This file co
 
 ## Maroo testnet
 
-**Replay confirmed deposit** repeats a recorded call; **Simulate new deposit** creates a disposable note and simulates it without broadcasting. Neither proves that this app has submitted a new testnet transaction. For the latter, obtain the operator's manifest and four matching verification keys, a trusted prover origin, and the sender's public EVM address:
+In **Setup**, use **Simulate new deposit from profile** to prepare a fresh proof and check it against the testnet with `eth_call`. Nothing is signed or broadcast. Use your own disposable, funded sender address, the operator's manifest and four matching verification keys, and a trusted prover:
 
 ```sh
 node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1

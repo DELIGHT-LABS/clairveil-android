@@ -4,7 +4,6 @@ import io.clairveil.core.ClairveilCore
 import io.clairveil.core.account.RootSeed
 import io.clairveil.core.amount.Amount128
 import io.clairveil.core.audit.v2.AuditContextV2
-import io.clairveil.core.encoding.Hex
 import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.query.CircuitIdentity
 import io.clairveil.core.query.CircuitSetIdentity
@@ -55,22 +54,6 @@ internal object MarooTestnet {
         )
     )
 
-    const val HISTORICAL_HASH = "0xa5a31130d2abc491cff263887ca7687a99a629a7e8974da36e532e151dc26782"
-    const val HISTORICAL_BLOCK = 22691117L
-    const val HISTORICAL_SENDER = "0x652f9450F1093a01cb4f8D1E0537356bbCa8De3d"
-    const val HISTORICAL_VALUE = "50000000000000000000"
-    const val HISTORICAL_INPUT_SHA256 = "2570303722bd8153c7e83c916b29d8dcbf8ef1429b2e871311f076e2b5b048d4"
-
-    suspend fun replayDeposit() {
-        require(rpc.getChainId() == deployment.evmChainId) { "Unexpected EVM network" }
-        val data = requireNotNull(rpc.getTransactionInput(HISTORICAL_HASH)) { "Historical deposit unavailable" }
-        require(Hex.encode(SampleCrypto.sha256(data)) == HISTORICAL_INPUT_SHA256) { "Historical calldata differs from the recorded deposit" }
-        val call = EvmCall(deployment.address, HISTORICAL_VALUE, data, gasLimit = 3797203L)
-        abi.validateSimulation(rpc.simulateAt(HISTORICAL_SENDER, call, "0x" + (HISTORICAL_BLOCK - 1).toString(16)))
-    }
-
-    fun client(signer: EvmSigner) = ClairveilEvmClient(deployment, rpc, signer, abi, queries)
-
     /** The app imports public verifier files. Proving keys stay on the operator's prover. */
     class SimulationProfile private constructor(
         val sender: String,
@@ -114,9 +97,8 @@ internal object MarooTestnet {
         override suspend fun signTransaction(call: EvmCall): ByteArray = error("Simulation only")
     }
 
-    suspend fun simulateDeposit(profile: SimulationProfile, signer: EvmSigner = simulationSender(profile.sender)) {
-        require(rpc.getChainId() == deployment.evmChainId && signer.chainId() == deployment.evmChainId) { "Unexpected EVM network" }
-        require(signer.address().equals(profile.sender, true)) { "EVM signer differs from simulation sender" }
+    suspend fun simulateDeposit(profile: SimulationProfile) {
+        require(rpc.getChainId() == deployment.evmChainId) { "Unexpected EVM network" }
         require(rpc.getBalanceWei(profile.sender) >= profile.amount.value) { "Sender has insufficient testnet balance for this simulation" }
         val proving = ClairveilProving(
             profile.prover,
@@ -130,11 +112,12 @@ internal object MarooTestnet {
         storage.use {
             val material = RootSeed.random().use { ClairveilCore().derivePrivacyMaterial(it) }
             material.use {
-                val wallet = client(signer).wallet(trust, material, storage, proving)
+                val client = ClairveilEvmClient(deployment, rpc, simulationSender(profile.sender), abi, queries)
+                val wallet = client.wallet(trust, material, storage, proving)
                 val expiry = System.currentTimeMillis() / 1000 + 900
                 wallet.prepareDeposit(abi.asset, profile.amount.toBaseUnits(), expiry).use { prepared ->
                     prepared.proof.requireFresh(profile.artifacts.snapshot(wallet.runtime()), System.currentTimeMillis() / 1000)
-                    require(signer.chainId() == deployment.evmChainId && signer.address().equals(profile.sender, true)) { "EVM signer changed" }
+                    require(rpc.getChainId() == deployment.evmChainId) { "Unexpected EVM network" }
                     val call = abi.encode(prepared.proof, profile.sender)
                     abi.validateSimulation(rpc.simulate(profile.sender, call))
                 }

@@ -26,15 +26,16 @@ import java.security.MessageDigest
 
 class MarooPrivacyAbiTest {
     private val abi = MarooPrivacyAbi.testnet
-    private val sender = MarooTestnet.HISTORICAL_SENDER
-    private val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/maroo/deposit-22691117.json")).bufferedReader().use { it.readText() })
+    private val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/maroo/local-deposit.json")).bufferedReader().use { it.readText() })
+    private val sender = fixture.getString("sender")
+    private val txHash = "0x" + "ab".repeat(32)
     private fun blob(name: String) = Hex.decode(fixture.getString(name))
     private fun field(n: Int) = Bytes32.from(ByteArray(32).also { it[31] = n.toByte() })
     private val deposit = AuditProofIntent(
         AuditKind.DEPOSIT,
         fixture.getLong("expires_at"),
         outputs = listOf(V2OutputEffect(Bytes32.from(blob("commitment")), blob("ciphertext"))),
-        publicAmount = Amount128.parse(MarooTestnet.HISTORICAL_VALUE),
+        publicAmount = Amount128.parse(fixture.getString("amount")),
         publicAsset = abi.deployment.nativeAsset,
         principal = Hex.decode(sender)
     )
@@ -46,32 +47,30 @@ class MarooPrivacyAbiTest {
         envelope[22] = outputs.size.toByte()
         val audit = AuditAuthorizationV2(
             Bytes32.from(blob("key_id")),
-            BigInteger.ONE,
+            BigInteger.valueOf(fixture.getLong("epoch")),
             AuditEnvelopeV2.parse(kind, nullifiers.size, outputs.size, envelope)
         )
         abi.directCall(this, audit, blob("proof"), sender)
     }
 
-    @Test fun reproducesConfirmedMarooDepositByteForByte() {
+    @Test fun depositCalldataMatchesIndependentAbiVector() {
         val encoded = call(deposit)
         assertEquals(abi.deployment.address, encoded.to)
-        assertEquals(MarooTestnet.HISTORICAL_VALUE, encoded.valueWei)
+        assertEquals(fixture.getString("amount"), encoded.valueWei)
         assertEquals("27d9a888", Hex.encode(encoded.data.copyOf(4)))
         val digest = Hex.encode(MessageDigest.getInstance("SHA-256").digest(encoded.data))
         assertEquals(fixture.getString("input_sha256"), digest)
-        assertEquals(MarooTestnet.HISTORICAL_INPUT_SHA256, digest)
     }
 
     @Test fun requiresExactDepositReceiptAndCanonicalBoolean() {
-        val hash = MarooTestnet.HISTORICAL_HASH
         val payer = "0x" + sender.drop(2).lowercase().padStart(64, '0')
-        val topics = JSONArray(listOf("0xe94fdc798d990ba081f57f5497bc5502379cc0db08b512c87d808678e51787c2", payer, payer))
+        val topics = JSONArray(listOf(fixture.getString("event_topic"), payer, payer))
         val event = JSONObject().put("address", abi.deployment.address).put("topics", topics).put("data", fixture.getString("event_data"))
         val logs = JSONArray().put(event)
         val receipt = JSONObject().put("status", "0x1").put("from", sender).put("to", abi.deployment.address)
-            .put("transactionHash", hash).put("logs", logs)
+            .put("transactionHash", txHash).put("logs", logs)
         val encoded = call(deposit)
-        fun validate() = abi.validateEvent(deposit, sender, encoded, TxResult(hash, MarooTestnet.HISTORICAL_BLOCK, receipt.toString()))
+        fun validate() = abi.validateEvent(deposit, sender, encoded, TxResult(txHash, 42L, receipt.toString()))
         validate()
         event.put("removed", true)
         assertThrows(IllegalArgumentException::class.java, ::validate)
@@ -88,15 +87,14 @@ class MarooPrivacyAbiTest {
     }
 
     @Test fun recoveryChecksSavedEventAfterRestartAndHandlesOlderRows() {
-        val hash = MarooTestnet.HISTORICAL_HASH
         val expected = JSONObject(abi.expectedEvent(deposit, sender, call(deposit)).toString())
         val event = JSONObject(expected.toString()).put("address", abi.deployment.address)
-        val receipt = JSONObject().put("status", "0x1").put("transactionHash", hash)
+        val receipt = JSONObject().put("status", "0x1").put("transactionHash", txHash)
             .put("from", sender).put("to", abi.deployment.address).put("blockNumber", "0x2a")
             .put("logs", JSONArray().put(event))
-        fun classify() = abi.classifyReceipt(hash, sender, expected, receipt)
-        assertEquals(MarooReceiptOutcome(hash, 42L, "confirmed"), classify())
-        assertEquals("included_unverified", abi.classifyReceipt(hash, sender, null, receipt).status)
+        fun classify() = abi.classifyReceipt(txHash, sender, expected, receipt)
+        assertEquals(MarooReceiptOutcome(txHash, 42L, "confirmed"), classify())
+        assertEquals("included_unverified", abi.classifyReceipt(txHash, sender, null, receipt).status)
         event.put("removed", true)
         assertEquals("included_unverified", classify().status)
         event.put("removed", false).put("data", "0x")
@@ -196,7 +194,6 @@ class MarooPrivacyAbiTest {
 
     private fun wordHex(n: Int) = n.toString(16).padStart(64, '0')
     private fun testReceipt(intent: AuditProofIntent, call: EvmCall, event: String, indexed: List<ByteArray>, data: String) {
-        val txHash = "0x" + "ab".repeat(32)
         val payer = "0x" + sender.drop(2).lowercase().padStart(64, '0')
         val topics = JSONArray().put("0x" + Hex.encode(Keccak.Digest256().digest(event.encodeToByteArray()))).put(payer).put(payer)
         indexed.forEach { topics.put("0x" + Hex.encode(it)) }
