@@ -23,4 +23,4 @@
 
 ### SDK를 수정한다면
 
-[아키텍처](ARCHITECTURE_KR.md)는 책임 분담, [패키지 구성](PACKAGE_LAYOUT_KR.md)은 코드 위치, [모듈 경계](MODULE_DESIGN_KR.md)는 향후 모듈 분리 기준을 설명합니다. [보안 메모리](SECURE_MEMORY_FUTURE_WORK_KR.md)는 앞으로 할 일이지, 배포된 기능이 아닙니다. [v0.4.0 작업 분담](REMAINING_WORK_SPLIT_KR.md)은 과거 기록입니다.
+[아키텍처](ARCHITECTURE_KR.md)에서 기능별 패키지 위치와 두 체인 어댑터가 서로 독립적으로 동작하는 구조를 확인할 수 있습니다. [보안 메모리](SECURE_MEMORY_FUTURE_WORK_KR.md)는 앞으로 할 일이지, 배포된 기능이 아닙니다.

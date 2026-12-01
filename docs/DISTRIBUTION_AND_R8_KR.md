@@ -4,8 +4,6 @@
 
 Android 라이브러리 하나(`:clairveil`)에 지갑, Cosmos, EVM API가 들어 있습니다. 예제인 `:app`은 배포하지 않습니다. Maven으로 완성된 AAR을 받는 앱에는 Go나 Android NDK가 필요 없습니다.
 
-**원격 배포처는 JitPack으로 예정돼 있습니다.** Android 첫 릴리스 태그는 `v0.1.0`입니다. 별도 앱이 JitPack에서 해당 태그의 AAR을 실제로 내려받는 것을 확인한 뒤 원격 설치 좌표를 안내합니다. 아래 절차는 그전에 쓸 수 있는 로컬 설치이며, JitPack이나 Maven Central에 올라가는 것은 아닙니다.
-
 ## 소스에서 설치하기
 
 1. SDK를 내려받은 저장소에서 JDK 17, Android SDK 36, NDK `27.0.12077973`, 호환되는 Go 도구를 준비합니다(네이티브 모듈 선언: `go 1.25.13`). 다음 명령은 **내 컴퓨터의** Maven 저장소에 라이브러리를 설치합니다.
@@ -52,4 +50,4 @@ R8은 라이브러리의 규칙을 읽습니다. JNI 진입점 이름은 보존�
 ./gradlew :clairveil:assembleRelease :clairveil:verifyReleaseNotices
 ```
 
-`verifyAuditVerifierBinaries`는 ABI 네 개의 JNI 심벌과 16 KB ELF 정렬을 검사합니다. 16 KB 페이지 기기에서 실제로 실행한 결과와는 다릅니다. 배포 범위를 설명할 때는 [네이티브 검증](NATIVE_PROOF_VERIFICATION_KR.md)과 [검증 범위](VALIDATION_SUMMARY_KR.md)를 함께 보세요.
+`verifyAuditVerifierBinaries`는 ABI 네 개의 JNI 심벌과 16 KB ELF 정렬을 검사합니다. 16 KB 페이지 기기에서 실제로 실행한 결과와는 다릅니다. 기기별 검증 범위는 [네이티브 검증](NATIVE_PROOF_VERIFICATION_KR.md)과 [검증 결과](VALIDATION_SUMMARY_KR.md)를 참고하세요.

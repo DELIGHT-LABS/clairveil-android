@@ -60,7 +60,7 @@ val wallet = ClairveilCosmosClient(config, signer).wallet(network, material, sto
 
 Use the existing [Cosmos signer](COSMOS_SDK_ADAPTER.md) or [EVM signer and deployment ABI](EVM_PRECOMPILE.md). Both give you a `ClairveilWallet`, which is already a reader. The app sets fees and gas. Its journal must persist the operation **before** returning the observer.
 
-For a local test, load the matching manifest and four verification keys with `AuditVerifierArtifacts.load(..., allowDevelopmentArtifacts = true)` and use `JvmClairveilCryptography.forDevelopmentOnly()`. This release's loader accepts explicitly opted-in development artifacts only. A different prover URL does not make this a production setup. [Prover trust and artifacts](V2_PROVER.md)
+For a local test, load the matching manifest and four verification keys with `AuditVerifierArtifacts.load(..., allowDevelopmentArtifacts = true)` and use `JvmClairveilCryptography.forDevelopmentOnly()`. The loader accepts only development artifacts with explicit opt-in. A different prover URL does not make this a production setup. [Prover trust and artifacts](V2_PROVER.md)
 
 ## 4. Approve one transaction
 

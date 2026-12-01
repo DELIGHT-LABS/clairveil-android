@@ -8,7 +8,7 @@
 
 ## 처음 연동한다면
 
-1. **라이브러리를 추가합니다.** 이 저장소 안에서는 `implementation(project(":clairveil"))`를 씁니다. 다른 프로젝트에서는 [소스에서 설치하기](docs/DISTRIBUTION_AND_R8_KR.md#소스에서-설치하기)를 따르세요. 첫 원격 배포는 **JitPack**, Android SDK 태그는 `v0.1.0`으로 예정돼 있습니다. 아직 배포 전입니다.
+1. **라이브러리를 추가합니다.** 이 저장소 안에서는 `implementation(project(":clairveil"))`를 씁니다. 다른 프로젝트에서는 [소스에서 설치하기](docs/DISTRIBUTION_AND_R8_KR.md#소스에서-설치하기)를 따르세요.
 2. **보호 잔액부터 표시합니다.** 잠금을 해제한 계정으로 `ClairveilWalletReader`를 열고 `refreshBalance(asset)`를 호출합니다. 조회에는 체인 서명기나 증명 서버가 필요 없습니다. 사용 가능 잔액을 아직 모른다면 0으로 표시하지 않습니다.
 3. **송금을 연결합니다.** 기존 지갑의 [Cosmos](docs/COSMOS_SDK_ADAPTER_KR.md) 또는 [EVM](docs/EVM_PRECOMPILE_KR.md) 서명기를 연결합니다. 먼저 비공개 입력을 증명 서버에 보내도 되는지 동의를 받고, 준비된 거래를 한 건씩 확인한 뒤 제출합니다.
 
