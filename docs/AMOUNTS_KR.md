@@ -8,7 +8,7 @@
 
 `Amount128`은 개별 노트/공개 데이터 금액 또는 한 증명의 입력/출력 합계를 표현합니다.
 상한은 `M = 340282366920938463463374607431768211455` (`2^128 - 1`)입니다.
-기존 공개 모델의 `BaseUnits` 속성을 바꾸지 않고 노트, 전송, 배치, 준비된 payload 경계에서 검증합니다.
+노트 생성, 전송·배치 준비, 거래 인코딩 시점에 한도를 검사합니다.
 입금과 보조/패딩 노트는 0을 허용하지만 출금은 양수여야 합니다.
 
 ```kotlin
@@ -41,12 +41,7 @@ val walletTotal = baseUnits + baseUnits // 지갑 합계이며 한 증명의 합
 Expiry, epoch, sequence, index의 정수 폭은 변경하지 않습니다. 금액 오류는 `INVALID_AMOUNT`,
 잘못된 바이너리 길이는 `INVALID_BYTES`로 보고합니다.
 
-## 현재 범위
-
-Note·Prover·거래는 V2 경로만 사용합니다. [노트·저장 codec](V2_NOTES_AUDIT_DISCLOSURE_KR.md)은
-V1 절삭·fallback 없이 uint128을 지원합니다. [내장 검증](NATIVE_PROOF_VERIFICATION_KR.md)은 실제
-`2^64` 금액 proof를 통과하며 [지갑 API](WALLET_API_KR.md)는 전체 잔액을 제한하지 않고 proof별 한계를 확인합니다.
-운영 사용 전 호환 배포와 실제 E2E 증거가 필요합니다.
+증명 한 건에 적용되는 금액 한도는 [거래 규격](V2_TRANSACTIONS_KR.md), 저장할 때의 금액 형식은 [노트 규격](V2_NOTES_AUDIT_DISCLOSURE_KR.md)을 참고하세요.
 
 ## 기준값 검증
 
@@ -54,7 +49,7 @@ V1 절삭·fallback 없이 uint128을 지원합니다. [내장 검증](NATIVE_PR
 `x/privacy/amount/amount.go`에서 생성했으며 commit과 SHA-256을 기록합니다.
 상위 레포의 prover fixture가 아니라 Go에서 파생한 금액 기준값이며 증명 성공을 의미하지 않습니다.
 경계값 8개, 산술 조합 64개, 비정규 문자열과 상위 field 바이트별 거부 결과를 담았습니다.
-기존 역사적 fixture는 변경하지 않았습니다. 태그가 있는 상위 checkout으로 다시 생성할 수 있습니다.
+위 태그가 있는 상위 저장소에서 기준값을 다시 생성할 수 있습니다.
 
 ```sh
 bash tools/generate-amount128-fixture.sh /path/to/clairveil

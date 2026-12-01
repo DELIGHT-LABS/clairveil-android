@@ -1,7 +1,8 @@
 # V2 Transactions
 
-Reference: Clairveil v0.6.1, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`.
-V2 is the only SDK execution path. Start with [wallet integration](WALLET_API.md), not manual layer assembly.
+[한국어](V2_TRANSACTIONS_KR.md) · [Wallet integration](WALLET_API.md)
+
+The wallet prepares one proof-bound transaction per approval. Cosmos and EVM share note selection, reservations and proof verification.
 
 ## Shared Workflow
 
@@ -10,9 +11,7 @@ Disclosure, creates immutable audit intent/PI23, reserves all spend inputs atomi
 uses the bundled verifier. The backend's output must match the requested payment/Disclosure settings.
 Output blindings and witness/preparation buffers are closed after the attempt; public effects remain immutable.
 
-`ClairveilV2OperationPreparer` is the shared lower-level spend lifecycle, not a second public planner.
-`ClairveilV2Submitter` receives only the verified effect and submission observer.
-The app does not build separate Cosmos/EVM witness or reservation flows.
+`ClairveilV2OperationPreparer` coordinates reservations and proving. The chain-specific `ClairveilV2Submitter` receives the verified effect and submission observer.
 
 ## Message Binding
 
@@ -22,8 +21,6 @@ while a relayer may be creator. Amount/asset/nullifiers/outputs/audit authorizat
 EVM applies the same rules through a reviewed [deployment-specific V2 adapter](EVM_PRECOMPILE.md).
 
 Fee/gas, nonce coordination, approval UI and custody remain host-owned.
-The wire fixture compares all four Go message bodies and Cosmos signing frames exactly.
-Actual Groth16 proofs are tested separately from synthetic codec/lifecycle frames.
 
 ## Lifecycle
 
@@ -66,4 +63,4 @@ private lookup-index key and durable submission observers. See the [wallet contr
 The payload hash is an Android journal identifier over artifact identity and final PI23, not the chain tx hash.
 
 Read-only recovery remains possible when halted. The node's `manifest_available` flag is not a gate for independently
-validated local V2 artifacts. Old V1 state must remain separately isolated and is not automatically migrated.
+validated local V2 artifacts. For persisted records, follow the [storage and recovery guide](WALLET_RECOVERY.md).

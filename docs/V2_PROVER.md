@@ -10,7 +10,7 @@ The wallet path always uses the [bundled verifier](NATIVE_PROOF_VERIFICATION.md)
 
 ## Protocol
 
-All operations use `POST /v2/prover/audit-field`; JSON request/response `version` remains `v1`.
+All operations use `POST /v2/prover/audit-field`; the JSON request and response use `version: "v1"`.
 The circuit set is `privacy-note-v1-u128-audit-field-v1`.
 
 | Operation | Circuit ID | Secret gnark fields |
@@ -47,7 +47,7 @@ the two cipher-root fields, yielding final PI23. No prover-provided public witne
 
 Withdraw/transfer/batch use the final `clairveil.audit.field.owner.v1` intent over the audit transcript,
 actual nonce and cipher roots. `AuditOwnerSigner` produces the privacy EdDSA signature, **not** the
-normal EVM/Cosmos transaction signature or a signature over the earlier legacy intent.
+EVM or Cosmos transaction signature.
 Deposit does not need that owner-intent signature. The host owns custody and approval UI.
 
 `JvmAuditWitnessBuilder` reuses selected notes/paths, outputs and their disclosure blindings, checks
@@ -98,12 +98,7 @@ val verified = session.prove(prepared)
 verified.requireFresh(snapshots.load()) // Also required immediately before later chain submission.
 ```
 
-The verifier receives the selected circuit, checksum-validated VK bytes, SDK-constructed gnark public
-witness and canonical proof bytes. The default `GnarkAuditProofVerifier` performs real local Groth16
-verification; the port remains replaceable. There is no remote verification fallback or framing-only success path. `UnverifiedAuditProof` is
-deliberately distinct from `VerifiedAuditProof`; the latter is issued only by the verified session.
-Low-level request/HTTP APIs remain available to advanced callers, who must use `close()`/`use`,
-own freshness/retry policy and never treat their unverified response as a verified result.
+The verifier receives the circuit, its authenticated verification key, the locally constructed public inputs and the proof. Only a session that has verified the proof can produce a `VerifiedAuditProof`. A low-level HTTP call returns an `UnverifiedAuditProof`; callers using that interface own verification, disposal and retry policy.
 
 The session checks fresh namespace/expiry before witness construction, immediately before proving,
 after the response and after local verification. Network, key/epoch, exact manifest and circuit
@@ -114,10 +109,7 @@ preparation, not reuse of an old scalar/nonce. The optional trusted `beforeWitne
 the claimed attempt; freshness is rechecked afterward. The shared V2 operation preparer uses it to
 reserve all inputs before witness construction and manages reservation rollback separately.
 
-Successful results contain public effects/proof only and are not a signature, broadcast or receipt.
-Later chain adapters must recheck freshness and encode exactly these bound effects. They cannot use
-the retained legacy encoders for this result. Byte-identical transaction retransmission/reconciliation
-is a separate submission concern, not permission to retry proving with an old preparation.
+A verified proof contains public effects and proof bytes. It is not a signature or receipt. Before submission, the chain adapter must recheck freshness and encode those exact effects. If submission times out, reconcile the transaction separately; never reuse the proof preparation.
 
 ## Sensitive Transport
 
@@ -138,9 +130,7 @@ be fully erased. No full secure-memory guarantee is made.
 
 `privacy_prover_v2_go_v0_6_1.json` is generated from the exact tag. It verifies PI23, owner intent,
 schema hashes, secret-field order/count, gnark binary encoding and HTTP JSON against Go APIs.
-Its proof is canonically framed **but not a valid audit proof**, and its VK bytes are checksum-only
-test data. Test verifier stubs are explicitly test-only. The old shape-only mock is not reused as
-valid semantic or proving evidence.
+Use this fixture for wire-format tests only. It contains a correctly framed but mathematically invalid proof and checksum-only test keys. Use the [Groth16 vectors](NATIVE_PROOF_VERIFICATION.md) to test proof validity.
 
 ```sh
 bash tools/generate-prover-v2-fixture.sh /path/to/clairveil
@@ -154,10 +144,4 @@ constraint relations. This is a relation check, not trusted-setup/proving/pairin
 bash tools/generate-prover-v2-fixture.sh /path/to/clairveil /absolute/path/to/clairveil-android/clairveil/build/v2-witness-checks
 ```
 
-Neither helper modifies the upstream checkout. AAR consumers do not need Go or the NDK.
-Building the SDK's native verifier requires Go/NDK, including for ordinary
-local tests. See [native verification](NATIVE_PROOF_VERIFICATION.md) for actual proof fixtures,
-toolchain requirements and remaining production secret-backend/deployment validation.
-
-After replacing this frozen prover fixture, regenerate the dependent Cosmos wire vectors with
-`tools/generate-cosmos-v2-fixture.sh`; they deliberately reuse its exact public effects/envelopes.
+Regenerate the Cosmos wire vectors with `tools/generate-cosmos-v2-fixture.sh` whenever the prover fixture’s public effects or envelopes change.

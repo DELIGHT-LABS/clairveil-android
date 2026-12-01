@@ -43,8 +43,7 @@ nullifier·commitment·disclosure root, 공개 금액·자산·주소 digest와 
 최종 PI23을 만듭니다. Prover가 제공한 public witness를 신뢰하지 않습니다.
 
 Withdraw/transfer/batch는 실제 nonce와 cipher root까지 포함한 최종 `clairveil.audit.field.owner.v1`
-intent를 서명합니다. `AuditOwnerSigner`는 프라이버시 EdDSA 서명용이며 일반 EVM/Cosmos 거래 서명이나
-이전 legacy intent 서명과 다릅니다. Deposit에는 이 owner-intent 서명이 필요 없습니다.
+intent를 서명합니다. `AuditOwnerSigner`는 노트 소유자의 EdDSA 서명을 생성합니다. EVM이나 Cosmos의 거래 서명과는 별개입니다. Deposit에는 이 owner-intent 서명이 필요 없습니다.
 키 보관과 승인 UI는 앱 책임입니다.
 
 `JvmAuditWitnessBuilder`는 선택한 노트·경로와 출력·disclosure blinding을 재사용하고 노트·자산·금액·root
@@ -92,12 +91,7 @@ val verified = session.prove(prepared)
 verified.requireFresh(snapshots.load()) // 실제 체인 제출 직전에도 필요합니다.
 ```
 
-검증기는 선택한 회로, 체크섬을 검증한 VK 바이트, SDK가 만든 gnark public witness와 정규 proof를
-받습니다. 기본 `GnarkAuditProofVerifier`가 실제 로컬 Groth16 검증을 수행하고 교체 port도 유지합니다.
-원격 검증 fallback이나 형식 검사만의 성공은 없습니다.
-`UnverifiedAuditProof`와 `VerifiedAuditProof`를 구분하며 후자는 검증 session만 생성합니다.
-저수준 request·HTTP API를 직접 쓰는 호출자는 `close()`/`use`, 신선도·재시도 정책을 직접 관리해야 하며
-검증 전 응답을 검증 완료 결과처럼 취급하면 안 됩니다.
+검증기는 회로, 인증한 검증키, 지갑이 계산한 공개 입력과 증명을 받습니다. 수학적 검증을 마친 세션만 `VerifiedAuditProof`를 생성합니다. 저수준 HTTP API의 응답은 `UnverifiedAuditProof`이며, 직접 호출했다면 검증·자원 해제·재시도 정책도 호출자의 책임입니다.
 
 Session은 witness 생성 전, Prover 전송 직전, 응답 후, 로컬 검증 후에 namespace·만료를 확인합니다.
 네트워크, 키·epoch, 정확한 manifest와 circuit identity가 같아야 하며 높이는 준비 때보다 뒤로 가면
@@ -106,9 +100,7 @@ Session은 witness 생성 전, Prover 전송 직전, 응답 후, 로컬 검증 �
 필요합니다. 선택적인 신뢰 `beforeWitness` hook도 확보한 시도 안에서 실행하고 이후 신선도를 재검사합니다.
 공통 V2 operation preparer는 이 hook으로 witness 생성 전 입력 전체를 예약하고 예약 rollback을 관리합니다.
 
-성공 결과는 공개 effect·proof일 뿐 서명·방송·영수증이 아닙니다. 후속 체인 어댑터는 제출 전 신선도를
-재검사하고 동일 effect만 인코딩해야 하며 legacy 인코더를 쓰면 안 됩니다. 동일 거래 바이트 재전송·복구는
-제출 계층의 문제이지 이전 준비 객체로 다시 증명해도 된다는 뜻이 아닙니다.
+검증된 증명에는 공개 거래 내용과 증명 바이트가 들어 있습니다. 서명이나 영수증은 아닙니다. 체인 어댑터는 제출 직전에 네트워크·만료 여부를 다시 확인하고 같은 내용을 인코딩해야 합니다. 전송 응답이 끊기면 해당 거래의 결과를 대조하세요. 이미 사용한 증명 준비 객체를 재사용하지 마세요.
 
 ## 민감한 전송
 
@@ -126,9 +118,7 @@ Full witness에는 거래 비밀이 있으므로 명시적으로 신뢰하는 �
 ## 검증
 
 `privacy_prover_v2_go_v0_6_1.json`은 해당 태그 Go API로 PI23, owner intent, schema hash,
-비공개 필드 순서·개수, gnark 바이너리와 HTTP JSON을 대조합니다. 이 파일의 proof는 **정규 프레임일 뿐
-유효한 감사 proof가 아니며**, VK도 체크섬 검사 전용 테스트 데이터입니다. 검증기 stub도 테스트 전용입니다.
-기존 shape-only mock을 유효한 증명 근거로 재사용하지 않습니다.
+비공개 필드 순서·개수, gnark 바이너리와 HTTP JSON을 대조합니다. 이 파일은 인코딩 테스트용입니다. 증명은 형식만 맞고 수학적으로는 유효하지 않으며, 검증키도 체크섬 검사용입니다. 증명의 유효성을 테스트할 때는 [Groth16 기준값](NATIVE_PROOF_VERIFICATION_KR.md)을 사용하세요.
 
 ```sh
 bash tools/generate-prover-v2-fixture.sh /path/to/clairveil
@@ -142,9 +132,4 @@ bash tools/generate-prover-v2-fixture.sh /path/to/clairveil
 bash tools/generate-prover-v2-fixture.sh /path/to/clairveil /absolute/path/to/clairveil-android/clairveil/build/v2-witness-checks
 ```
 
-Helper는 upstream checkout을 수정하지 않습니다. AAR 소비자에게 Go는 필요 없지만 SDK 자체의 native
-검증기 빌드와 로컬 테스트에는 Go/NDK가 필요합니다. 실제 proof fixture, toolchain과 남은 운영용 비밀
-backend·배포 검증은 [native 검증 문서](NATIVE_PROOF_VERIFICATION_KR.md)를 참고하세요.
-
-고정 prover fixture를 교체하면 `tools/generate-cosmos-v2-fixture.sh`로 의존하는 Cosmos wire 기준값도
-다시 생성해야 합니다. 동일한 공개 effect/envelope를 의도적으로 재사용합니다.
+증명 기준값의 공개 거래 내용이나 감사 봉투를 바꾸면 `tools/generate-cosmos-v2-fixture.sh`로 Cosmos 거래 인코딩 기준값도 다시 만드세요.

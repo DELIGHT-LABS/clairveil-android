@@ -28,8 +28,7 @@
 
 `privacy-fixed-v2`는 binary version 2, unsigned 16바이트 금액, canonical BN254 Fr 필드,
 항등원이 아닌 prime-subgroup 공개키, 최대 128바이트의 올바른 UTF-8 memo와 0 padding을 사용합니다.
-이전 domain/version, reserved bit, 추가 바이트, 잘못된 공개키, 비정규 필드 표현을 거부합니다.
-V1이나 JSON decoder로 자동 fallback하지 않으며 과거 runtime 경로는 제거했습니다.
+알 수 없는 도메인이나 버전, 예약 비트, 뒤에 붙은 바이트, 잘못된 공개키, 비정규 필드 표현은 거부합니다.
 
 `V2NoteCipher.recover`는 소유자, 예상 commitment, output index에 묶인 transfer view tag까지
 검사합니다. 복호화 성공은 체인 포함 여부나 미사용 증거가 아닙니다.
@@ -62,8 +61,7 @@ principal 일치도 강제합니다. 수수료 납부자가 principal을 대체�
 
 ## 필수 감사 Suite 2
 
-필수 감사는 예전 출력별 ECIES audit disclosure가 아닙니다. 거래 전체를 대상으로 하는 Suite 2
-필드 암호이며, 암호문 root가 proof의 public input에 포함됩니다.
+Suite 2 감사 봉투 하나가 거래 전체를 다룹니다. 감사 암호문의 루트는 증명의 공개 입력에 포함됩니다.
 
 - `AuditKeyV2`: 64바이트 공개키와 suite에 묶인 key ID를 검사합니다.
 - `AuditContextV2`: PI0..20, 정수 범위, 거래 종류/입출력 수, key ID를 검사합니다.
@@ -84,19 +82,11 @@ principal 일치도 강제합니다. 수수료 납부자가 principal을 대체�
   metadata/shape이며 proof 검증이 아닙니다. Registry 신뢰, 활성/만료 여부, 체인 정책은
   context 생성 전 검증된 runtime 설정으로 확인해야 합니다.
 
-`AuditFieldCipher.developmentJvm()`은 명시적인 **개발/conformance 전용**입니다.
-Poseidon2, SAFE 순서, 암복호화는 Go 고정 벡터와 일치하지만 JVM `BigInteger` 필드/곡선 연산은
-variable-time입니다. 어떤 client도 이를 기본 선택하지 않습니다.
-운영용 감사 기능에는 검토된 constant-time native provider가 필요하며 현재 SDK에는 포함되지 않습니다.
-재사용한 JVM ECIES/키 파생 역시 upstream native constant-time/secure-memory 조건을 만족한다고
-주장하지 않습니다. `close()`는 소유한 byte array만 지우며 immutable 숫자, export된 복사본,
-JVM 전체 메모리를 지우지는 못합니다. 이번 작업은 secure-memory나 `v0.6.1` 운영 준비 완료 선언이 아닙니다.
+`AuditFieldCipher.developmentJvm()`은 개발·규격 테스트용입니다. JVM에서의 필드·곡선 연산 시간은 입력에 따라 달라집니다. 운영 환경에서는 검토된 상수 시간 암호 구현을 제공하세요. `close()`로 지울 수 있는 것은 소유한 바이트 배열이며, 내보낸 값이나 JVM이 만든 복사본까지 지울 수는 없습니다.
 
 ## Storage 계약
 
-저장 note는 `AUDIT_V2`만 사용하고 legacy serializer·개별 cursor setter는 제거했습니다.
-Note randomness는 과거 rho/blinding 별칭 없이 정규 필드 하나이고 수신자 키는 shielded address에서 가져옵니다.
-Note의 기본 문자열 표현도 비밀 값을 노출하지 않습니다.
+저장할 때는 `AUDIT_V2` 프로필을 사용합니다. 노트에는 난수 필드 하나가 있고 수신자 키는 보호 주소에서 가져옵니다. 복호화한 노트는 로그에 남기지 마세요.
 
 V2 영속 저장에는 **row version 3**인 `StoredNoteRecordCodec`을 사용합니다.
 저장 row version은 binary payload version 2, reservation schema version과 별개입니다.

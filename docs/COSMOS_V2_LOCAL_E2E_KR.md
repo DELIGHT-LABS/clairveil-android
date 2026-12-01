@@ -111,4 +111,4 @@ XML 결과는 `clairveil/build/test-results/cosmosV2LiveE2e/testDebugUnitTest`�
 검증하지만 Room/SQLCipher, 프로세스 간 DB transaction이나 실제 Android 프로세스 종료를 검증하지는 않습니다.
 입력 16개·출력 32개 테스트는 정확성 검증이지 처리량 벤치마크는 아닙니다.
 Relay는 별도 로컬 signer가 검증된 handoff 객체를 제출하는 방식이며, 인증된 네트워크 relay 서버가 아닙니다.
-운영 setup 승인, native 비밀 메모리 보강, EVM 배포 연동과 실기기·minified 실행 검증은 별도입니다.
+기기에서 확인하는 항목은 [테스트 범위](VALIDATION_SUMMARY_KR.md)를 참고하세요.
