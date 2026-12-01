@@ -1,75 +1,30 @@
-# 아키텍처
+# 지갑과 SDK의 역할
 
-## 책임 분리
+[English](ARCHITECTURE.md) · [지갑 연동 가이드](WALLET_API_KR.md) · [패키지 구성](PACKAGE_LAYOUT_KR.md)
+
+진입점은 두 가지입니다. 조회용 객체는 체인을 읽고 계정의 로컬 노트를 갱신합니다. 거래용 지갑은 조회 기능에 더해, 사용자가 승인할 거래를 **한 건씩** 준비합니다.
+
+| 담당 | 하는 일 |
+| --- | --- |
+| 지갑 앱 | 계정 잠금 해제, 네트워크·신뢰할 증명 서버·수수료 선택, 키 보관, 암호화 저장소, 거래 기록, 승인 화면. 대납을 제공한다면 릴레이 서비스도 연결합니다. |
+| 공통 SDK | 네트워크가 기대한 설정인지 확인하고, 노트를 발견하고, 사용 여부를 확인합니다. 입력을 예약하고 원하는 자금 이동을 구성한 뒤 증명을 기기에서 검증합니다. |
+| Cosmos 또는 EVM 어댑터 | 검증한 자금 이동을 체인 형식에 맞게 인코딩합니다. 지갑의 서명기를 쓰고, 접수와 확정 결과를 확인합니다. EVM에는 실제 배포 규격에 맞는 ABI가 필요합니다. |
+| 노드와 증명 서버 | 노드는 체인 상태를 제공합니다. 신뢰할 증명 서버는 비공개 입력을 받아 증명을 반환할 뿐, 지갑 대신 거래에 서명하지 않습니다. |
+
+## 잔액 조회가 거래 권한은 아닙니다
+
+`ClairveilWalletReader.open(...).refreshBalance(asset)`에는 잠금을 해제한 계정 비밀값과 복호화 구현이 필요하지만 체인 서명기나 증명 서버는 필요 없습니다. 스캔은 노트와 커서를 함께 저장합니다. 노트가 미사용인지는 체인의 nullifier 조회 결과로 확인합니다. 노드가 주는 체인 상태를 신뢰하는 방식이지 라이트 클라이언트는 아닙니다.
+
+## 승인 한 번에 거래 한 건
 
 ```text
-앱 지갑
-  키 보관 / 승인 / 암호화 DB / 영속 journal / fee 정책 / relay 서비스
-       |
-Cosmos client 또는 EVM client
-       |
-ClairveilWallet (ClairveilWalletReader도 구현)
-  refreshBalance / 한 거래 준비
-       |
-공통 V2 runtime + scan + 입력 선택 + 예약 + proof 준비
-       |
-신뢰한 비밀 연산 backend -> 단일 신뢰 Prover -> 내장 Groth16 검증
-       |
-검증 완료 immutable 공개 effect
-       |
-Cosmos V2 submitter 또는 검토된 EVM V2 ABI submitter
-       |
-앱 체인 signer -> 시도 영속 기록 -> 방송 -> 접수 영속 기록
-       |
-검증된 scan/nullifier 증거 -> 예약 대조
+준비 → 증명 검증 → 사용자 확인 → 서명 → 시도 기록 → 전송 → 확정 → 스캔
 ```
 
-이 라이브러리는 지갑용 SDK입니다. DApp, custody daemon, DB 제품이나 범용 체인 지갑이 아닙니다.
-조회 화면은 `ClairveilWalletReader.open`으로 signer·Prover·ABI 없이 같은 스캔 로직에 연결합니다. 정밀 제어용 `synchronize`와 `inventory`도 유지합니다. 준비된 거래 기록과 서명 후 실제 방송 시도 기록은 구분합니다.
-백그라운드 서명, 특정 endpoint, 기본 chain ID, relay 서버나 자동 거래 반복을 제공하지 않습니다.
+사용자 확인 화면을 띄울 때는 **이미** 증명 서버로 비공개 입력이 전송됐으므로, 앱은 준비 단계 전에도 동의를 받아야 합니다. 기기의 네이티브 검증기가 받는 것은 공개 입력·증명·검증키뿐입니다. 비밀값을 다루는 구현까지 대체하지는 않으며 기본 JVM 비밀 연산 구현은 개발용입니다.
 
-## 계층
+승인은 잔돈을 포함한 **현재 단계의 출력**에만 적용됩니다. 0원 노트 생성이나 노트 합치기는 사용자가 수수료를 내는 별도 거래입니다. 릴레이어는 최종 출금만 대납합니다. 응답이 끊기면 로컬 제출 기록과 체인 증거를 대조할 때까지 예약을 유지하고, 다시 서명해서 재시도하지 않습니다. [거래 처리 순서](V2_TRANSACTIONS_KR.md) · [복구](WALLET_RECOVERY_KR.md)
 
-- `core`: 현재 note·amount·address·Disclosure·audit 규격과 공개 proof 계약.
-- `query`: 읽기 계약, REST decoder와 인증된 runtime 로딩.
-- `storage`: V2 scan/checkpoint 원자 저장 계약과 엄격한 version-3 평문 row codec. 암호화는 앱 책임.
-- `reservation`: 입력 전체 원자 lifecycle, lease, 방송 식별 정보와 보수적인 복구.
-- `prover`: 정확한 witness/HTTP 계약, 독립 artifact 신뢰 기준과 native 공개 proof 검증.
-- `operation`: 공통 V2 proof-ready·제출·handoff lifecycle.
-- `wallet`: 앱 API와 내부 조립·선택. 체인 어댑터마다 planner를 따로 두지 않음.
-- `cosmos` / `evm`: 체인별 인코딩·simulation·서명·영수증 계약만 담당.
+## 코드를 수정한다면
 
-실행 경로는 V2 하나입니다. V1 writer·codec·proof route와 이벤트·로그 scan fallback을 제거했습니다.
-현재 해시 도메인·커서·회로 ID의 버전 표기는 v0.6.1 프로토콜 바이트 그대로 유지합니다.
-
-## 안전 경계
-
-조회 성공은 설정한 신뢰 provider의 증거이지 light-client 증명이 아닙니다.
-Runtime은 chain/genesis/circuit identity, 감사 키 일정·소유 증명을 대조합니다.
-Spend 준비는 고정 snapshot의 미사용 상태·경로를 확인하고 입력 전체를 원자 예약하며 effect를 고정한 뒤
-witness를 구성하고, 독립적으로 고정한 VK와 PI23으로 반환 proof를 로컬 검증합니다.
-중단·만료·키 교체·namespace 변경은 중간 단계와 제출 직전에도 재확인합니다.
-
-비밀 연산 backend가 요청과 다른 금액·자산·수신자·memo나 Disclosure 정책을 반환해도 그대로 사용하지 않습니다.
-내장 verifier JNI에는 공개 VK·공개 witness·proof만 전달합니다.
-개발용 JVM 비밀 연산 backend는 constant-time 구현이 아니며 자동 기본값으로 선택하지 않습니다.
-
-각 handle은 한 거래입니다. Helper는 유저 signer를 쓰고 최종 withdraw만 relay handoff를 허용합니다.
-방송 전 서명 바이트 식별 정보·예상 hash를, 영수증 조회 전 접수를 영속 기록합니다.
-결과가 불확실하면 대조 전까지 예약을 유지합니다. 영수증만으로 로컬 note를 추가하거나 spent로 바꾸지 않습니다.
-
-## 앱 API
-
-[지갑 연동](WALLET_API_KR.md)의 `client.wallet(...)`, `synchronize()`,
-`prepare*()`, 내용 확인·승인, `submit()` 또는 `discard()`가 기본 흐름입니다.
-저수준 port는 유지하지만 일반 API의 필수 로컬 검증을 생략하는 설정을 추가하지 않습니다.
-
-## 모듈과 상태
-
-현재 단일 모듈/AAR를 유지하고 `verifySdkBoundaries`로 공통 소스와 각 체인을 독립 컴파일합니다.
-Core는 wallet/prover/체인에 의존하지 않고, 한 체인이 다른 체인에 의존하지 않습니다.
-추후 경계를 모듈로 옮기더라도 앱의 사용 흐름은 유지할 수 있습니다.
-
-Cosmos V2 인코더는 구현되어 있습니다. EVM은 인증된 downstream V2 ABI adapter가 필요하며 V1 ABI를 재사용하지 않습니다.
-운영용 private-memory/native 연산, 실제 chain/Prover E2E와 relay 서비스는 별도 작업입니다.
-[검증](VALIDATION_SUMMARY_KR.md)은 실제 proof, lifecycle mock과 live 증거를 구분합니다.
+배포물은 단일 AAR입니다. 공통 코드는 체인 어댑터에 의존하지 않고, Cosmos와 EVM도 서로 의존하지 않습니다. `verifySdkBoundaries`가 이 범위별로 독립 컴파일합니다. 의존 방향은 [모듈 경계](MODULE_DESIGN_KR.md), 실제 테스트한 범위는 [검증 결과](VALIDATION_SUMMARY_KR.md)를 확인하세요.

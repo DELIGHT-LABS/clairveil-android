@@ -1,7 +1,7 @@
 # 지갑 마이그레이션
 
 이전 앱 전용 V1 포팅 안내는 현재 SDK 계약이 아닙니다.
-[지갑 연동·마이그레이션](WALLET_API_KR.md), [Cosmos](COSMOS_SDK_ADAPTER_KR.md),
+[지갑 연동·마이그레이션](WALLET_RECOVERY_KR.md), [Cosmos](COSMOS_SDK_ADAPTER_KR.md),
 [EVM](EVM_PRECOMPILE_KR.md)을 참고하세요.
 
 기존 앱 signer, 암호화 DB, 승인 UI와 fee 정책은 앱이 계속 소유합니다.
