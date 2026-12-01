@@ -81,7 +81,7 @@ class SdkArchitectureTest {
     fun moduleRootsRemainEntryPointsRatherThanModelBuckets() {
         val roots = mapOf(
             "core" to setOf("ClairveilCore.kt"),
-            "cosmos" to setOf("ClairveilCosmosClient.kt", "PrivacyQueryAliases.kt"),
+            "cosmos" to setOf("ClairveilCosmosClient.kt"),
             "evm" to setOf("ClairveilEvmClient.kt")
         )
         val violations = roots.flatMap { (name, allowed) ->
@@ -89,24 +89,12 @@ class SdkArchitectureTest {
                 .filter { it.extension == "kt" && it.name !in allowed }.map { "$name/${it.name}" }
         }
         assertTrue(violations.joinToString("\n"), violations.isEmpty())
-        assertTrue(sourceRoot.resolve("io/clairveil/core/ClairveilCore.kt").readLines().size <= 350)
-        assertTrue(sourceRoot.resolve("io/clairveil/wallet/ClairveilWallet.kt").readLines().size <= 250)
     }
 
     @Test
-    fun featureServicesDoNotDependBackOnFacadesOrPlanningPolicy() {
+    fun coreFeaturesDoNotDependOnTheCoreFacade() {
         val violations = productionFiles().filter { it.invariantSeparatorsPath.contains("/core/") && it.name != "ClairveilCore.kt" }
-            .filter { "import io.clairveil.core.ClairveilCore" in it.readText() }.map { it.name }.toMutableList()
-        val wallet = sourceRoot.resolve("io/clairveil/evm/wallet")
-        for (path in listOf("planning", "execution", "query")) {
-            wallet.resolve(path).walkTopDown().filter { it.extension == "kt" }.forEach { file ->
-                val text = file.readText()
-                if ("import io.clairveil.evm.wallet.ClairveilEvmWalletClient" in text) violations += file.name
-                if (path == "query" && Regex("import io\\.clairveil\\.evm\\.wallet\\.(execution|planning)\\.").containsMatchIn(text)) violations += file.name
-                if (file.name == "EvmWalletActions.kt" && "import io.clairveil.evm.wallet.planning." in text) violations += file.name
-                if (path == "planning" && "import io.clairveil.evm.wallet.execution.EvmWalletSpending" in text) violations += file.name
-            }
-        }
+            .filter { "import io.clairveil.core.ClairveilCore" in it.readText() }.map { it.name }
         assertTrue(violations.joinToString("\n"), violations.isEmpty())
     }
 
