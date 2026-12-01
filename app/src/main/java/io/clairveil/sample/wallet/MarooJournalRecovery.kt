@@ -10,7 +10,9 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 internal suspend fun SampleSession.reconcileMarooHistory(
-    maroo: MarooLocalWallet, history: List<JSONObject>, balance: PrivacyBalanceSnapshot
+    maroo: MarooLocalWallet,
+    history: List<JSONObject>,
+    balance: PrivacyBalanceSnapshot
 ): Boolean {
     val byOperation = reservations.listReservations().groupBy { it.operationId }
     val unspent = balance.notes.filter { it.state == NoteSpendState.VERIFIED_UNSPENT }
@@ -44,8 +46,9 @@ internal suspend fun SampleSession.reconcileMarooHistory(
             expected == null -> "No expected privacy event was saved for this older transaction."
             else -> "Receipt found. The expected Maroo privacy event could not be verified."
         }
-        if (row.optString("status") != outcome.status || row.optLong("height") != outcome.height || row.optString("error") != message)
+        if (row.optString("status") != outcome.status || row.optLong("height") != outcome.height || row.optString("error") != message) {
             journal.status(id, outcome.status, outcome.height, message)
+        }
     }
     return released
 }

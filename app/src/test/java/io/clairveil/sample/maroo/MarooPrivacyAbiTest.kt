@@ -16,7 +16,10 @@ import io.clairveil.evm.rpc.EvmCall
 import org.bouncycastle.jcajce.provider.digest.Keccak
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.Assert.*
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -27,17 +30,25 @@ class MarooPrivacyAbiTest {
     private val fixture = JSONObject(requireNotNull(javaClass.getResourceAsStream("/maroo/deposit-22691117.json")).bufferedReader().use { it.readText() })
     private fun blob(name: String) = Hex.decode(fixture.getString(name))
     private fun field(n: Int) = Bytes32.from(ByteArray(32).also { it[31] = n.toByte() })
-    private val deposit = AuditProofIntent(AuditKind.DEPOSIT, fixture.getLong("expires_at"),
+    private val deposit = AuditProofIntent(
+        AuditKind.DEPOSIT,
+        fixture.getLong("expires_at"),
         outputs = listOf(V2OutputEffect(Bytes32.from(blob("commitment")), blob("ciphertext"))),
-        publicAmount = Amount128.parse(MarooTestnet.HISTORICAL_VALUE), publicAsset = abi.deployment.nativeAsset, principal = Hex.decode(sender))
+        publicAmount = Amount128.parse(MarooTestnet.HISTORICAL_VALUE),
+        publicAsset = abi.deployment.nativeAsset,
+        principal = Hex.decode(sender)
+    )
 
     private fun call(intent: AuditProofIntent) = with(intent) {
         val envelope = blob("envelope").copyOf(kind.envelopeSize)
         envelope[20] = kind.wireValue.toByte()
         envelope[21] = nullifiers.size.toByte()
         envelope[22] = outputs.size.toByte()
-        val audit = AuditAuthorizationV2(Bytes32.from(blob("key_id")), BigInteger.ONE,
-            AuditEnvelopeV2.parse(kind, nullifiers.size, outputs.size, envelope))
+        val audit = AuditAuthorizationV2(
+            Bytes32.from(blob("key_id")),
+            BigInteger.ONE,
+            AuditEnvelopeV2.parse(kind, nullifiers.size, outputs.size, envelope)
+        )
         abi.directCall(this, audit, blob("proof"), sender)
     }
 
@@ -114,8 +125,12 @@ class MarooPrivacyAbiTest {
         val ciphertext = V2EncryptedEnvelope.wrap(V2EnvelopeKind.TRANSFER_NOTE, ByteArray(418)).toByteArray()
         val first = V2OutputEffect(field(3), ciphertext, byteArrayOf(1, 2), selfFullDisclosureDigest = field(5))
         for (kind in listOf(AuditKind.TRANSFER, AuditKind.BATCH_TRANSFER)) {
-            val second = V2OutputEffect(field(4), ciphertext, byteArrayOf(3, 4),
-                selfFullDisclosureDigest = if (kind == AuditKind.BATCH_TRANSFER) field(6) else null)
+            val second = V2OutputEffect(
+                field(4),
+                ciphertext,
+                byteArrayOf(3, 4),
+                selfFullDisclosureDigest = if (kind == AuditKind.BATCH_TRANSFER) field(6) else null
+            )
             val intent = AuditProofIntent(kind, 999, field(7), listOf(field(1), field(2)), listOf(first, second))
             val call = call(intent)
             assertEquals("0", call.valueWei)
@@ -139,8 +154,11 @@ class MarooPrivacyAbiTest {
             assertEquals(999, data.word(base + 128))
             assertArrayEquals(blob("key_id"), data.bytesAt(data.child(base, 5), 0))
             val batch = kind == AuditKind.BATCH_TRANSFER
-            val event = if (batch) "PrivacySingleProofBatchTransfer(address,address,bytes32,bytes,uint8,uint8)"
-                else "PrivacyTransfer(address,address,bytes)"
+            val event = if (batch) {
+                "PrivacySingleProofBatchTransfer(address,address,bytes32,bytes,uint8,uint8)"
+            } else {
+                "PrivacyTransfer(address,address,bytes)"
+            }
             val indexed = if (batch) listOf(Keccak.Digest256().digest(data)) else emptyList()
             val head = if (batch) wordHex(96) + wordHex(2) + wordHex(2) else wordHex(32)
             testReceipt(intent, call, event, indexed, head + wordHex(32) + field(7).toHex())
@@ -149,8 +167,15 @@ class MarooPrivacyAbiTest {
 
     @Test fun withdrawalBindsNativeDenomAndRecipientIndependentlyOfPayer() {
         val recipient = ByteArray(20) { 7 }
-        val intent = AuditProofIntent(AuditKind.WITHDRAW, 999, field(7), listOf(field(1)),
-            publicAmount = Amount128.parse("123"), publicAsset = abi.deployment.nativeAsset, principal = recipient)
+        val intent = AuditProofIntent(
+            AuditKind.WITHDRAW,
+            999,
+            field(7),
+            listOf(field(1)),
+            publicAmount = Amount128.parse("123"),
+            publicAsset = abi.deployment.nativeAsset,
+            principal = recipient
+        )
         val call = call(intent)
         val data = call.data
         assertEquals("0", call.valueWei)
@@ -160,8 +185,13 @@ class MarooPrivacyAbiTest {
         assertArrayEquals(ByteArray(12) + recipient, data.copyOfRange(base + 128, base + 160))
         assertArrayEquals(field(1).toByteArray(), data.bytesAt(base, 2))
         val amount = "123atokrw".encodeToByteArray()
-        testReceipt(intent, call, "PrivacyWithdraw(address,address,address,string)", listOf(ByteArray(12) + recipient),
-            wordHex(32) + wordHex(amount.size) + Hex.encode(amount).padEnd(64, '0'))
+        testReceipt(
+            intent,
+            call,
+            "PrivacyWithdraw(address,address,address,string)",
+            listOf(ByteArray(12) + recipient),
+            wordHex(32) + wordHex(amount.size) + Hex.encode(amount).padEnd(64, '0')
+        )
     }
 
     private fun wordHex(n: Int) = n.toString(16).padStart(64, '0')
@@ -190,8 +220,10 @@ class MarooPrivacyAbiTest {
         val circuits = JSONArray()
         val keys = JSONObject()
         for (c in identity.circuits) {
-            circuits.put(JSONObject().put("circuit_id", c.circuitId)
-                .put("public_input_schema_sha256", c.publicInputSchemaSha256).put("verifying_key_sha256", "11".repeat(32)))
+            circuits.put(
+                JSONObject().put("circuit_id", c.circuitId)
+                    .put("public_input_schema_sha256", c.publicInputSchemaSha256).put("verifying_key_sha256", "11".repeat(32))
+            )
             keys.put(c.circuitId, "AQ==")
         }
         val other = JSONObject().put("schema_version", identity.schemaVersion).put("circuit_set_id", identity.circuitSetId)

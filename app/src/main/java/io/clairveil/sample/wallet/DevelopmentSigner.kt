@@ -8,7 +8,6 @@ import io.clairveil.core.encoding.Bech32
 import io.clairveil.core.encoding.Hex
 import io.clairveil.cosmos.signing.CosmosClairveilSigner
 import io.clairveil.sample.data.SampleCrypto
-import java.math.BigInteger
 import org.bouncycastle.crypto.digests.RIPEMD160Digest
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.ec.CustomNamedCurves
@@ -17,6 +16,7 @@ import org.bouncycastle.crypto.params.ECPrivateKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.HMacDSAKCalculator
 import org.bouncycastle.math.ec.ECAlgorithms
+import java.math.BigInteger
 
 /** App-owned disposable key signer. Never use these JVM private-key operations for production custody. */
 internal class DevelopmentSigner(private val key: SecretBytes32) : CosmosClairveilSigner, AutoCloseable {
@@ -46,7 +46,10 @@ internal class DevelopmentSigner(private val key: SecretBytes32) : CosmosClairve
         val s = minOf(originalS, curve.n - originalS)
         // Recover the nonce point from sR = zG + rQ, using the normalized s.
         val point = ECAlgorithms.sumOfTwoMultiplies(
-            curve.g, BigInteger(1, hash), curve.curve.decodePoint(pub), r
+            curve.g,
+            BigInteger(1, hash),
+            curve.curve.decodePoint(pub),
+            r
         ).multiply(s.modInverse(curve.n)).normalize()
         require(point.affineXCoord.toBigInteger() == r)
         fixed(r) + fixed(s) + byteArrayOf(if (point.affineYCoord.testBitZero()) 1 else 0)

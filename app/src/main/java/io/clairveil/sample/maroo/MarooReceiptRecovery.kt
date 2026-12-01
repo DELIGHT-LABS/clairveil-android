@@ -18,13 +18,17 @@ internal fun MarooPrivacyAbi.classifyReceipt(hash: String, payer: String, expect
     val height = block.substring(2).toLong(16)
     val status = when (receipt.getString("status")) {
         "0x0" -> "failed_on_chain"
-        "0x1" -> if (expectedEvent == null) "included_unverified" else try {
-            validateExpectedEvent(expectedEvent, receipt)
-            "confirmed"
-        } catch (_: IllegalArgumentException) {
+        "0x1" -> if (expectedEvent == null) {
             "included_unverified"
-        } catch (_: JSONException) {
-            "included_unverified"
+        } else {
+            try {
+                validateExpectedEvent(expectedEvent, receipt)
+                "confirmed"
+            } catch (_: IllegalArgumentException) {
+                "included_unverified"
+            } catch (_: JSONException) {
+                "included_unverified"
+            }
         }
         else -> error("Unrecognized EVM receipt status")
     }
@@ -41,16 +45,27 @@ internal suspend fun releaseRevertedInputs(
 ): Boolean {
     if (outcome.status != "failed_on_chain" || checkedHeight < outcome.height || records.isEmpty()) return false
     if (!records.all {
-            it.status in setOf(NoteReservationStatus.SUBMITTED, NoteReservationStatus.UNKNOWN) &&
-                it.submittedTxHash.equals(outcome.hash, true) && it.noteId in verifiedUnspentNoteIds
-        }) return false
+        it.status in setOf(NoteReservationStatus.SUBMITTED, NoteReservationStatus.UNKNOWN) &&
+            it.submittedTxHash.equals(outcome.hash, true) && it.noteId in verifiedUnspentNoteIds
+    }
+    ) {
+        return false
+    }
     val evidence = mapOf(
-        "nullifier_unspent_confirmed" to "true", "tx_absent_or_failed_confirmed" to "true",
-        "checked_height" to checkedHeight.toString(), "tx_hash_checked" to outcome.hash
+        "nullifier_unspent_confirmed" to "true",
+        "tx_absent_or_failed_confirmed" to "true",
+        "checked_height" to checkedHeight.toString(),
+        "tx_hash_checked" to outcome.hash
     )
-    store.compareAndSetReservationStatusBatch(records.map {
-        NoteReservationTransition(it.reservationId, it.status, NoteReservationStatus.FAILED,
-            NoteReservationPatch(broadcastInFlight = false, metadata = evidence))
-    })
+    store.compareAndSetReservationStatusBatch(
+        records.map {
+            NoteReservationTransition(
+                it.reservationId,
+                it.status,
+                NoteReservationStatus.FAILED,
+                NoteReservationPatch(broadcastInFlight = false, metadata = evidence)
+            )
+        }
+    )
     return true
 }

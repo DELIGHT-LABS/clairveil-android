@@ -37,7 +37,9 @@ internal class SampleProfile private constructor(val json: JSONObject, val confi
                 try {
                     val address = if (isMarooLocal) signer.evmAddress() else signer.address(config.accountPrefix)
                     require(address == row.getString("address")) { "Development account address mismatch" }
-                    val material = if (isMarooLocal) signer.marooMaterial() else {
+                    val material = if (isMarooLocal) {
+                        signer.marooMaterial()
+                    } else {
                         val pub = signer.publicKey()
                         val signature = signer.signRootMessage(ClairveilCosmosAccounts.rootSigningMessageForPublicKey(pub, config.accountPrefix))
                         try { ClairveilCosmosAccounts.deriveFromRootSignature(pub, signature, config.accountPrefix, config.shieldedAddressPrefix, config.chainId) } finally { signature.fill(0) }

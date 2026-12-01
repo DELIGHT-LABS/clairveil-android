@@ -23,7 +23,11 @@ import java.math.BigInteger
 internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainId: Long, chain: String) : EvmV2AbiAdapter {
     override val abiId = "@maroo-chain/contracts@0.1.0/IPrivacy"
     val deployment = EvmPrivacyDeployment(
-        evmChainId, chain, "0x100000000000000000000000000000000000000b", abiId, asset.toFieldBytes()
+        evmChainId,
+        chain,
+        "0x100000000000000000000000000000000000000b",
+        abiId,
+        asset.toFieldBytes()
     )
     companion object {
         val testnet = MarooPrivacyAbi(AssetId("atokrw"), 450815L, "maroo-testnet-1")
@@ -40,8 +44,10 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
 
     internal fun directCall(intent: AuditProofIntent, authorization: AuditAuthorizationV2, proof: ByteArray, sender: String): EvmCall {
         val payer = ClairveilEvmAddressCodec.evmAddressBytes(sender)
-        require(authorization.envelope.kind == intent.kind && authorization.envelope.inputCount == intent.nullifiers.size &&
-            authorization.envelope.outputCount == intent.outputs.size) { "Audit envelope does not match the request" }
+        require(
+            authorization.envelope.kind == intent.kind && authorization.envelope.inputCount == intent.nullifiers.size &&
+                authorization.envelope.outputCount == intent.outputs.size
+        ) { "Audit envelope does not match the request" }
         val audit = tuple(bytes(authorization.keyId), number(authorization.epoch), bytes(authorization.envelope.toByteArray()))
         val expiry = number(intent.expiresAtUnix)
         val signature: String
@@ -57,14 +63,27 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
             AuditKind.WITHDRAW -> {
                 require(intent.publicAsset == deployment.nativeAsset)
                 signature = "withdraw((bytes,bytes,bytes,string,address,uint64,$AUDIT))"
-                request = tuple(bytes(proof), bytes(intent.merkleRoot), bytes(intent.nullifiers.single()),
-                    coin(intent), address(intent.principal), expiry, audit)
+                request = tuple(
+                    bytes(proof),
+                    bytes(intent.merkleRoot),
+                    bytes(intent.nullifiers.single()),
+                    coin(intent),
+                    address(intent.principal),
+                    expiry,
+                    audit
+                )
             }
             AuditKind.TRANSFER, AuditKind.BATCH_TRANSFER -> {
                 val method = if (intent.kind == AuditKind.TRANSFER) "transfer" else "singleProofBatchTransfer"
                 signature = "$method($TRANSFER)"
-                request = tuple(bytes(proof), bytes(intent.merkleRoot), array(intent.nullifiers.map { bytes(it) }),
-                    array(intent.outputs.map(::output)), expiry, audit)
+                request = tuple(
+                    bytes(proof),
+                    bytes(intent.merkleRoot),
+                    array(intent.nullifiers.map { bytes(it) }),
+                    array(intent.outputs.map(::output)),
+                    expiry,
+                    audit
+                )
             }
         }
         return EvmCall(deployment.address, value, hash(signature.encodeToByteArray()).copyOf(4) + arguments(listOf(request)))
@@ -124,9 +143,11 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
         }
         requireNotNull(event) { "Expected one matching Maroo privacy event" }
         val observed = event.getJSONArray("topics")
-        require((!event.has("removed") || event.get("removed") == false) && observed.length() == topics.length() &&
-            (0 until topics.length()).all { observed.getString(it).equals(topics.getString(it), true) } &&
-            event.getString("data").equals(expected.getString("data"), true)) { "Maroo event differs from the verified effects" }
+        require(
+            (!event.has("removed") || event.get("removed") == false) && observed.length() == topics.length() &&
+                (0 until topics.length()).all { observed.getString(it).equals(topics.getString(it), true) } &&
+                event.getString("data").equals(expected.getString("data"), true)
+        ) { "Maroo event differs from the verified effects" }
     }
 
     private fun coin(intent: AuditProofIntent) = bytes((requireNotNull(intent.publicAmount).value.toString() + asset.value).encodeToByteArray())
@@ -161,7 +182,9 @@ internal class MarooPrivacyAbi private constructor(val asset: AssetId, evmChainI
             if (value.dynamic) {
                 head.write(number(32L * values.size + tail.size()).data)
                 tail.write(value.data)
-            } else head.write(value.data)
+            } else {
+                head.write(value.data)
+            }
         }
         tail.writeTo(head)
         return head.toByteArray()

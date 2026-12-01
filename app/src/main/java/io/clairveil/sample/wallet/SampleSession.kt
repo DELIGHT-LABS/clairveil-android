@@ -8,12 +8,12 @@ import io.clairveil.prover.v2.AuditProofSnapshotSource
 import io.clairveil.prover.v2.HttpAuditFieldProver
 import io.clairveil.query.rest.JavaNetPrivacyHttpTransport
 import io.clairveil.query.runtime.ClairveilV2RuntimeLoader
-import io.clairveil.sample.maroo.MarooLocalWallet
 import io.clairveil.sample.data.SampleCrypto
 import io.clairveil.sample.data.SampleDatabase
 import io.clairveil.sample.data.SampleJournal
 import io.clairveil.sample.data.SqliteNoteStore
 import io.clairveil.sample.data.SqliteReservationStore
+import io.clairveil.sample.maroo.MarooLocalWallet
 import io.clairveil.storage.PrivacyNoteScope
 import io.clairveil.wallet.ClairveilProving
 import io.clairveil.wallet.ClairveilReservationIndex

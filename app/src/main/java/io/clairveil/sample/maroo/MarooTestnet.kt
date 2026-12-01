@@ -42,10 +42,17 @@ internal object MarooTestnet {
         AuditFieldCircuit.BATCH_TRANSFER to "098b563e4a6520b2e1ff43fc88fa0321e6c270794e08125ae83e9f72bd9f07bb"
     )
     val trust = V2RuntimeTrust(
-        deployment.privacyChainId, Bytes32.from(Base64.decode("AH3h3Sop9l39lOsgUUMypJV65En0TE061r0e5EsEKFs=")), 22614557L,
-        CircuitSetIdentity("v1", AuditContextV2.CIRCUIT_SET_ID, "BN254", AuditFieldCircuit.entries.map {
-            CircuitIdentity(it.circuitId, vkHashes.getValue(it), it.publicInputSchemaSha256)
-        })
+        deployment.privacyChainId,
+        Bytes32.from(Base64.decode("AH3h3Sop9l39lOsgUUMypJV65En0TE061r0e5EsEKFs=")),
+        22614557L,
+        CircuitSetIdentity(
+            "v1",
+            AuditContextV2.CIRCUIT_SET_ID,
+            "BN254",
+            AuditFieldCircuit.entries.map {
+                CircuitIdentity(it.circuitId, vkHashes.getValue(it), it.publicInputSchemaSha256)
+            }
+        )
     )
 
     const val HISTORICAL_HASH = "0xa5a31130d2abc491cff263887ca7687a99a629a7e8974da36e532e151dc26782"
@@ -66,7 +73,10 @@ internal object MarooTestnet {
 
     /** The app imports public verifier files. Proving keys stay on the operator's prover. */
     class SimulationProfile private constructor(
-        val sender: String, val amount: Amount128, val proverOrigin: String, val artifacts: AuditVerifierArtifacts,
+        val sender: String,
+        val amount: Amount128,
+        val proverOrigin: String,
+        val artifacts: AuditVerifierArtifacts,
         val prover: HttpAuditFieldProver
     ) {
         companion object {
@@ -79,11 +89,19 @@ internal object MarooTestnet {
                 val amount = Amount128.parse(json.getString("amount_atokrw"))
                 val origin = json.getString("prover_origin").trimEnd('/')
                 val keys = json.getJSONObject("verifying_keys")
-                val artifacts = AuditVerifierArtifacts.load(Base64.decode(json.getString("manifest_base64")), trust.circuitIdentity,
-                    AuditFieldCircuit.entries.associateWith { Base64.decode(keys.getString(it.circuitId)) }, allowDevelopmentArtifacts = true)
-                val token = if (json.has("prover_token")) json.getString("prover_token").also {
-                    require(it.isNotBlank() && it.all { ch -> ch.code in 33..126 }) { "Invalid prover token" }
-                } else null
+                val artifacts = AuditVerifierArtifacts.load(
+                    Base64.decode(json.getString("manifest_base64")),
+                    trust.circuitIdentity,
+                    AuditFieldCircuit.entries.associateWith { Base64.decode(keys.getString(it.circuitId)) },
+                    allowDevelopmentArtifacts = true
+                )
+                val token = if (json.has("prover_token")) {
+                    json.getString("prover_token").also {
+                        require(it.isNotBlank() && it.all { ch -> ch.code in 33..126 }) { "Invalid prover token" }
+                    }
+                } else {
+                    null
+                }
                 val prover = HttpAuditFieldProver(origin, authTokenProvider = { token }, timeoutMillis = 600000)
                 return SimulationProfile(sender, amount, origin, artifacts, prover)
             }
@@ -100,8 +118,11 @@ internal object MarooTestnet {
         require(rpc.getChainId() == deployment.evmChainId && signer.chainId() == deployment.evmChainId) { "Unexpected EVM network" }
         require(signer.address().equals(profile.sender, true)) { "EVM signer differs from simulation sender" }
         require(rpc.getBalanceWei(profile.sender) >= profile.amount.value) { "Sender has insufficient testnet balance for this simulation" }
-        val proving = ClairveilProving(profile.prover,
-            profile.artifacts, JvmClairveilCryptography.forDevelopmentOnly())
+        val proving = ClairveilProving(
+            profile.prover,
+            profile.artifacts,
+            JvmClairveilCryptography.forDevelopmentOnly()
+        )
         val key = SampleCrypto.randomBytes(32)
         val storage = try {
             ClairveilStorage(InMemoryClairveilNoteStore(), InMemoryClairveilNoteReservationStore(), key) { PrivacySubmissionObserver.untracked }
