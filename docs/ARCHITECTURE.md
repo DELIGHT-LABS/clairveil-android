@@ -1,6 +1,6 @@
 # How the wallet SDK fits together
 
-[한국어](ARCHITECTURE_KR.md) · [Wallet guide](WALLET_API.md) · [Package map](PACKAGE_LAYOUT.md)
+[한국어](ARCHITECTURE_KR.md) · [Wallet guide](WALLET_API.md)
 
 The wallet API has two paths. A reader observes the chain and updates the account's local notes. A spending wallet is also a reader, with the extra ability to prepare **one** transaction for approval.
 
@@ -27,4 +27,15 @@ An approval covers the actual outputs of the step, including change. A zero note
 
 ## Where to change the code
 
-The SDK ships one AAR. Shared code cannot depend on either chain adapter, and Cosmos and EVM do not depend on one another. `verifySdkBoundaries` compiles these source sets independently. See [module boundaries](MODULE_DESIGN.md) for the dependency rules and [validation](VALIDATION_SUMMARY.md) for what has actually been tested.
+The SDK ships one AAR from `:clairveil`. Start in the package that owns the behavior:
+
+| Package | Owns |
+| --- | --- |
+| `core` | Accounts, amounts, note and Disclosure formats, audit encryption and protocol rules. No network or database. |
+| `query` · `storage` | Pinned chain reads and scans; the note store commits recovered notes and their cursor together. |
+| `reservation` · `operation` | Reserve inputs, record submission and reconcile an uncertain result. |
+| `prover` | Prepare a witness and verify the returned proof. The public-data verifier lives in `clairveil/native/auditverifier`. |
+| `wallet` | Compose those services into the reader and the spending API. |
+| `cosmos` · `evm` | Adapt chain-specific signing and submission to the same wallet contract. Neither depends on the other. |
+
+Dependencies point inward: adapters use the wallet, the wallet uses shared services, and those services use core types. Run `./gradlew :clairveil:verifySdkBoundaries` to compile the shared code without either adapter and then each adapter independently. See [validation](VALIDATION_SUMMARY.md) for behavioral and device coverage.

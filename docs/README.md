@@ -23,4 +23,4 @@ Building a wallet? Start with [Wallet integration](WALLET_API.md). The pages bel
 
 ### Maintaining the SDK
 
-[Architecture](ARCHITECTURE.md) explains ownership, [package layout](PACKAGE_LAYOUT.md) locates the code, and [module boundaries](MODULE_DESIGN.md) describes possible future extraction. [Secure memory](SECURE_MEMORY_FUTURE_WORK.md) is planned work, not a shipped backend. The [v0.4.0 work split, Korean](REMAINING_WORK_SPLIT_KR.md) is historical, not an integration guide.
+[Architecture](ARCHITECTURE.md) maps each responsibility to its package and explains how the chain adapters stay independent. [Secure memory](SECURE_MEMORY_FUTURE_WORK.md) is planned work, not a shipped backend.

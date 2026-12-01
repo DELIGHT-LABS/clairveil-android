@@ -4,8 +4,6 @@
 
 One Android library (`:clairveil`) contains the wallet, Cosmos and EVM APIs. The example `:app` is not published. When consuming the AAR through Maven, the app needs neither Go nor the Android NDK.
 
-**Remote distribution: JitPack (planned).** The first Android release tag is `v0.1.0`. No remote coordinate is advertised until a clean consumer resolves the tagged AAR from JitPack. The local procedure below works before that release; it does not publish to JitPack or Maven Central.
-
 ## Install from a checkout
 
 1. In the SDK checkout, use JDK 17, Android SDK 36, NDK `27.0.12077973` and a compatible Go toolchain (the native module declares `go 1.25.13`). Install the library into your **local** Maven repository:
@@ -52,4 +50,4 @@ R8 consumes the library's rules. Keep the JNI entry-point names; do not add a bl
 ./gradlew :clairveil:assembleRelease :clairveil:verifyReleaseNotices
 ```
 
-`verifyAuditVerifierBinaries` checks the JNI export and 16 KB ELF alignment for all four ABIs. It is not a test on a 16 KB-page device. See [native verification](NATIVE_PROOF_VERIFICATION.md) and [validation scope](VALIDATION_SUMMARY.md) before making deployment claims.
+`verifyAuditVerifierBinaries` checks the JNI export and 16 KB ELF alignment for all four ABIs. It is not a test on a 16 KB-page device. See [native verification](NATIVE_PROOF_VERIFICATION.md) and [validation scope](VALIDATION_SUMMARY.md) for device-specific coverage.

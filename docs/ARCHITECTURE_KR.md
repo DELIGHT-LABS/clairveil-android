@@ -1,6 +1,6 @@
 # 지갑과 SDK의 역할
 
-[English](ARCHITECTURE.md) · [지갑 연동 가이드](WALLET_API_KR.md) · [패키지 구성](PACKAGE_LAYOUT_KR.md)
+[English](ARCHITECTURE.md) · [지갑 연동 가이드](WALLET_API_KR.md)
 
 진입점은 두 가지입니다. 조회용 객체는 체인을 읽고 계정의 로컬 노트를 갱신합니다. 거래용 지갑은 조회 기능에 더해, 사용자가 승인할 거래를 **한 건씩** 준비합니다.
 
@@ -27,4 +27,15 @@
 
 ## 코드를 수정한다면
 
-배포물은 단일 AAR입니다. 공통 코드는 체인 어댑터에 의존하지 않고, Cosmos와 EVM도 서로 의존하지 않습니다. `verifySdkBoundaries`가 이 범위별로 독립 컴파일합니다. 의존 방향은 [모듈 경계](MODULE_DESIGN_KR.md), 실제 테스트한 범위는 [검증 결과](VALIDATION_SUMMARY_KR.md)를 확인하세요.
+`:clairveil` 모듈 하나를 AAR 하나로 배포합니다. 수정할 기능에 따라 아래 패키지부터 보면 됩니다.
+
+| 패키지 | 담당하는 일 |
+| --- | --- |
+| `core` | 계정, 금액, 노트와 선택적 공개 형식, 감사 암호화 등 프로토콜 규칙. 네트워크나 DB에 의존하지 않습니다. |
+| `query` · `storage` | 신뢰 설정에 맞춰 체인을 조회하고 스캔합니다. 복구한 노트와 다음 스캔 위치는 함께 저장합니다. |
+| `reservation` · `operation` | 입력 노트를 예약하고, 제출을 기록하고, 결과가 불분명한 거래를 체인과 대조합니다. |
+| `prover` | 증명 입력을 준비하고 반환된 증명을 검증합니다. 공개 데이터만 받는 네이티브 검증기는 `clairveil/native/auditverifier`에 있습니다. |
+| `wallet` | 공통 기능을 조합해 앱이 호출하는 조회·거래 API를 제공합니다. |
+| `cosmos` · `evm` | 같은 지갑 API를 체인별 서명·제출 방식에 연결합니다. 두 어댑터는 서로 의존하지 않습니다. |
+
+어댑터는 지갑을, 지갑은 공통 기능을, 공통 기능은 코어 타입을 사용합니다. `./gradlew :clairveil:verifySdkBoundaries`는 어댑터 없이 공통 코드를 컴파일한 다음, 각 어댑터도 독립적으로 컴파일합니다. 동작 및 기기 검증 범위는 [검증 결과](VALIDATION_SUMMARY_KR.md)를 참고하세요.

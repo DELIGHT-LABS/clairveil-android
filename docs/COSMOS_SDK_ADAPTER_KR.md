@@ -1,7 +1,8 @@
-# Cosmos 어댑터
+# Cosmos 서명과 제출
 
-쓰기 대상은 `/clairveil.privacy.v2.MsgDeposit`, `MsgWithdraw`, `MsgTransfer`, `MsgBatchTransfer`뿐입니다.
-V1 writer와 deposit proof를 생략하는 설정을 제거했습니다.
+[English](COSMOS_SDK_ADAPTER.md) · [지갑 연동](WALLET_API_KR.md)
+
+지갑의 서명기를 `ClairveilCosmosClient`에 연결합니다. REST 주소, 체인 ID, 주소 접두사, 자산 단위, 수수료와 가스 한도는 앱에서 지정합니다.
 
 ```kotlin
 val config = ClairveilCosmosConfig(
@@ -16,23 +17,14 @@ val client = ClairveilCosmosClient(config, existingWalletSigner)
 val wallet = client.wallet(network, material, storage, proving)
 ```
 
-공통 [지갑 API](WALLET_API_KR.md)를 사용하며 앱에 별도 Cosmos planner/prover 흐름을 만들지 않습니다.
-Signer는 주소·compressed secp256k1 공개 키·SIGN_MODE_DIRECT 서명을 제공합니다.
-SDK는 proof에 고정된 공개 effect를 정확한 TxBody/AuthInfo/SignDoc/TxRaw로 인코딩합니다.
-Fee/gas는 앱 정책이며 회로별 SDK 상수가 아닙니다.
+## 서명
 
-Creator는 실제 체인 signer입니다. Deposit principal은 그 signer와 같아야 하며 relayer로 덮어쓰지 않습니다.
-Withdraw 수신자·금액·자산은 검증된 effect에서 가져오고, 최종 출금은 relayer가 서명·수수료 부담을 할 수 있습니다.
-인코딩 중 transfer/batch effect를 별도 값으로 바꾸지 않습니다.
+서명기는 계정 주소, 압축된 secp256k1 공개키, `SIGN_MODE_DIRECT` 서명을 제공합니다. SDK는 검증된 거래 내용을 `/clairveil.privacy.v2`의 `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer`, `MsgWithdraw` 중 하나로 인코딩합니다. 네 거래 모두 증명이 필요합니다.
 
-서명 전후 runtime·만료·감사 namespace·명시적 미사용 증거를 검사합니다.
-접수 hash는 서명한 TxRaw의 SHA-256과 같아야 하며 영수증 조회 전 영속 기록합니다.
-일치하는 확정 높이와 code=0이 필요하며 쓰기 retry나 V1 fallback은 없습니다.
+입금할 때는 증명에 지정된 금액을 내는 계정이 직접 서명합니다. 출금할 때는 증명이 수신자·금액·자산을 고정하며, 최종 출금 거래에 한해 릴레이어가 서명하고 수수료를 낼 수 있습니다.
 
-`ClairveilCosmosApi`는 공통 V2 조회 API를 확장하고 접수 callback이 있는 방송 구현을 요구합니다.
-일부 조회 URL의 `/clairveil/privacy/v1`은 현재 query 계약이지 V1 거래를 제출해도 된다는 뜻이 아닙니다.
-커스텀 transport는 snapshot-height 조회를 구현해야 합니다.
-[거래](V2_TRANSACTIONS_KR.md)·[검증](VALIDATION_SUMMARY_KR.md)에서 바이트 fixture,
-실제 proof 검증과 실제 체인 E2E를 구분합니다.
-[로컬 E2E](COSMOS_V2_LOCAL_E2E_KR.md)는 실제 노드·Prover에 이 adapter를 연결하고,
-유저 부담 helper와 별도 signer의 최종 relay 출금을 포함합니다.
+## 전송과 확정
+
+어댑터는 서명 전후에 네트워크, 활성 감사 키, 만료 시각, 입력 노트의 사용 여부를 확인합니다. 노드가 반환한 접수 해시와 서명한 `TxRaw`의 SHA-256을 대조하고 **영수증 조회 전에** 기록합니다. 같은 거래가 양수 높이의 블록에 포함되고 `code = 0`이어야 성공입니다. 응답이 끊기면 다시 서명하지 말고 기록한 해시로 결과를 확인하세요.
+
+`ClairveilCosmosApi`를 직접 구현한다면 블록 높이를 고정한 요청과 거래 접수 콜백을 지원해야 합니다. 조회 경로의 `/clairveil/privacy/v1` 접두사는 V2 거래 형식과 별개입니다. [조회 규격](V2_RUNTIME_AND_SCAN_KR.md) · [로컬 노드 실행](COSMOS_V2_LOCAL_E2E_KR.md)

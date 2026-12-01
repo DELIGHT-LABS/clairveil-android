@@ -1,7 +1,8 @@
-# Cosmos Adapter
+# Cosmos signing and submission
 
-The adapter writes only `/clairveil.privacy.v2.MsgDeposit`, `MsgWithdraw`, `MsgTransfer` and `MsgBatchTransfer`.
-V1 writers and the switch to bypass deposit proofs have been removed.
+[한국어](COSMOS_SDK_ADAPTER_KR.md) · [Wallet integration](WALLET_API.md)
+
+Connect the wallet’s existing signer to `ClairveilCosmosClient`. The host supplies the REST origin, chain ID, address prefix, denomination, fee and gas limit.
 
 ```kotlin
 val config = ClairveilCosmosConfig(
@@ -16,23 +17,14 @@ val client = ClairveilCosmosClient(config, existingWalletSigner)
 val wallet = client.wallet(network, material, storage, proving)
 ```
 
-Use the shared [wallet API](WALLET_API.md); do not build a second Cosmos planner/prover flow in the app.
-The signer provides address, compressed secp256k1 public key and SIGN_MODE_DIRECT signature.
-The SDK encodes the exact proof-bound public effect into TxBody/AuthInfo/SignDoc/TxRaw.
-Fees/gas are host policy, not circuit-specific SDK constants.
+## Signing
 
-The creator is the actual chain signer. Deposit principal must equal that signer; a relayer cannot fund a deposit
-by replacing the proof-bound principal. Withdrawal recipient/amount/asset come from the verified effect, while
-a relayer may sign the final withdrawal and pay its gas. Transfer/batch effects cannot be overridden during encoding.
+The signer provides the account address, compressed secp256k1 public key and a `SIGN_MODE_DIRECT` signature. The SDK encodes the verified effects into one of four messages under `/clairveil.privacy.v2`: `MsgDeposit`, `MsgTransfer`, `MsgBatchTransfer` or `MsgWithdraw`. All four require a proof.
 
-Runtime/expiry/audit namespace and explicit unspent evidence are checked before and after signing.
-Acceptance must equal the signed TxRaw SHA-256 and be journaled before receipt polling.
-A committed matching height and code=0 are required. No write retry or V1 fallback exists.
+For a deposit, the signer must be the account funding the proof-bound amount. For a withdrawal, the proof fixes the recipient, amount and asset; a relayer may sign and pay the fee for the final withdrawal.
 
-`ClairveilCosmosApi` extends the common V2 query API and requires acceptance-aware broadcasting.
-Read routes still under `/clairveil/privacy/v1` are current query contracts, not permission to submit V1 messages.
-Custom transports must support snapshot-height queries.
-[Transaction details](V2_TRANSACTIONS.md) and [validation](VALIDATION_SUMMARY.md) distinguish byte fixtures,
-actual proof verification and live-chain E2E.
-The [local E2E harness](COSMOS_V2_LOCAL_E2E.md) runs this adapter against real node/prover processes,
-including user-paid helpers and a separately signed final relay withdrawal.
+## Broadcasting
+
+The adapter checks the network, active audit key, expiry and input spend status before and after signing. It compares the node’s acceptance hash with the SHA-256 of the signed `TxRaw` and records it **before** polling. Confirmation requires a matching committed transaction with a positive height and `code = 0`. On a timeout, reconcile the existing hash; do not sign again.
+
+Custom implementations of `ClairveilCosmosApi` must support height-pinned reads and the acceptance callback. The `/clairveil/privacy/v1` prefix on a read endpoint is independent of the V2 transaction format. [Read contract](V2_RUNTIME_AND_SCAN.md) · [Local node walkthrough](COSMOS_V2_LOCAL_E2E.md)
