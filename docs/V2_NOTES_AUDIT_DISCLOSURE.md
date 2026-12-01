@@ -1,16 +1,16 @@
-# V2 Notes, Audit And Disclosure
+# Notes, audit and optional disclosure
 
-## Status And Boundaries
+[한국어](V2_NOTES_AUDIT_DISCLOSURE_KR.md) · [Wallet guide](WALLET_API.md)
 
-The chain-neutral `core.note.v2`, `core.disclosure.v2`, `core.audit.v2` and `core.transaction.v2` packages implement the fixed payload and audit Suite 2
-contracts of Clairveil `v0.6.1`, peeled commit `fad307abddd0daa1c880f2e423668f5c58a0e578`.
-It does not depend on Cosmos, EVM, a node URL, a prover URL or a database engine.
-The single AAR is unchanged; future chain artifacts can depend on these shared primitives.
+A transfer can produce three different records. They serve different readers:
 
-V2 is the only live SDK path. The [wallet API](WALLET_API.md) assembles these primitives, the
-[V2 prover](V2_PROVER.md), [native verifier](NATIVE_PROOF_VERIFICATION.md) and shared
-[transaction lifecycle](V2_TRANSACTIONS.md). Old note/Disclosure codecs and writers are removed.
-An actual deployment-specific EVM V2 ABI and live-node E2E remain integration work.
+| Record | Why it exists |
+| --- | --- |
+| Encrypted note | The receiving wallet finds and decrypts its payment during a scan. |
+| Mandatory audit envelope | The protocol binds audit information to the active audit key. An app cannot disable this by selecting a private Disclosure policy. |
+| User Disclosure | The sender chooses what payment information to reveal and to whom. Self-view can also let the sender inspect an output later. |
+
+The wallet API assembles the records. The byte formats below matter if you implement storage, decryption or a chain adapter. They apply to Clairveil v0.6.1, Suite 2; Cosmos and EVM use the same formats.
 
 ## Wire Formats
 

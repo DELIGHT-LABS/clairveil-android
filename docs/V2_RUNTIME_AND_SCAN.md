@@ -1,17 +1,15 @@
-# V2 Runtime And Note Synchronization
+# How the wallet finds its notes
 
-## Scope
+[한국어](V2_RUNTIME_AND_SCAN_KR.md) · [Wallet guide](WALLET_API.md) · [Storage and recovery](WALLET_RECOVERY.md)
 
-Reference: Clairveil `v0.6.1`, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`.
-`operation.ClairveilV2Reader` shares one read pipeline between Cosmos and EVM. It depends on
-`core.query.ClairveilV2ReadQueries`, `V2RuntimeSource`, `V2NoteRecoveryProvider` and `ClairveilNoteStore`,
-not a signer, prover, broadcaster, database engine or hardcoded network. REST adapters live in `query`.
+When a screen calls `refreshBalance(asset)`, the SDK:
 
-This is the shared read pipeline of the default [wallet API](WALLET_API.md).
-Use `ClairveilWalletReader.open(...).refreshBalance(asset)` for a wallet screen, or call the same method on an existing spending wallet. One refresh loads one runtime, resumes the cursor, and queries each newly encountered nullifier at most once at that height. It does not issue a second latest-height inventory request. Partial discovery or missing spent evidence never becomes a numeric available total. Only a reader attached to the same reservation store and persistent index key can report `available`.
-V1 writers/codecs and scan fallbacks are removed. Cosmos V2 writes and the explicit downstream EVM V2 adapter
-use the same runtime and reservation boundary. Local Cosmos node/Prover execution is covered by the
-[opt-in E2E harness](COSMOS_V2_LOCAL_E2E.md). Reviewed native secret arithmetic and physical-device E2E remain open.
+1. Checks the configured network and fixes a committed height for this read.
+2. Resumes from the saved **cursor** (scan position), decrypts incoming notes and saves progress atomically.
+3. Checks **nullifiers** (on-chain spend markers) at the same height. A missing answer means “unknown”, never “unspent”.
+4. Subtracts local reservations only when discovery and verification are complete and the account's reservation index is attached. Otherwise `available` is null.
+
+Cosmos and EVM share this pipeline. It needs neither a signer nor a prover, and it does not fall back to earlier event-log scans. The following tables are for implementers of custom query transports and note stores.
 
 ## Trusted Runtime
 

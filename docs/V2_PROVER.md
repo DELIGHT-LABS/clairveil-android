@@ -1,21 +1,12 @@
-# V2 Audit-Field Proof Preparation And Prover
+# What the prover receives and the wallet verifies
 
-## Scope And Status
+[한국어](V2_PROVER_KR.md) · [Wallet guide](WALLET_API.md)
 
-Reference: Clairveil `v0.6.1`, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`.
-`core.proof.v2` constructs the public proof contract. `prover.v2` owns witness serialization,
-artifact validation, trusted-prover transport and the mandatory local-verifier boundary.
-Neither depends on Cosmos/EVM, a database, wallet UI or a particular network endpoint.
+1. The wallet selects notes and fixes the transaction's public effects. The **witness** is the private input needed to prove that this transaction is allowed.
+2. With the user's consent, the SDK sends the witness to **one trusted prover**. A proof verifier on the phone cannot make an untrusted prover safe to use.
+3. The phone checks the returned proof against the intended public effects and the independently pinned verification key. **Only then** can the app approve a separate chain signature.
 
-The default [wallet API](WALLET_API.md) assembles these layers. V1 clients, prover routes and codecs are removed.
-All four circuits, PI23/owner intent, full witness framing, trusted V2 HTTP, exact binding and pinned artifacts
-are implemented. The [bundled Groth16 verifier](NATIVE_PROOF_VERIFICATION.md) is mandatory in the wallet path.
-The lower-level proof session retains an advanced verifier port; do not inject a test stub in a wallet.
-
-[Transactions](V2_TRANSACTIONS.md) share selection/reservation/proving and explicit one-transaction approvals.
-Cosmos V2 encoding and a downstream EVM V2 adapter port are available.
-[Local Cosmos HTTP E2E](COSMOS_V2_LOCAL_E2E.md) exercises actual proving and chain execution.
-A production native secret backend, actual deployment-specific EVM ABI and physical-device validation remain separate.
+The wallet path always uses the [bundled verifier](NATIVE_PROOF_VERIFICATION.md). A test verifier is for isolated tests, not a wallet. The wire details below describe the v0.6.1 development integration; [local Cosmos tests](COSMOS_V2_LOCAL_E2E.md) exercise it with real services.
 
 ## Protocol
 

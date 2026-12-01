@@ -1,23 +1,12 @@
-# V2 Audit-Field 증명 준비와 Prover
+# 증명 서버는 무엇을 받고 지갑은 무엇을 검증하나요?
 
-## 범위와 상태
+[English](V2_PROVER.md) · [지갑 연동](WALLET_API_KR.md)
 
-기준은 Clairveil `v0.6.1`, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`입니다.
-`core.proof.v2`는 공개 증명 계약을 구성하고 `prover.v2`는 witness 직렬화, artifact 검증,
-신뢰할 Prover 통신과 필수 로컬 검증 경계를 담당합니다. Cosmos/EVM, DB, 지갑 UI나 특정 endpoint에
-의존하지 않습니다.
+1. 지갑이 입력 노트를 고르고 이번 거래의 공개 결과를 고정합니다. **비공개 입력(witness)**은 이 거래가 허용된다는 것을 증명하는 데 필요한 데이터입니다.
+2. 사용자 동의를 받고 SDK가 **신뢰한 증명 서버 한 곳**에 비공개 입력을 전송합니다. 기기에 검증기가 있다고 해서 신뢰하지 않는 서버에 보내도 되는 것은 아닙니다.
+3. 기기는 돌아온 증명이 원래 의도한 결과와 일치하는지, 별도로 고정한 검증키로 확인합니다. **그 뒤에야** 앱에서 체인 거래에 대한 별도 서명을 승인할 수 있습니다.
 
-구현 범위는 네 회로 식별 정보, 로컬 PI23·owner intent 생성, 전체 gnark witness 규격, 개발용
-노트 기반 witness 조립기, V2 HTTP, 응답 바인딩, 로컬 VK·manifest 검증과 일회성 증명 lifecycle입니다.
-기본 [지갑 API](WALLET_API_KR.md)가 계층을 조립하며 V1 client·Prover route·codec은 제거했습니다.
-회로 네 종류, PI23/소유자 intent, full witness framing, 신뢰 V2 HTTP, 응답 결합과 artifact 신뢰 기준을 구현했습니다.
-지갑 경로는 [내장 Groth16 검증기](NATIVE_PROOF_VERIFICATION_KR.md)를 필수 사용합니다.
-저수준 proof session의 고급 검증기 port는 유지하지만 실제 지갑에 테스트 stub을 주입하면 안 됩니다.
-
-[거래](V2_TRANSACTIONS_KR.md)는 공통 선택·예약·proving과 한 거래씩 명시적 승인을 제공합니다.
-Cosmos V2 인코더와 downstream EVM V2 adapter port를 제공합니다.
-[로컬 Cosmos HTTP E2E](COSMOS_V2_LOCAL_E2E_KR.md)로 실제 증명 생성·체인 실행을 검증합니다.
-운영용 native 비밀 연산 backend, 배포별 실제 EVM ABI와 실기기 검증은 별도입니다.
+지갑 경로는 항상 [내장 검증기](NATIVE_PROOF_VERIFICATION_KR.md)를 사용합니다. 테스트용 검증기를 지갑에 연결하지 마세요. 아래는 v0.6.1 개발 환경의 통신 규격이며, 실제 서버 검증 방법은 [Cosmos 로컬 테스트](COSMOS_V2_LOCAL_E2E_KR.md)에 있습니다.
 
 ## 규격
 

@@ -1,18 +1,15 @@
-# V2 런타임과 노트 동기화
+# 지갑이 내 노트를 찾는 과정
 
-## 범위
+[English](V2_RUNTIME_AND_SCAN.md) · [지갑 연동](WALLET_API_KR.md) · [저장과 복구](WALLET_RECOVERY_KR.md)
 
-기준은 Clairveil `v0.6.1`, commit `fad307abddd0daa1c880f2e423668f5c58a0e578`입니다.
-`operation.ClairveilV2Reader`는 Cosmos와 EVM의 읽기 흐름을 공유합니다.
-`core.query.ClairveilV2ReadQueries`, `V2RuntimeSource`, `V2NoteRecoveryProvider`,
-`ClairveilNoteStore`에 의존하며 signer, prover, 방송기, DB 엔진이나 고정 네트워크를 포함하지 않습니다.
-REST 구현은 operation 밖의 `query`에 있습니다.
+화면에서 `refreshBalance(asset)`를 부르면 SDK는 다음 순서로 처리합니다.
 
-기본 [지갑 API](WALLET_API_KR.md)의 공통 읽기 경로이며 V1 writer·codec·scan fallback은 제거했습니다.
-홈 화면은 `ClairveilWalletReader.open(...).refreshBalance(asset)` 또는 거래용 월렛의 같은 메서드를 사용합니다. 한 번의 refresh에서 runtime 높이를 한 번만 정하고, 저장된 커서부터 이어서 각 nullifier를 해당 높이에 최대 한 번 조회합니다. 별도로 최신 높이 inventory를 다시 요청하지 않습니다. 스캔 미완료나 사용 여부 미확인을 숫자형 가용액으로 표시하지 않으며, 같은 예약 저장소·영속 index key를 연결해야 `available`을 제공합니다.
-Cosmos V2와 명시적인 downstream EVM V2 adapter도 같은 runtime과 예약 경계를 사용합니다.
-로컬 Cosmos 노드·Prover 실행은 [명시적 E2E 테스트](COSMOS_V2_LOCAL_E2E_KR.md)로 검증합니다.
-검토된 native 비밀 연산과 실기기 E2E는 별도 작업입니다.
+1. 설정한 네트워크가 맞는지 확인하고 이번 조회의 기준이 되는 확정 블록 높이를 고릅니다.
+2. 저장된 **커서**(스캔 위치)부터 읽어 내 노트를 복호화하고, 노트와 진행 위치를 함께 저장합니다.
+3. 같은 높이에서 **nullifier**(이미 쓴 노트를 구별하는 체인 표식)를 확인합니다. 응답이 없다는 건 ‘미사용’이 아니라 ‘모름’입니다.
+4. 스캔과 사용 여부 확인이 끝났고 해당 계정의 예약 인덱스가 있을 때만 예약액을 뺀 잔액을 반환합니다. 그 전에는 `available`이 null입니다.
+
+Cosmos와 EVM 모두 같은 절차를 씁니다. 서명기나 증명 서버는 필요 없고, 이전 방식의 이벤트 로그 스캔으로 대체하지 않습니다. 아래 표는 자체 조회 전송 계층이나 노트 저장소를 구현할 때 참고할 상세 규격입니다.
 
 ## 신뢰할 런타임
 
