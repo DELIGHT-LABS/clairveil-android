@@ -1,16 +1,16 @@
-# V2 노트·감사·Disclosure
+# 노트, 필수 감사, 선택적 공개
 
-## 적용 범위와 경계
+[English](V2_NOTES_AUDIT_DISCLOSURE.md) · [지갑 연동](WALLET_API_KR.md)
 
-체인 중립적인 `core.note.v2`, `core.disclosure.v2`, `core.audit.v2`, `core.transaction.v2`는 Clairveil `v0.6.1`의 고정 payload와 감사 Suite 2
-규격을 구현합니다. 기준 commit은 `fad307abddd0daa1c880f2e423668f5c58a0e578`입니다.
-Cosmos/EVM, 노드/prover URL, DB 엔진에 의존하지 않으며 단일 AAR 배포를 유지합니다.
-향후 체인별 모듈도 이 공통 기능을 참조할 수 있습니다.
+보호 송금에서 만들어지는 기록은 용도와 독자가 다릅니다.
 
-실행 경로는 V2 하나이며 [지갑 API](WALLET_API_KR.md)가 이 primitive,
-[V2 Prover](V2_PROVER_KR.md), [내장 검증기](NATIVE_PROOF_VERIFICATION_KR.md)와
-[공통 거래 lifecycle](V2_TRANSACTIONS_KR.md)을 조립합니다.
-과거 note/Disclosure codec과 writer는 제거했습니다. 실제 배포별 EVM V2 ABI와 노드 E2E는 별도 연동 작업입니다.
+| 기록 | 필요한 이유 |
+| --- | --- |
+| 암호화된 노트 | 받는 지갑이 스캔 중 자기 결제를 찾아 복호화합니다. |
+| 필수 감사 데이터 | 프로토콜이 정한 감사 정보를 현재 감사 키에 묶습니다. 사용자가 비공개를 선택해도 이 부분은 끌 수 없습니다. |
+| 선택적 공개(Disclosure) | 보내는 사람이 어떤 결제 정보를 누구에게 공개할지 정합니다. 본인 열람(self-view)을 켜면 보낸 사람이 나중에 출력을 확인할 수도 있습니다. |
+
+거래를 준비하면 지갑 API가 이 기록들을 구성합니다. 다음 바이트 규격은 저장소·복호화·체인 어댑터를 구현할 때 참고하세요. 기준은 Clairveil v0.6.1, Suite 2이며 Cosmos와 EVM이 공유합니다.
 
 ## 데이터 규격
 
