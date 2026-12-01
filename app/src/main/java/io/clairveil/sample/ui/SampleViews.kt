@@ -25,7 +25,6 @@ internal class SampleViews(val context: Context) {
     val ink = Color.rgb(29, 36, 34)
     val muted = Color.rgb(98, 108, 104)
     val accent = Color.rgb(8, 127, 91)
-    val warning = Color.rgb(153, 86, 12)
     fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
     fun column(): LinearLayout = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     fun row(): LinearLayout = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }

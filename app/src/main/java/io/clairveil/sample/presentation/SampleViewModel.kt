@@ -83,11 +83,6 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
             candidate?.close()
         }
     }
-    fun replayMaroo() = marooCheck("Replaying historical deposit") {
-        MarooTestnet.replayDeposit()
-        "Historical eth_call returned true at block ${MarooTestnet.HISTORICAL_BLOCK - 1}."
-    }
-
     fun simulateMaroo(profile: MarooTestnet.SimulationProfile) = marooCheck("Preparing new Maroo deposit") {
         MarooTestnet.simulateDeposit(profile)
         "New proof verified locally. Maroo eth_call returned true for ${profile.amount} atokrw."

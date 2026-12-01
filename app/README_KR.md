@@ -38,7 +38,7 @@ node tools/maroo-wallet-profile.cjs "$LOCAL_CHAIN_DIR"
 
 ## 마루 테스트넷 입금 확인
 
-**Replay confirmed deposit**은 기록된 호출을 재현합니다. **Simulate new deposit**은 일회용 노트로 새 입금을 시뮬레이션합니다. 어느 쪽도 서명하거나 체인에 새 거래를 보내지 않습니다. 새 입금 시뮬레이션에는 운영자가 제공한 manifest와 일치하는 검증키 네 개, 신뢰할 증명 서버 주소, 송신자의 공개 EVM 주소가 필요합니다.
+**Setup → Simulate new deposit from profile**에서 새 입금 증명을 만들고 테스트넷에서 `eth_call`로 확인합니다. 서명하거나 거래를 전송하지 않습니다. 테스트 자금을 넣은 본인의 일회용 EVM 주소, 운영자가 제공한 manifest와 일치하는 검증키 네 개, 신뢰할 증명 서버 주소를 준비하세요.
 
 ```sh
 node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1
