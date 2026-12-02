@@ -21,7 +21,7 @@ val material = try {
 }
 ```
 
-`signRootMessage`는 정확히 이 바이트에 지갑이 원래 사용한 방식으로 서명해야 합니다. **거래 승인 서명이 아닙니다.** 이 서명 자체가 비밀이므로 로그에 남기지 마세요. 같은 서명을 재현할 수 없는 지갑은 원래 루트를 안전하게 백업하고, 복구 후 보호 주소가 이전과 같은지 확인하세요. EVM에서는 Cosmos 방식 대신 `ClairveilEvmAccounts`를 사용합니다. 지갑을 잠글 때는 `material`을 닫습니다.
+`signRootMessage`는 정확히 이 바이트에 지갑이 원래 사용한 방식으로 서명해야 합니다. **거래 승인 서명이 아닙니다.** 이 서명 자체가 비밀이므로 로그에 남기지 마세요. 같은 서명을 재현할 수 없는 지갑은 원래 루트를 안전하게 백업하고, 복구 후 보호 주소가 이전과 같은지 확인하세요. EVM 지갑을 처음 만들 때 원문 바이트의 Keccak-256 해시에 서명했다면, 압축 공개키와 65바이트 서명으로 `ClairveilEvmAccounts.deriveFromRecoverableRootSignature()`를 호출합니다. personal-sign 서명은 사용할 수 없습니다. 기존에 압축 서명 방식으로 만든 지갑은 `deriveFromRootSignature()`를 유지하세요. 방식을 바꾸면 다른 보호 주소가 만들어집니다. 지갑을 잠글 때는 `material`을 닫습니다.
 
 ## 2. 잔액 표시하기
 
@@ -45,6 +45,8 @@ val snapshot = reader.refreshBalance(asset, maxPages = 20)
 | `snapshot.available != null` | `stateHeight` 시점에 예약분을 뺀 사용 가능 잔액입니다. **값이 실제로 0일 때만 0으로 표시하세요.** |
 
 연결 실패나 다른 체인에 접속한 경우는 오류입니다. 이전 잔액을 유지한다면 최신 값이 아님을 표시하세요. 공개 잔액은 기존 체인 API로 따로 조회합니다. 보호 잔액을 읽는 데 서명기·증명 서버·ABI는 필요 없습니다. [전체 자산 복구와 저장 방식](WALLET_RECOVERY_KR.md)
+
+`snapshot.availableNotes`가 null이 아니면 같은 높이에서 미사용이 확인됐고 예약되지 않은 노트만 들어 있습니다. 이 노트의 금액을 `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)`에 전달해 준비 거래를 미리 표시할 수 있습니다. 미리보기는 노트를 예약하거나 서명·전송하지 않습니다.
 
 ## 3. 기존 서명기와 증명 서버 연결하기
 
@@ -97,3 +99,5 @@ wallet.prepareWithdrawStep(asset, amount, publicRecipient, expiresAtUnix, relaye
 ```
 
 `relay.deliver`는 앱이 연결한 인증된 릴레이 서비스입니다. 준비 거래는 사용자가 서명하고 수수료도 직접 냅니다. 릴레이어는 **마지막 출금만** 서명하고 수수료를 냅니다. 노트를 릴레이어에게 보내는 것이 아닙니다. `handoff()` 후 응답이 끊겨도 서명 권한이 돌아오는 건 아니므로 같은 작업 ID로 결과를 확인하세요. [저장·응답 유실·마이그레이션](WALLET_RECOVERY_KR.md)
+
+릴레이가 `audit-withdraw-v2` JSON을 받는다면 **인계 전에** 승인된 이벤트, 수수료 납부자, 호출 데이터 해시, 재조회할 릴레이 요청 ID를 저장합니다. 사용자 승인 후 `AuditWithdrawV2Artifact.encode(step.handoff(), asset, accountPrefix)`로 만든 바이트만 앱의 인증된 릴레이 연결로 보내고, 사용한 버퍼는 지우세요. 응답이 끊기면 저장한 요청 ID로 조회합니다. 노트·지출 키·증명용 비공개 입력은 릴레이어에게 보내지 않습니다.
