@@ -18,12 +18,12 @@ For a native deposit, `value` must equal the proof-bound amount, the asset must 
 
 Record the expected Keccak-256 hash of the signed bytes and the node’s acceptance before polling. A successful receipt must match the sender and destination **and** pass the ABI’s event checks. Until then, do not credit a note or release reserved inputs.
 
-### IPrivacy V2
+### Receipt recovery
 
-For deployments matching `@maroo-chain/contracts@0.1.0/IPrivacy`, use the bundled adapter for deposit, transfer, batch transfer and withdrawal:
+The Clairveil AAR does not contain a chain-specific ABI. The chain integration owns calldata encoding, event definitions and any history decoder. Implement `RecoverableEvmV2AbiAdapter` on the deployment adapter when a wallet needs to reconcile transactions after restart or relay handoff.
 
 ```kotlin
-val abi = IPrivacyV2Abi(evmChainId, privacyChainId, precompileAddress, AssetId(nativeDenom))
+// abi: RecoverableEvmV2AbiAdapter, supplied by the chain integration
 val client = ClairveilEvmClient(abi.deployment, rpc, signer, abi, queries)
 ```
 
@@ -35,6 +35,6 @@ Before a direct submission, save `abi.expectedEvent(verifiedProof, payer)` in th
 | `REVERTED` | The transaction failed on chain. For direct submissions, follow [input recovery](WALLET_RECOVERY.md#after-restart) before reusing notes. |
 | `INCLUDED_UNVERIFIED` or no matching receipt | Do not display a confirmed payment or release inputs. Keep the journal for reconciliation. |
 
-For sponsored withdrawals, persist `abi.withdrawalCallDigest(proof, payer)` before handoff. Use `abi.inspectRelayedWithdrawalReceipt` with the receipt and calldata retrieved from your node for the **same** returned hash. A relay response or a matching amount alone is not evidence. For history lookup, `abi.decodeHistoryHints(calldata)` extracts commitments and nullifiers without proving ownership, inclusion or spending. These helpers describe IPrivacy V2; other deployments can supply their own ABI adapter.
+For sponsored withdrawals, persist `abi.withdrawalCallDigest(proof, payer)` before handoff. Use `abi.inspectRelayedWithdrawalReceipt` with the receipt and calldata retrieved from your node for the **same** returned hash. A relay response or a matching amount alone is not evidence. The adapter identifies valid withdrawal calls and events. Identifiers extracted from calldata are lookup hints, not evidence of ownership, inclusion or spending.
 
 The [Maroo sample](../app/README.md#maroo-testnet) simulates a deposit without signing. [Transaction lifecycle](V2_TRANSACTIONS.md)
