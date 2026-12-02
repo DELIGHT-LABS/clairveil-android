@@ -21,6 +21,8 @@ The intent hash is not the chain transaction hash. Do not journal decrypted note
 - **Submit or relay timed out:** look up the existing hash or relay operation ID, then reconcile against receipts and nullifiers. Keep inputs reserved while the outcome is unknown. Do not re-sign, resend or treat restart as approval. A final relay export cannot be cancelled by discarding the local handle.
 - **Switching accounts or networks:** stop in-flight work, close owned sensitive material and reopen the correct partition. Never use another account's cursor, reservation index or submission records.
 
+When a **direct** receipt provides `directRevert`, pass it to `reader.refreshBalance(asset).releaseRevertedInputs(reservations, operationId, directRevert)`. Use the original account's reservation store. The SDK checks the chain, receipt height, signed hash and fresh unspent evidence for **every** reserved input. It releases the whole operation or none of it. Do not construct revert evidence from a timeout or a relay response; even one reverted relay attempt cannot revoke an exported proof.
+
 ## Upgrading from older formats
 
 Keep V1 notes, cursors and unresolved journals separate. This SDK does not migrate funds by relabeling rows or by interpreting V1 ciphertext as V2. Use a new V2 partition with authenticated network and artifact settings; reconcile old operations before retiring their stores. When replacing a custom V2 reservation manager, reconcile the old owner and index-key namespace first.

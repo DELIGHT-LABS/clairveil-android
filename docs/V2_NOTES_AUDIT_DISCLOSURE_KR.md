@@ -59,6 +59,8 @@ Commitment와 감사 암호문 root는 V2 PI23/proof 경로에서 결합하고 C
 principal 일치도 강제합니다. 수수료 납부자가 principal을 대체하거나 proof에 암묵적으로 포함되는 것은
 아닙니다. Withdraw는 relayer/creator가 아닌 수신자를 proof에 결합합니다.
 
+송금 화면에서는 `TransferDisclosurePolicy.fromFields(amount, recipient, sender)`로 공개할 항목을 고르고, `TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)`로 수신자 주소의 암호화 키를 사용합니다. 별도 공개 키를 명시적으로 받은 경우에만 기본값을 바꾸세요. SDK가 검증한 스캔 출력에 `ScannedPaymentDisclosure.from(output)`를 적용하면 결제 출력에 선언된 공개 방식과 항목을 얻습니다. 결제 출력이 아니거나 지원하지 않는 선언이면 `null`입니다. 잠금 해제한 계정이 실제 암호문을 열 수 있는지는 `opensFor(material)`로 따로 확인합니다.
+
 ## 필수 감사 Suite 2
 
 Suite 2 감사 봉투 하나가 거래 전체를 다룹니다. 감사 암호문의 루트는 증명의 공개 입력에 포함됩니다.

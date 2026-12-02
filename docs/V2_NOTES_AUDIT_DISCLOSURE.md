@@ -59,6 +59,8 @@ from Aux. The V2 PI23/proof path binds commitments and audit ciphertext roots; t
 also enforces the deposit creator principal. A fee payer is not a replacement principal and is not
 implicitly included in the proof. Withdraw recipient, not its relayer/creator, is proof-bound.
 
+For a wallet form, use `TransferDisclosurePolicy.fromFields(amount, recipient, sender)` and `TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)` to use the recipient’s encryption key. Pass a separate disclosure target only when explicitly supplied. To show an SDK-validated scan result, `ScannedPaymentDisclosure.from(output)` returns the payment’s declared mode and policy or `null` for a non-payment or unsupported declaration. `opensFor(material)` additionally authenticates an encrypted payload for the unlocked account. A declaration alone does not prove that the wallet can read it.
+
 ## Mandatory Audit Suite 2
 
 One Suite 2 envelope covers the entire transaction. Its ciphertext root is part of the proof's public inputs.

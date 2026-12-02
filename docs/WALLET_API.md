@@ -21,7 +21,7 @@ val material = try {
 }
 ```
 
-`signRootMessage` must reproduce the wallet's original signing convention for these exact bytes. It is **not** a transaction signature. Treat the root signature as a secret; never log it. For a signer that cannot reproduce it, securely back up the original root. Test restoration against the same shielded address. EVM accounts use `ClairveilEvmAccounts`, not the Cosmos derivation. Close `material` on lock.
+`signRootMessage` must reproduce the wallet's original signing convention for these exact bytes. It is **not** a transaction signature. Treat the root signature as a secret; never log it. For a signer that cannot reproduce it, securely back up the original root. Test restoration against the same shielded address. For an EVM wallet originally derived from a raw Keccak-256 signature, use `ClairveilEvmAccounts.deriveFromRecoverableRootSignature()` with the compressed public key and the 65-byte signature (not a personal-sign signature). Keep `deriveFromRootSignature()` for existing compact-signature wallets: switching conventions changes the protected account. Close `material` on lock.
 
 ## 2. Show a balance
 
@@ -43,6 +43,8 @@ val snapshot = reader.refreshBalance(asset, maxPages = 20)
 | `snapshot.unverifiedNoteCount > 0` | Some spent states are unknown. The verified sum is a lower bound. |
 | Fully verified, no reservation index | `verifiedUnspent` is the on-chain total, not the available total. |
 | `snapshot.available != null` | Spendable balance at `stateHeight`, excluding local reservations. **Only an actual zero means zero.** |
+
+When `snapshot.availableNotes` is non-null, it contains only verified, unreserved notes at that same height. Pass their amounts to `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)` to display the helper steps. A preview does not reserve inputs, sign or submit.
 
 An unreachable or wrong-chain node is an error; label an older displayed balance as stale. Transparent balances use your ordinary chain API. No signer, prover or ABI is needed to read. [All-asset restore and persistence](WALLET_RECOVERY.md)
 
@@ -97,3 +99,5 @@ wallet.prepareWithdrawStep(asset, amount, publicRecipient, expiresAtUnix, relaye
 ```
 
 `relay.deliver` is your authenticated service, not an SDK endpoint. Helpers are signed and paid by the user. The relayer signs and pays only the final withdrawal; it never receives the note. After `handoff()`, a timeout does **not** return signing authority. Look up the same operation and reconcile. [Storage, timeouts and migration](WALLET_RECOVERY.md)
+
+For a relay accepting the `audit-withdraw-v2` JSON format, persist the approved event, fee payer, call digest and a stable relay request ID **before** handoff. After approval, encode the returned proof with `AuditWithdrawV2Artifact.encode(step.handoff(), asset, accountPrefix)`. Send those bytes over your authenticated relay transport, clear the buffer after use, and use the saved request ID to look up an ambiguous response. Never send a note, spending key or witness to the relayer.

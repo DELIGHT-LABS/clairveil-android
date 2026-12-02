@@ -18,4 +18,23 @@ For a native deposit, `value` must equal the proof-bound amount, the asset must 
 
 Record the expected Keccak-256 hash of the signed bytes and the node’s acceptance before polling. A successful receipt must match the sender and destination **and** pass the ABI’s event checks. Until then, do not credit a note or release reserved inputs.
 
-The [Maroo sample](../app/README.md#maroo-testnet) implements the four direct calls in `@maroo-chain/contracts@0.1.0` and can simulate a new deposit without signing. [Transaction lifecycle](V2_TRANSACTIONS.md)
+### IPrivacy V2
+
+For deployments matching `@maroo-chain/contracts@0.1.0/IPrivacy`, use the bundled adapter for deposit, transfer, batch transfer and withdrawal:
+
+```kotlin
+val abi = IPrivacyV2Abi(evmChainId, privacyChainId, precompileAddress, AssetId(nativeDenom))
+val client = ClairveilEvmClient(abi.deployment, rpc, signer, abi, queries)
+```
+
+Before a direct submission, save `abi.expectedEvent(verifiedProof, payer)` in the authenticated journal. Use `abi.recoverDirectSubmission(signedHash, payer, expectedEvent, result, lookupReceipt)` during submission or after restart (`result = null`). It reads the original hash; it never rebroadcasts.
+
+| Receipt outcome | What the wallet can conclude |
+| --- | --- |
+| `CONFIRMED` | The mined receipt matches the expected payer, deployment and privacy event. Scan to update notes. |
+| `REVERTED` | The transaction failed on chain. For direct submissions, follow [input recovery](WALLET_RECOVERY.md#after-restart) before reusing notes. |
+| `INCLUDED_UNVERIFIED` or no matching receipt | Do not display a confirmed payment or release inputs. Keep the journal for reconciliation. |
+
+For sponsored withdrawals, persist `abi.withdrawalCallDigest(proof, payer)` before handoff. Use `abi.inspectRelayedWithdrawalReceipt` with the receipt and calldata retrieved from your node for the **same** returned hash. A relay response or a matching amount alone is not evidence. For history lookup, `abi.decodeHistoryHints(calldata)` extracts commitments and nullifiers without proving ownership, inclusion or spending. These helpers describe IPrivacy V2; other deployments can supply their own ABI adapter.
+
+The [Maroo sample](../app/README.md#maroo-testnet) simulates a deposit without signing. [Transaction lifecycle](V2_TRANSACTIONS.md)

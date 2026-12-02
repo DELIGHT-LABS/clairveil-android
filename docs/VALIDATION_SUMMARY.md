@@ -6,10 +6,10 @@ Reference: Clairveil **v0.6.1** (`fad307abddd0daa1c880f2e423668f5c58a0e578`), au
 
 | Check | What it establishes |
 | --- | --- |
-| [JVM tests](../clairveil/src/test/java/io/clairveil) | Amount limits, note/Disclosure formats, scan/cursor persistence, fail-closed spent checks, atomic reservations, planning, approval, cancellation and ambiguous broadcast recovery. Cosmos bytes are compared with Go fixtures. EVM guard tests cover deployment, simulation, value, signer and receipts. |
+| [JVM tests](../clairveil/src/test/java/io/clairveil) | Amount limits, note/Disclosure formats, scan/cursor persistence, fail-closed spent checks, atomic reservations, planning, approval, cancellation and ambiguous broadcast recovery. Cosmos bytes are compared with Go fixtures. EVM tests cover deployment, simulation, value, signer and receipts. The bundled IPrivacy adapter also checks deposit calldata and receipt fields against an independent ethers vector. |
 | [Real proof vectors](NATIVE_PROOF_VERIFICATION.md) | The bundled verifier accepts all four operation types from a development setup. Changing the public inputs, verification key or proof must fail. Synthetic codec fixtures alone do not establish proof validity. |
 | [Local Cosmos node and prover](COSMOS_V2_LOCAL_E2E.md) | Exercises deposits, scans, transfer, 16-input/32-output batch, withdrawals and lost-acknowledgement recovery. It checks fees, balances, spent evidence and Disclosure. The final sponsored withdrawal uses a separate local signer, not a relay service. |
-| [Sample app](../app/README.md) | Local wallet and storage examples. Offline Maroo ABI tests compare the deposit calldata and receipt against a vector encoded with ethers and the published `IPrivacy` ABI. Testnet simulation uses a fresh, unsigned deposit from your own profile; neither check is a broadcast. |
+| [Sample app](../app/README.md) | Local wallet and storage examples. Testnet simulation uses a fresh, unsigned deposit from your own profile; it does not broadcast. |
 | Android packaging and devices | Packaging checks all four native ABIs for the JNI export and 16 KB ELF alignment. Device tests run the native verifier. A minified build or an alignment check alone does not establish execution on a minified or 16 KB-page device. |
 
 ## Reproduce
