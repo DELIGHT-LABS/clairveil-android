@@ -1,14 +1,12 @@
 package io.clairveil.evm.abi
 
 import io.clairveil.core.audit.v2.AuditKind
-import io.clairveil.core.encoding.Hex
 import io.clairveil.core.transaction.MinedRevertEvidence
 import io.clairveil.core.transaction.TxResult
 import io.clairveil.core.types.Bytes32
 import io.clairveil.evm.address.ClairveilEvmAddressCodec
 import io.clairveil.prover.v2.VerifiedAuditProof
 import kotlinx.coroutines.CancellationException
-import org.json.JSONException
 import org.json.JSONObject
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -17,11 +15,11 @@ private val HASH = Regex("0x[0-9a-fA-F]{64}")
 private val QUANTITY = Regex("0x(0|[1-9a-fA-F][0-9a-fA-F]{0,63})")
 
 /** Inspect the receipt for the retained signed hash. Missing means pending/unknown, not failed. Wrong identity is rejected. */
-public fun IPrivacyV2Abi.inspectReceipt(hash: String, payer: String, expected: EvmPrivacyEvent?, receipt: JSONObject?): EvmPrivacyReceipt? =
+public fun RecoverableEvmV2AbiAdapter.inspectReceipt(hash: String, payer: String, expected: EvmPrivacyEvent?, receipt: JSONObject?): EvmPrivacyReceipt? =
     receipt?.let { inspectMined(hash, payer, expected, it, relayed = false) }
 
 /** Prefer matching evidence from submit; otherwise re-read the signed hash. Never retry a broadcast. */
-public suspend fun IPrivacyV2Abi.recoverDirectSubmission(
+public suspend fun RecoverableEvmV2AbiAdapter.recoverDirectSubmission(
     hash: String,
     payer: String,
     expected: EvmPrivacyEvent?,
@@ -43,13 +41,17 @@ private inline fun <T> recoveryEvidence(block: () -> T?): T? = try { block() } c
 } catch (_: Exception) { null }
 
 /** Persist alongside the expected event before handing off; never trust an expectation returned by the relayer. */
-public fun IPrivacyV2Abi.withdrawalCallDigest(proof: VerifiedAuditProof, payer: String): Bytes32 {
+public fun RecoverableEvmV2AbiAdapter.withdrawalCallDigest(proof: VerifiedAuditProof, payer: String): Bytes32 {
     require(proof.intent.kind == AuditKind.WITHDRAW) { "Only withdrawals can be relayed" }
-    return callDigest(encode(proof, payer).data)
+    require(proof.snapshot.runtime.trust.chainId == deployment.privacyChainId)
+    ClairveilEvmAddressCodec.evmAddressBytes(payer)
+    val call = encode(proof, payer)
+    require(call.to.equals(deployment.address, true) && call.valueWei == "0" && isWithdrawalCall(call.data)) { "Invalid relay withdrawal call" }
+    return callDigest(call.data)
 }
 
 /** Both RPC results must be looked up by the same returned hash. A matching amount and recipient alone do not identify a withdrawal. */
-public fun IPrivacyV2Abi.inspectRelayedWithdrawalReceipt(
+public fun RecoverableEvmV2AbiAdapter.inspectRelayedWithdrawalReceipt(
     hash: String,
     payer: String,
     expected: EvmPrivacyEvent?,
@@ -59,15 +61,15 @@ public fun IPrivacyV2Abi.inspectRelayedWithdrawalReceipt(
 ): EvmPrivacyReceipt? {
     require(HASH.matches(hash))
     if (receipt == null || transactionInput == null) return null
-    require(transactionInput.size >= 4 && Hex.encode(transactionInput.copyOf(4)) == IPrivacyMethod.WITHDRAW.selector) { "Not an IPrivacy withdrawal" }
+    require(isWithdrawalCall(transactionInput)) { "Not a withdrawal for this deployment" }
     require(callDigest(transactionInput) == expectedCallDigest) { "Withdrawal calldata differs from the approved handoff" }
-    val withdrawal = expected?.takeIf { it.topics.first().equals(IPrivacyMethod.WITHDRAW.eventTopic, true) }
+    val withdrawal = expected?.takeIf { recoveryEvidence { isWithdrawalEvent(it) } == true }
     return inspectMined(hash, payer, withdrawal, receipt, relayed = true)
 }
 
 internal fun callDigest(bytes: ByteArray): Bytes32 = Bytes32.from(MessageDigest.getInstance("SHA-256").digest(bytes))
 
-private fun IPrivacyV2Abi.inspectMined(hash: String, payer: String, expected: EvmPrivacyEvent?, receipt: JSONObject, relayed: Boolean): EvmPrivacyReceipt {
+private fun RecoverableEvmV2AbiAdapter.inspectMined(hash: String, payer: String, expected: EvmPrivacyEvent?, receipt: JSONObject, relayed: Boolean): EvmPrivacyReceipt {
     require(HASH.matches(hash) && receipt.getString("transactionHash").equals(hash, true)) { "Receipt transaction hash mismatch" }
     ClairveilEvmAddressCodec.evmAddressBytes(payer)
     require(receipt.getString("from").equals(payer, true) && receipt.getString("to").equals(deployment.address, true)) { "Receipt payer or destination mismatch" }
@@ -88,11 +90,11 @@ private fun IPrivacyV2Abi.inspectMined(hash: String, payer: String, expected: Ev
     return EvmPrivacyReceipt(hash, height, status, receiptFeeWei(receipt), revert)
 }
 
-private fun IPrivacyV2Abi.matchesEvent(expected: EvmPrivacyEvent, payer: String, result: TxResult): Boolean =
-    try {
+private fun RecoverableEvmV2AbiAdapter.matchesEvent(expected: EvmPrivacyEvent, payer: String, result: TxResult): Boolean =
+    recoveryEvidence {
         validateRecoveredReceipt(expected, payer, result)
         true
-    } catch (_: IllegalArgumentException) { false } catch (_: JSONException) { false }
+    } == true
 
 /** Actual execution gas fee, not an estimate. Missing or malformed fields do not imply a zero fee. */
 public fun receiptFeeWei(receipt: JSONObject): BigInteger? {
