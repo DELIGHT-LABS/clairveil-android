@@ -2,7 +2,7 @@ package io.clairveil.sample.wallet
 
 import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.crypto.SecretBytes32
-import io.clairveil.core.disclosure.UserDisclosureMode
+import io.clairveil.core.disclosure.v2.ScannedPaymentDisclosure
 import io.clairveil.core.disclosure.v2.V2DisclosureService
 import io.clairveil.core.encoding.Hex
 import io.clairveil.core.note.ClairveilNoteFormat
@@ -44,11 +44,11 @@ internal object DisclosureInspector {
                 for (output in event.outputs) {
                     val payload = if (selfView) output.selfViewDisclosurePayload else output.userDisclosurePayload
                     if (payload.isEmpty()) continue
-                    val mode = when (output.userDisclosureMode) { "USER_DISCLOSURE_MODE_PUBLIC" -> UserDisclosureMode.PUBLIC; "USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED" -> UserDisclosureMode.RECIPIENT_ENCRYPTED; else -> UserDisclosureMode.NONE }
                     val plain = if (selfView) {
                         V2DisclosureService.decodeSelfView(payload, Bytes32.from(output.fullDisclosureDigest), requireNotNull(output.commitment), output.outputIndex.toLong(), requireNotNull(privateKey) { "Self-view requires a disclosure key" }, kind)
                     } else {
-                        V2DisclosureService.decodeUser(payload, mode, Bytes32.from(output.userDisclosureDigest), requireNotNull(output.commitment), output.outputIndex.toLong(), privateKey, kind)
+                        val declaration = ScannedPaymentDisclosure.from(output) ?: continue
+                        V2DisclosureService.decodeUser(payload, declaration.mode, Bytes32.from(output.userDisclosureDigest), requireNotNull(output.commitment), output.outputIndex.toLong(), privateKey, kind)
                     }
                     result += buildString {
                         appendLine("Output ${output.outputIndex} / ${plain.plane}")
