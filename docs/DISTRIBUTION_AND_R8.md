@@ -4,6 +4,29 @@
 
 One Android library (`:clairveil`) contains the wallet, Cosmos and EVM APIs. The example `:app` is not published. When consuming the AAR through Maven, the app needs neither Go nor the Android NDK.
 
+## Install from JitPack
+
+In the consuming project's `settings.gradle.kts`, keep `google()` and `mavenCentral()` and restrict JitPack to this SDK:
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://jitpack.io") } }
+            filter { includeModule("com.github.DELIGHT-LABS", "clairveil-android") }
+        }
+    }
+}
+```
+
+Add one line to the app module's `build.gradle.kts`. No token is required.
+
+```kotlin
+implementation("com.github.DELIGHT-LABS:clairveil-android:v0.1.0")
+```
+
 ## Install from a checkout
 
 1. In the SDK checkout, use JDK 17, Android SDK 36, NDK `27.0.12077973` and a compatible Go toolchain (the native module declares `go 1.25.13`). Install the library into your **local** Maven repository:
@@ -27,7 +50,7 @@ dependencyResolutionManagement {
 3. In the consuming module's `dependencies`, use the Android package version in [the library build](../clairveil/build.gradle.kts). This checkout declares:
 
 ```kotlin
-implementation("io.clairveil:clairveil-android:0.1.0-alpha01")
+implementation("io.clairveil:clairveil-android:0.1.0")
 ```
 
 Inside the SDK repository use `implementation(project(":clairveil"))` instead. Do not use `@aar` or copy the binary when Maven metadata is available: the metadata supplies Bouncy Castle, Kotlin and coroutines. Local Maven is for development, not a remote release or a reproducible CI dependency. A protocol version such as `v0.6.1` is **not** an Android package coordinate.

@@ -8,7 +8,7 @@ Add shielded balances, deposits, transfers, batch payments and withdrawals to an
 
 ## Start here
 
-1. **Add the library.** Inside this repository, use `implementation(project(":clairveil"))`. For another project, follow [Install from a checkout](docs/DISTRIBUTION_AND_R8.md#install-from-a-checkout).
+1. **Add the library.** Inside this repository, use `implementation(project(":clairveil"))`. For another project, [configure JitPack](docs/DISTRIBUTION_AND_R8.md#install-from-jitpack), then add `implementation("com.github.DELIGHT-LABS:clairveil-android:v0.1.0")`.
 2. **Show a balance.** Open a `ClairveilWalletReader` for the unlocked account and call `refreshBalance(asset)`. This does not need a chain signer or a prover. An unknown available balance is not zero.
 3. **Send a payment.** Connect the wallet's existing [Cosmos](docs/COSMOS_SDK_ADAPTER.md) or [EVM](docs/EVM_PRECOMPILE.md) signer. Get consent before sending private proof inputs to a prover; then review and approve each prepared transaction before submitting it.
 
