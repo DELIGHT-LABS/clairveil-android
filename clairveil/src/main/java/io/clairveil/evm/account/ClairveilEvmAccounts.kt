@@ -24,6 +24,22 @@ public object ClairveilEvmAccounts {
         )
     }
 
+    /** Restores a wallet created with raw Keccak signing and a recoverable secp256k1 signature (r || s || parity). */
+    public fun deriveFromRecoverableRootSignature(
+        evmAddress: String,
+        transparentPublicKey: ByteArray,
+        rootSignature: ByteArray,
+        accountPrefix: String,
+        shieldedAddressPrefix: String,
+        core: ClairveilCore = ClairveilCore()
+    ): PrivacyMaterial {
+        val account = accountAddressFromEvmAddress(evmAddress, accountPrefix)
+        val message = ClairveilCore.buildRootSigningMessage(account, transparentPublicKey)
+        val signature = EvmRootSignature.checkedBytes(evmAddress, transparentPublicKey, message, rootSignature)
+        return try { derive(account, transparentPublicKey, signature, shieldedAddressPrefix, core) } finally { signature.fill(0) }
+    }
+
+    /** Original Android r || s derivation. Its output must not change for previously provisioned wallets. */
     public fun deriveFromRootSignature(
         evmAddress: String,
         transparentPublicKey: ByteArray,
@@ -33,15 +49,14 @@ public object ClairveilEvmAccounts {
         core: ClairveilCore = ClairveilCore()
     ): PrivacyMaterial {
         val accountAddress = accountAddressFromEvmAddress(evmAddress, accountPrefix)
-        val normalizedSignature = normalizeRootSignature(rootSignature)
-        val rootSeed = try {
-            ClairveilCore.computeRootSeed(accountAddress, transparentPublicKey, normalizedSignature)
-        } finally { normalizedSignature.fill(0) }
+        val compact = if (rootSignature.size == 65) rootSignature.copyOf(64) else rootSignature.copyOf()
+        return try { derive(accountAddress, transparentPublicKey, compact, shieldedAddressPrefix, core) } finally { compact.fill(0) }
+    }
+
+    private fun derive(accountAddress: String, publicKey: ByteArray, signature: ByteArray, shieldedAddressPrefix: String, core: ClairveilCore): PrivacyMaterial {
+        val rootSeed = ClairveilCore.computeRootSeed(accountAddress, publicKey, signature)
         return try {
             RootSeed.fromBytes(rootSeed).use { core.derivePrivacyMaterial(it, shieldedAddressPrefix, accountAddress) }
         } finally { rootSeed.fill(0) }
     }
-
-    private fun normalizeRootSignature(value: ByteArray): ByteArray =
-        if (value.size == 65) value.copyOf(64) else value.copyOf()
 }
