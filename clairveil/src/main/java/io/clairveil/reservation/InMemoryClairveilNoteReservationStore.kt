@@ -336,6 +336,12 @@ public class InMemoryClairveilNoteReservationStore(
             ) {
                 "${record.status.wireValue} -> ${transition.to.wireValue} requires nullifier_unspent_confirmed and tx_absent_or_failed_confirmed"
             }
+            transition.patch.metadata["direct_revert_height"]?.let { mined ->
+                val height = mined.toLong()
+                require(height > 0 && transition.patch.metadata.getValue("checked_height").toLong() >= height)
+                require(record.submittedTxHash.isNotBlank() && record.submittedTxHash.equals(transition.patch.metadata["tx_hash_checked"], true))
+                require(record.metadata["relay_handed_off"] != "true") { "A direct revert cannot release a handed-off proof" }
+            }
         }
         if (
             record.status == NoteReservationStatus.MANUAL_REVIEW &&

@@ -7,6 +7,9 @@ public interface ClairveilNoteReservationStore {
 
     public suspend fun createReservationBatch(records: List<InitialNoteReservationRecord>): List<NoteReservationRecord>
 
+    /** Atomically check every input's prior status and complete operation membership. For direct-revert evidence also compare
+     * tx_hash_checked with the currently stored submitted hash and reject a relay handoff in the same transaction.
+     */
     public suspend fun compareAndSetReservationStatusBatch(
         transitions: List<NoteReservationTransition>
     ): List<NoteReservationRecord>
