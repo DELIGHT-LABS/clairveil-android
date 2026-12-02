@@ -24,10 +24,13 @@ The script installs the debug app, forwards the local ports and imports a privat
 
 ## Local Maroo EVM
 
+For either Maroo example, set `$MAROO_ANDROID` to the Maroo Android checkout and build the sample with the option below. The standalone sample works with Cosmos and the published SDK never includes this adapter.
+
 Use a Maroo v0.11.1 local node and a v0.6.1 prover with the **same development setup**. Forward the device ports and generate a profile:
 
 ```sh
-./gradlew :app:installDebug
+./gradlew :app:installDebug \
+  -PclairveilSampleMarooAdapterDir="$MAROO_ANDROID/core/privacy/src/main/java/io/delightlabs/core/privacy/evm"
 adb reverse tcp:1317 tcp:1317
 adb reverse tcp:8545 tcp:8545
 adb reverse tcp:28080 tcp:28080
@@ -38,7 +41,7 @@ Import `.clairveil-private/maroo-wallet-profile.json` in **Setup**. This file co
 
 ## Maroo testnet
 
-In **Setup**, use **Simulate new deposit from profile** to prepare a fresh proof and check it against the testnet with `eth_call`. Nothing is signed or broadcast. Use your own disposable, funded sender address, the operator's manifest and four matching verification keys, and a trusted prover:
+With the sample adapter installed as above, in **Setup** use **Simulate new deposit from profile** to prepare a fresh proof and check it against the testnet with `eth_call`. Nothing is signed or broadcast. Use your own disposable, funded sender address, the operator's manifest and four matching verification keys, and a trusted prover:
 
 ```sh
 node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1

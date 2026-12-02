@@ -1,5 +1,6 @@
 package io.clairveil.sample.ui
 
+import io.clairveil.sample.maroo.MarooDeployments
 import io.clairveil.sample.presentation.SampleState
 import io.clairveil.sample.presentation.SampleViewModel
 
@@ -48,8 +49,8 @@ internal class SettingsScreen(private val ui: SampleViews, private val model: Sa
         rest.isEnabled = !local
         prover.isEnabled = !local
         pins.text = s?.let { "Chain: ${it.profile.config.chainId}\nAccount prefix: ${it.profile.config.accountPrefix}\nAsset: ${it.asset.value}\n${it.profile.feeLabel}: ${it.profile.config.feeAmount}\nGas limit: ${it.profile.config.gasLimit}\nManifest SHA-256:\n${it.profile.artifacts.manifestHash.toHex()}\nGenesis nonce:\n${it.profile.trust.networkNonce.toHex()}\nInitial height: ${it.profile.trust.initialHeight}\nCircuit set: ${it.profile.trust.circuitIdentity.circuitSetId}\nArtifacts: development-only" } ?: "No profile"
-        simulate.isEnabled = !state.busy
-        marooResult.text = state.marooResult
+        simulate.isEnabled = MarooDeployments.available && !state.busy
+        marooResult.text = if (MarooDeployments.available) state.marooResult else "Maroo adapter not installed in this build"
         apply.isEnabled = !state.busy && s != null && !local
         content.findViewWithTag<android.widget.Button>("import-profile").isEnabled = !state.busy
     }

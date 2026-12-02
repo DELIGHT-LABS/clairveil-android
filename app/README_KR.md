@@ -24,10 +24,13 @@ bash tools/sample-app-local.sh install
 
 ## Maroo 로컬 EVM
 
+두 Maroo 예제에서만 `$MAROO_ANDROID`를 Maroo Android 체크아웃 경로로 설정하고 아래 옵션으로 샘플을 빌드하세요. 기본 샘플은 Cosmos만으로 동작하며 배포하는 SDK AAR에는 Maroo 코드가 포함되지 않습니다.
+
 Maroo v0.11.1 로컬 노드와 **같은 개발용 증명 파일**을 쓰는 v0.6.1 증명 서버가 필요합니다. 기기 포트를 연결하고 프로필을 생성합니다.
 
 ```sh
-./gradlew :app:installDebug
+./gradlew :app:installDebug \
+  -PclairveilSampleMarooAdapterDir="$MAROO_ANDROID/core/privacy/src/main/java/io/delightlabs/core/privacy/evm"
 adb reverse tcp:1317 tcp:1317
 adb reverse tcp:8545 tcp:8545
 adb reverse tcp:28080 tcp:28080
@@ -38,7 +41,7 @@ node tools/maroo-wallet-profile.cjs "$LOCAL_CHAIN_DIR"
 
 ## 마루 테스트넷 입금 확인
 
-**Setup → Simulate new deposit from profile**에서 새 입금 증명을 만들고 테스트넷에서 `eth_call`로 확인합니다. 서명하거나 거래를 전송하지 않습니다. 테스트 자금을 넣은 본인의 일회용 EVM 주소, 운영자가 제공한 manifest와 일치하는 검증키 네 개, 신뢰할 증명 서버 주소를 준비하세요.
+위의 Maroo 어댑터를 포함해 빌드한 뒤 **Setup → Simulate new deposit from profile**에서 새 입금 증명을 만들고 테스트넷에서 `eth_call`로 확인합니다. 서명하거나 거래를 전송하지 않습니다. 테스트 자금을 넣은 본인의 일회용 EVM 주소, 운영자가 제공한 manifest와 일치하는 검증키 네 개, 신뢰할 증명 서버 주소를 준비하세요.
 
 ```sh
 node tools/maroo-simulation-profile.cjs "$ARTIFACT_DIR" "$PROVER_ORIGIN" "$SENDER" 1

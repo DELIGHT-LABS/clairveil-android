@@ -16,6 +16,17 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val adapterDir = providers.gradleProperty("clairveilSampleMarooAdapterDir").orNull
+    sourceSets.named("main") {
+        if (adapterDir == null) {
+            java.srcDir("src/standalone/java")
+        } else {
+            val dir = rootProject.file(adapterDir)
+            require(dir.resolve("MarooPrivacyAbi.kt").isFile) { "Expected MarooPrivacyAbi.kt in clairveilSampleMarooAdapterDir" }
+            java.srcDirs("src/marooAdapter/java", dir)
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
