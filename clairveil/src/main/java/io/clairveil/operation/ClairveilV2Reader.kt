@@ -82,7 +82,7 @@ public class ClairveilV2Reader(
             }
         }
         material.requireOpen()
-        return PrivacyBalanceSnapshot(asset, snapshot, pass.cursor, !pass.progress.hasMore, rows.tracked, reserved)
+        return PrivacyBalanceSnapshot(asset, snapshot, pass.cursor, !pass.progress.hasMore, rows.tracked, reserved, rows.blocked?.keys)
     }
 
     private class AssessedNotes(val tracked: List<StoredNote>, val blocked: Map<Bytes32, NoteReservationStatus>?)

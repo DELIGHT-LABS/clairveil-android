@@ -4,19 +4,21 @@ import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.runtime.V2RuntimeSnapshot
 import io.clairveil.core.scan.PrivacyScanCursorV1
+import io.clairveil.core.types.Bytes32
 import io.clairveil.storage.NoteSpendState
 import io.clairveil.storage.StoredNote
 import java.util.Collections
 
 /** A bounded scan of one asset at one validated chain height, combined with the local reservations at read time. */
-public class PrivacyBalanceSnapshot internal constructor(
+public class PrivacyBalanceSnapshot @JvmOverloads internal constructor(
     public val asset: AssetId,
     public val runtime: V2RuntimeSnapshot,
     public val cursor: PrivacyScanCursorV1,
     public val scanComplete: Boolean,
     notes: List<StoredNote>,
     /** Null means the host did not attach the spending account's reservation index. */
-    public val reserved: BaseUnits?
+    public val reserved: BaseUnits?,
+    blockedCommitments: Set<Bytes32>? = null
 ) {
     /** Private local note details. Do not log, serialize or send this object to a dapp. */
     public val notes: List<StoredNote> = Collections.unmodifiableList(ArrayList(notes))
@@ -29,5 +31,11 @@ public class PrivacyBalanceSnapshot internal constructor(
 
     /** Exact available total at read time, never a partial zero. Null until discovery, evidence and the reservation index are all available. */
     public val available: BaseUnits? = if (isFullyVerified && reserved != null) verifiedUnspent - reserved else null
+
+    /** Same-height inputs for a preview. Null without full evidence or a reservation index; excludes reserved zero-value helpers too. */
+    public val availableNotes: List<StoredNote>? = blockedCommitments?.takeIf { available != null }?.let { blocked ->
+        Collections.unmodifiableList(this.notes.filter { it.state == NoteSpendState.VERIFIED_UNSPENT && it.commitment !in blocked })
+    }
+
     override fun toString(): String = "PrivacyBalanceSnapshot(<redacted>)"
 }
