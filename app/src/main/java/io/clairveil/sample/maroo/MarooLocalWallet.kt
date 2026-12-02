@@ -15,7 +15,7 @@ import io.clairveil.sample.wallet.SampleProfile
 import java.math.BigInteger
 
 internal class MarooLocalWallet(val profile: SampleProfile, private val queries: ClairveilPrivacyReadApi) {
-    val abi = MarooPrivacyAbi.local
+    val abi = MarooDeployments.local
     val rpc = JavaNetEvmRpcClient("http://127.0.0.1:8545")
     private val maxFee = profile.config.feeAmount.removeSuffix(profile.config.denom).toBigInteger()
 

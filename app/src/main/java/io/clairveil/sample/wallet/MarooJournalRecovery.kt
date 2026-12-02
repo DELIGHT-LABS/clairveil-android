@@ -1,11 +1,11 @@
 package io.clairveil.sample.wallet
 
 import io.clairveil.operation.PrivacyBalanceSnapshot
+import io.clairveil.operation.releaseRevertedInputs
 import io.clairveil.reservation.isActiveReservationStatus
 import io.clairveil.sample.maroo.MarooLocalWallet
 import io.clairveil.sample.maroo.classifyReceipt
-import io.clairveil.sample.maroo.releaseRevertedInputs
-import io.clairveil.storage.NoteSpendState
+import io.clairveil.sample.maroo.journalStatus
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -15,8 +15,6 @@ internal suspend fun SampleSession.reconcileMarooHistory(
     balance: PrivacyBalanceSnapshot
 ): Boolean {
     val byOperation = reservations.listReservations().groupBy { it.operationId }
-    val unspent = balance.notes.filter { it.state == NoteSpendState.VERIFIED_UNSPENT }
-        .mapNotNull { it.nullifier?.let { nf -> "nullifier:" + nf.toHex() } }.toSet()
     val pending = history.filter { row ->
         if (row.optString("owner") != account.id || row.optString("hash").isBlank()) return@filter false
         when (row.getString("status")) {
@@ -40,14 +38,14 @@ internal suspend fun SampleSession.reconcileMarooHistory(
         val outcome = queryReceiptOrNull {
             maroo.rpc.minedReceipt(hash)?.let { maroo.abi.classifyReceipt(hash, payer.address, expected, it) }
         } ?: continue
-        if (releaseRevertedInputs(reservations, byOperation[id].orEmpty(), outcome, balance.stateHeight, unspent)) released = true
+        outcome.directRevert?.let { if (balance.releaseRevertedInputs(reservations, id, it)) released = true }
         val message = when {
-            outcome.status != "included_unverified" -> ""
+            outcome.journalStatus != "included_unverified" -> ""
             expected == null -> "No expected privacy event was saved for this older transaction."
             else -> "Receipt found. The expected Maroo privacy event could not be verified."
         }
-        if (row.optString("status") != outcome.status || row.optLong("height") != outcome.height || row.optString("error") != message) {
-            journal.status(id, outcome.status, outcome.height, message)
+        if (row.optString("status") != outcome.journalStatus || row.optLong("height") != outcome.height || row.optString("error") != message) {
+            journal.status(id, outcome.journalStatus, outcome.height, message)
         }
     }
     return released

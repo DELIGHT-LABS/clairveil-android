@@ -6,47 +6,13 @@ import io.clairveil.core.asset.AssetId
 import io.clairveil.core.crypto.SecretBytes32
 import io.clairveil.core.encoding.Hex
 import io.clairveil.core.note.v2.V2NoteCipher
-import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
-import io.clairveil.reservation.NoteReservationRecord
-import io.clairveil.reservation.NoteReservationStatus
 import io.clairveil.sample.wallet.DevelopmentSigner
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarooLocalWalletTest {
     private fun signer(n: Byte) = DevelopmentSigner(SecretBytes32.from(ByteArray(32).also { it[31] = n }))
-
-    @Test fun revertedSpendReleasesTheWholeBatchOnlyAfterCurrentUnspentEvidence() = runBlocking {
-        val hash = "0x" + "ab".repeat(32)
-        val outcome = MarooReceiptOutcome(hash, 42, "failed_on_chain")
-        fun input(n: Int, status: NoteReservationStatus) = NoteReservationRecord(
-            reservationId = "r$n", operationId = "op", ownerKeyId = "alice", nullifierLookupKey = "key$n",
-            nullifierLookupKeyId = "index", status = status, kind = "transfer", noteId = "nullifier:$n",
-            amount = "3", txHash = "", height = 10, sequence = n.toLong(), submittedTxHash = hash
-        )
-        val records = listOf(input(1, NoteReservationStatus.SUBMITTED), input(2, NoteReservationStatus.UNKNOWN))
-        val store = InMemoryClairveilNoteReservationStore.restore(records)
-        val unspent = records.map { it.noteId }.toSet()
-        assertFalse(releaseRevertedInputs(store, records, outcome, 41, unspent))
-        assertFalse(releaseRevertedInputs(store, records, outcome, 43, setOf(records.first().noteId)))
-        assertFalse(releaseRevertedInputs(store, records, outcome.copy(hash = "another tx"), 43, unspent))
-        assertFalse(releaseRevertedInputs(store, records, outcome.copy(status = "confirmed"), 43, unspent))
-        assertEquals(records, store.listReservations())
-        assertTrue(releaseRevertedInputs(store, records, outcome, 42, unspent))
-        val recovered = store.listReservations()
-        assertTrue(
-            recovered.all {
-                it.status == NoteReservationStatus.FAILED &&
-                    it.metadata["checked_height"] == "42" && it.metadata["tx_hash_checked"] == hash
-            }
-        )
-        assertNull(store.findActiveReservationByLookupKey("alice", "key1"))
-        assertFalse(releaseRevertedInputs(store, recovered, outcome, 43, unspent))
-    }
 
     @Test fun ethereumSignatureAndMarooRootMatchGo() {
         signer(1).use { signer ->

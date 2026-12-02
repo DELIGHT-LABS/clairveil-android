@@ -28,7 +28,7 @@ import org.bouncycastle.util.encoders.Base64
 import org.json.JSONObject
 
 internal object MarooTestnet {
-    private val abi = MarooPrivacyAbi.testnet
+    private val abi = MarooDeployments.testnet
     private val deployment = abi.deployment
     private val rpc = JavaNetEvmRpcClient("https://rpc-testnet.maroo.io")
     private val queries = HttpClairveilPrivacyApi(PrivacyRestConfig("https://api-testnet.maroo.io", deployment.privacyChainId))
