@@ -13,6 +13,7 @@ import io.clairveil.sample.data.SampleDatabase
 import io.clairveil.sample.data.SampleJournal
 import io.clairveil.sample.data.SqliteNoteStore
 import io.clairveil.sample.data.SqliteReservationStore
+import io.clairveil.sample.maroo.MarooDeployments
 import io.clairveil.sample.maroo.MarooLocalWallet
 import io.clairveil.storage.PrivacyNoteScope
 import io.clairveil.wallet.ClairveilProving
@@ -46,6 +47,7 @@ internal class SampleSession private constructor(val profile: SampleProfile, val
     override fun close() { storage.close(); accounts.forEach { it.close() } }
     companion object {
         suspend fun create(profile: SampleProfile, accountId: String?, db: SampleDatabase, indexKey: ByteArray): SampleSession {
+            if (profile.isMarooLocal) MarooDeployments.requireAdapter()
             val accounts = profile.accounts()
             var candidate: ClairveilStorage? = null
             try {

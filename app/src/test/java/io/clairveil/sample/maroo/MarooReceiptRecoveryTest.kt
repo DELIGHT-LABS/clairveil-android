@@ -12,10 +12,19 @@ import org.junit.Test
 import java.security.MessageDigest
 
 class MarooReceiptRecoveryTest {
-    private val abi = MarooDeployments.testnet
     private val sender = "0x" + "31".repeat(20)
 
+    @Test fun localProfileRequiresAnExplicitAdapter() {
+        if (sampleMarooAdapter == null) {
+            assertThrows(IllegalStateException::class.java) { MarooDeployments.requireAdapter() }
+        } else {
+            assertEquals(MarooDeployments.TESTNET_CHAIN, MarooDeployments.testnet.deployment.privacyChainId)
+        }
+    }
+
     @Test fun recoveryChecksSavedEventAfterRestartAndHandlesOlderRows() {
+        org.junit.Assume.assumeTrue("Requires the Maroo adapter", MarooDeployments.available)
+        val abi = MarooDeployments.testnet
         val hash = "0x" + "ab".repeat(32)
         val payer = "0x" + sender.drop(2).lowercase().padStart(64, '0')
         val expected = EvmPrivacyEvent(listOf("0xe94fdc798d990ba081f57f5497bc5502379cc0db08b512c87d808678e51787c2", payer, payer), "0x" + "00".repeat(32)).toJournalEntry()

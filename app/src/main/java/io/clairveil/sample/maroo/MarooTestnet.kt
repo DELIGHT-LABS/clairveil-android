@@ -28,10 +28,10 @@ import org.bouncycastle.util.encoders.Base64
 import org.json.JSONObject
 
 internal object MarooTestnet {
-    private val abi = MarooDeployments.testnet
-    private val deployment = abi.deployment
+    private val abi get() = MarooDeployments.testnet
+    private val deployment get() = abi.deployment
     private val rpc = JavaNetEvmRpcClient("https://rpc-testnet.maroo.io")
-    private val queries = HttpClairveilPrivacyApi(PrivacyRestConfig("https://api-testnet.maroo.io", deployment.privacyChainId))
+    private val queries = HttpClairveilPrivacyApi(PrivacyRestConfig("https://api-testnet.maroo.io", MarooDeployments.TESTNET_CHAIN))
 
     // Recorded from the deployed audit configuration. A new setup requires a reviewed pin update.
     private val vkHashes = mapOf(
@@ -41,7 +41,7 @@ internal object MarooTestnet {
         AuditFieldCircuit.BATCH_TRANSFER to "098b563e4a6520b2e1ff43fc88fa0321e6c270794e08125ae83e9f72bd9f07bb"
     )
     val trust = V2RuntimeTrust(
-        deployment.privacyChainId,
+        MarooDeployments.TESTNET_CHAIN,
         Bytes32.from(Base64.decode("AH3h3Sop9l39lOsgUUMypJV65En0TE061r0e5EsEKFs=")),
         22614557L,
         CircuitSetIdentity(
@@ -98,6 +98,7 @@ internal object MarooTestnet {
     }
 
     suspend fun simulateDeposit(profile: SimulationProfile) {
+        val deployment = abi.deployment
         require(rpc.getChainId() == deployment.evmChainId) { "Unexpected EVM network" }
         require(rpc.getBalanceWei(profile.sender) >= profile.amount.value) { "Sender has insufficient testnet balance for this simulation" }
         val proving = ClairveilProving(
@@ -115,7 +116,7 @@ internal object MarooTestnet {
                 val client = ClairveilEvmClient(deployment, rpc, simulationSender(profile.sender), abi, queries)
                 val wallet = client.wallet(trust, material, storage, proving)
                 val expiry = System.currentTimeMillis() / 1000 + 900
-                wallet.prepareDeposit(abi.asset, profile.amount.toBaseUnits(), expiry).use { prepared ->
+                wallet.prepareDeposit(MarooDeployments.testnetAsset, profile.amount.toBaseUnits(), expiry).use { prepared ->
                     prepared.proof.requireFresh(profile.artifacts.snapshot(wallet.runtime()), System.currentTimeMillis() / 1000)
                     require(rpc.getChainId() == deployment.evmChainId) { "Unexpected EVM network" }
                     val call = abi.encode(prepared.proof, profile.sender)

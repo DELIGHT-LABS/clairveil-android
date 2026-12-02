@@ -2,7 +2,7 @@ package io.clairveil.sample.maroo
 
 import io.clairveil.evm.abi.EvmPrivacyEvent
 import io.clairveil.evm.abi.EvmPrivacyReceipt
-import io.clairveil.evm.abi.IPrivacyV2Abi
+import io.clairveil.evm.abi.RecoverableEvmV2AbiAdapter
 import io.clairveil.evm.abi.inspectReceipt
 import org.json.JSONArray
 import org.json.JSONException
@@ -17,7 +17,7 @@ internal val EvmPrivacyReceipt.journalStatus: String get() = when (status) {
 internal fun EvmPrivacyEvent.toJournalEntry(): JSONObject =
     JSONObject().put("topics", JSONArray(topics)).put("data", data)
 
-internal fun IPrivacyV2Abi.classifyReceipt(hash: String, payer: String, saved: JSONObject?, receipt: JSONObject): EvmPrivacyReceipt {
+internal fun RecoverableEvmV2AbiAdapter.classifyReceipt(hash: String, payer: String, saved: JSONObject?, receipt: JSONObject): EvmPrivacyReceipt {
     val expected = saved?.let {
         try {
             val topics = it.getJSONArray("topics")
