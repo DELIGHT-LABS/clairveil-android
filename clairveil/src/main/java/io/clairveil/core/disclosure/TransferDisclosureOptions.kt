@@ -1,5 +1,6 @@
 package io.clairveil.core.disclosure
 
+import io.clairveil.core.account.ShieldedAddress
 import io.clairveil.core.error.ClairveilErrorCode
 import io.clairveil.core.error.clairveilRequire
 import io.clairveil.core.types.Bytes32
@@ -38,6 +39,10 @@ public data class TransferDisclosureOptions(
 
         public fun publicDisclosure(policy: TransferDisclosurePolicy): TransferDisclosureOptions =
             TransferDisclosureOptions(policy = policy, mode = UserDisclosureMode.PUBLIC)
+
+        /** Use the address's encryption key unless the recipient explicitly supplied another disclosure target. */
+        public fun recipientEncrypted(policy: TransferDisclosurePolicy, recipient: ShieldedAddress, target: Bytes32? = null): TransferDisclosureOptions =
+            recipientEncrypted(policy, (target ?: recipient.encryptionPublicKey).toByteArray())
 
         public fun recipientEncrypted(
             policy: TransferDisclosurePolicy,

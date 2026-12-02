@@ -4,6 +4,8 @@ import io.clairveil.core.audit.v2.AuditContextV2
 import io.clairveil.core.audit.v2.AuditKeyV2
 import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.disclosure.UserDisclosureMode
+import io.clairveil.core.disclosure.v2.ScannedPaymentDisclosure
+import io.clairveil.core.disclosure.v2.scanDisclosureMode
 import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.error.ClairveilErrorCode
 import io.clairveil.core.error.ClairveilException
@@ -47,17 +49,12 @@ internal object V2PrivacyScanContract {
         require(output.leafIndexFound && output.leafIndex != null && output.leafIndex >= 0)
         require(output.auditDisclosurePayload.isEmpty()) { "V2 has no per-output audit ECIES payload" }
         val kind = kind(summary.eventType)
-        val sentinel = kind == AuditKind.DEPOSIT || kind == AuditKind.TRANSFER && output.outputIndex == 1
+        val sentinel = !ScannedPaymentDisclosure.isPaymentOutput(output)
         val mode = if (sentinel) {
             require(output.userDisclosureMode.isEmpty())
             UserDisclosureMode.NONE
         } else {
-            when (output.userDisclosureMode) {
-                "USER_DISCLOSURE_MODE_NONE" -> UserDisclosureMode.NONE
-                "USER_DISCLOSURE_MODE_PUBLIC" -> UserDisclosureMode.PUBLIC
-                "USER_DISCLOSURE_MODE_RECIPIENT_ENCRYPTED" -> UserDisclosureMode.RECIPIENT_ENCRYPTED
-                else -> error("Invalid V2 disclosure mode")
-            }
+            requireNotNull(scanDisclosureMode(output.userDisclosureMode)) { "Invalid V2 disclosure mode" }
         }
         require(if (kind == AuditKind.DEPOSIT) output.ciphertext.isEmpty() else output.encryptedNote.isEmpty())
         V2OutputEffect(
