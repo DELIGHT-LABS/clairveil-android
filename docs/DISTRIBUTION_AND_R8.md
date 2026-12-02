@@ -24,7 +24,7 @@ dependencyResolutionManagement {
 Add one line to the app module's `build.gradle.kts`. No token is required.
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:v0.1.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.1.0")
 ```
 
 ## Install from a checkout

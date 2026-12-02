@@ -70,7 +70,7 @@ jobs:
           JITPACK: "true"
           GROUP: com.github.DELIGHT-LABS
           ARTIFACT: clairveil-android
-          VERSION: v0.1.0
+          VERSION: "0.1.0"
         run: |
           bash tools/jitpack-install.sh -Dmaven.repo.local="$RUNNER_TEMP/m2" --build-cache
           artifact="$RUNNER_TEMP/m2/com/github/DELIGHT-LABS/clairveil-android/$VERSION/$ARTIFACT-$VERSION"

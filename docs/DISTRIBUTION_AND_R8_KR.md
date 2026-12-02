@@ -24,7 +24,7 @@ dependencyResolutionManagement {
 앱 모듈의 `build.gradle.kts`에 아래 한 줄을 추가합니다. 토큰은 필요 없습니다.
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:v0.1.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.1.0")
 ```
 
 ## 소스에서 설치하기
