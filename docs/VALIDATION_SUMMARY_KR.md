@@ -6,7 +6,7 @@
 
 | 검사 | 확인하는 내용 |
 | --- | --- |
-| [JVM 테스트](../clairveil/src/test/java/io/clairveil) | 금액 범위, 노트·선택적 공개 포맷, 스캔 위치 저장, 불확실한 노트 사용 차단, 예약의 원자성, 거래 계획, 승인·취소·응답 유실 복구를 확인합니다. Cosmos 전송 바이트는 Go 기준 데이터와 대조하고, EVM은 배포 설정·시뮬레이션·원금·서명자·영수증을 검사합니다. SDK의 IPrivacy 어댑터는 ethers로 별도 생성한 기준값과 입금 호출 바이트·영수증 필드를 대조합니다. |
+| [JVM 테스트](../clairveil/src/test/java/io/clairveil) | 금액 범위, 노트·선택적 공개 포맷, 스캔 위치 저장, 불확실한 노트 사용 차단, 예약의 원자성, 거래 계획, 승인·취소·응답 유실 복구를 확인합니다. Cosmos 전송 바이트는 Go 기준 데이터와 대조하고, EVM은 배포 설정·시뮬레이션·원금·서명자·영수증을 검사합니다. SDK의 영수증 복구는 샘플 체인과 다른 호출·이벤트 형식으로 검증합니다. 각 체인 연동은 자체 ABI를 독립 기준값과 대조합니다. |
 | [실제 증명 데이터](NATIVE_PROOF_VERIFICATION_KR.md) | 내장 검증기가 개발용 회로로 만든 네 종류의 증명을 받아들이고, 공개 입력·검증키·증명이 달라지면 거절하는지 봅니다. 인코딩 테스트용 합성 데이터만으로는 입증할 수 없는 부분입니다. |
 | [로컬 Cosmos 노드와 증명 서버](COSMOS_V2_LOCAL_E2E_KR.md) | 입금, 스캔, 송금, 16입력·32출력 일괄 송금, 출금, 전송 응답 유실 후 복구를 실행합니다. 수수료·잔액·노트 사용 여부·선택적 공개를 확인합니다. 최종 대납 출금에는 릴레이 서버 대신 별도의 로컬 서명기를 사용합니다. |
 | [샘플 앱](../app/README_KR.md) | 로컬 지갑과 저장소 예제를 제공합니다. 테스트넷에서는 본인 프로필로 새 입금을 시뮬레이션하며, 거래를 전송하지 않습니다. |
@@ -19,7 +19,7 @@
 ```sh
 ./gradlew :clairveil:testDebugUnitTest :clairveil:testReleaseUnitTest :app:testDebugUnitTest :app:testReleaseUnitTest
 ./gradlew ktlintCheck :clairveil:lintDebug :app:lintDebug
-./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyAuditVerifierBinaries :app:assembleRelease
+./gradlew :clairveil:verifySdkBoundaries :clairveil:verifyChainNeutralAar :clairveil:verifyAuditVerifierBinaries :app:assembleRelease
 node --test tools/test/private-output.test.cjs
 ```
 

@@ -164,6 +164,13 @@ tasks.withType<Zip>().configureEach {
 
 androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
     val aar = variant.artifacts.get(SingleArtifact.AAR)
+    tasks.register<Exec>("verifyChainNeutralAar") {
+        group = "verification"
+        description = "Reject chain-owned ABI code, wallet classes and deployment markers in the published AAR."
+        val checker = rootProject.layout.projectDirectory.file("tools/CheckChainNeutralAar.java")
+        inputs.files(aar, checker)
+        commandLine("${System.getProperty("java.home")}/bin/java", checker.asFile, aar.get().asFile)
+    }
     tasks.register("verifyReleaseNotices") {
         group = "verification"
         description = "Checks that the distributed AAR and source JAR retain the upstream attribution."
@@ -191,7 +198,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
 }
 
 tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().configureEach {
-    dependsOn("verifyReleaseNotices")
+    dependsOn("verifyReleaseNotices", "verifyChainNeutralAar")
 }
 
 publishing {
@@ -279,4 +286,4 @@ val verifySdkBoundaries = tasks.register("verifySdkBoundaries") {
     dependsOn(chainBoundaryTasks)
 }
 
-tasks.named("check") { dependsOn(verifySdkBoundaries, verifyAuditVerifierBinaries) }
+tasks.named("check") { dependsOn(verifySdkBoundaries, verifyAuditVerifierBinaries, "verifyChainNeutralAar") }

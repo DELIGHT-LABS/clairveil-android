@@ -44,3 +44,24 @@ jobs:
 
       - name: Run ktlint
         run: ./gradlew ktlintCheck --build-cache --parallel
+
+  sdk-artifact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clairveil/native/auditverifier/go.mod
+          cache-dependency-path: clairveil/native/auditverifier/go.sum
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install the SDK verifier toolchain
+        run: sdkmanager "ndk;27.0.12077973"
+      - name: Verify the distributed SDK
+        run: ./gradlew :clairveil:verifyChainNeutralAar --build-cache

@@ -18,12 +18,12 @@
 
 영수증 조회 전에 서명 바이트의 Keccak-256 해시와 노드의 접수를 기록합니다. 성공 영수증의 송신자와 목적지가 일치하고, **해당 ABI가 정의한 이벤트까지** 거래 내용과 일치해야 확정입니다. 그전에는 잔액을 늘리거나 입력 노트 예약을 해제하지 마세요.
 
-### IPrivacy V2
+### 재시작 후 영수증 복구
 
-`@maroo-chain/contracts@0.1.0/IPrivacy`와 같은 ABI를 쓰는 체인에서는 SDK에 포함된 어댑터로 입금·송금·배치 송금·출금을 호출합니다.
+Clairveil AAR에는 특정 체인의 ABI가 없습니다. 호출 바이트, 이벤트 형식, 거래 내역 디코딩은 체인 연동 코드가 소유합니다. 재시작이나 릴레이 인계 후 거래를 확인하려면 그 어댑터가 `RecoverableEvmV2AbiAdapter`를 구현하도록 하세요.
 
 ```kotlin
-val abi = IPrivacyV2Abi(evmChainId, privacyChainId, precompileAddress, AssetId(nativeDenom))
+// abi: RecoverableEvmV2AbiAdapter, supplied by the chain integration
 val client = ClairveilEvmClient(abi.deployment, rpc, signer, abi, queries)
 ```
 
@@ -35,6 +35,6 @@ val client = ClairveilEvmClient(abi.deployment, rpc, signer, abi, queries)
 | `REVERTED` | 체인에서 실행에 실패했습니다. 직접 제출이었다면 [입력 노트 복구 절차](WALLET_RECOVERY_KR.md#앱을-다시-열었을-때)를 거쳐야 노트를 다시 쓸 수 있습니다. |
 | `INCLUDED_UNVERIFIED` 또는 일치하는 영수증 없음 | 결제를 확정하거나 예약을 풀지 않습니다. 추후 다시 조회할 수 있게 제출 기록을 유지합니다. |
 
-대납 출금은 인계 전에 `abi.withdrawalCallDigest(proof, payer)`도 저장합니다. 릴레이어가 알려 준 **같은 해시**로 노드에서 영수증과 호출 데이터를 조회해 `abi.inspectRelayedWithdrawalReceipt`에 전달하세요. 릴레이 응답이나 금액 일치만으로는 확정할 수 없습니다. 거래 내역 검색용 `abi.decodeHistoryHints(calldata)`는 커밋먼트와 널리파이어만 읽으며, 소유권·체인 확정·노트 사용 여부를 증명하지 않습니다. 이 API는 IPrivacy V2 전용입니다. ABI가 다른 배포에는 별도 어댑터를 연결하세요.
+대납 출금은 인계 전에 `abi.withdrawalCallDigest(proof, payer)`도 저장합니다. 릴레이어가 알려 준 **같은 해시**로 노드에서 영수증과 호출 데이터를 조회해 `abi.inspectRelayedWithdrawalReceipt`에 전달하세요. 릴레이 응답이나 금액 일치만으로는 확정할 수 없습니다. 어댑터는 출금 호출과 이벤트를 식별해야 합니다. 거래 내역에서 추출한 식별자는 소유권·포함 여부·노트 사용의 증거가 아닙니다.
 
 [마루 샘플](../app/README_KR.md#마루-테스트넷-입금-확인)에서는 서명 없이 입금을 시뮬레이션합니다. [거래 처리 순서](V2_TRANSACTIONS_KR.md)
