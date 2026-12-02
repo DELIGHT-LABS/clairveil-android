@@ -8,8 +8,9 @@ plugins {
     `maven-publish`
 }
 
-group = "io.clairveil"
-version = "0.1.0-alpha01"
+val onJitPack = providers.environmentVariable("JITPACK").orNull == "true"
+group = if (onJitPack) providers.environmentVariable("GROUP").get() else "io.clairveil"
+version = if (onJitPack) providers.environmentVariable("VERSION").get() else "0.1.0"
 
 android {
     namespace = "io.clairveil"
@@ -204,8 +205,8 @@ tasks.withType<org.gradle.api.publish.maven.tasks.AbstractPublishToMaven>().conf
 publishing {
     publications {
         create<MavenPublication>("release") {
-            groupId = "io.clairveil"
-            artifactId = "clairveil-android"
+            groupId = project.group.toString()
+            artifactId = if (onJitPack) providers.environmentVariable("ARTIFACT").get() else rootProject.name
             version = project.version.toString()
 
             afterEvaluate {
