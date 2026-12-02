@@ -4,6 +4,29 @@
 
 Android 라이브러리 하나(`:clairveil`)에 지갑, Cosmos, EVM API가 들어 있습니다. 예제인 `:app`은 배포하지 않습니다. Maven으로 완성된 AAR을 받는 앱에는 Go나 Android NDK가 필요 없습니다.
 
+## JitPack으로 설치하기
+
+앱 프로젝트의 `settings.gradle.kts`에서 기존 `google()`과 `mavenCentral()`은 유지하고, 이 SDK만 JitPack에서 받도록 설정합니다.
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://jitpack.io") } }
+            filter { includeModule("com.github.DELIGHT-LABS", "clairveil-android") }
+        }
+    }
+}
+```
+
+앱 모듈의 `build.gradle.kts`에 아래 한 줄을 추가합니다. 토큰은 필요 없습니다.
+
+```kotlin
+implementation("com.github.DELIGHT-LABS:clairveil-android:v0.1.0")
+```
+
 ## 소스에서 설치하기
 
 1. SDK를 내려받은 저장소에서 JDK 17, Android SDK 36, NDK `27.0.12077973`, 호환되는 Go 도구를 준비합니다(네이티브 모듈 선언: `go 1.25.13`). 다음 명령은 **내 컴퓨터의** Maven 저장소에 라이브러리를 설치합니다.
@@ -27,7 +50,7 @@ dependencyResolutionManagement {
 3. 앱 모듈의 `dependencies`에 [라이브러리 빌드 설정](../clairveil/build.gradle.kts)에 적힌 Android 패키지 버전을 추가합니다. 이 체크아웃의 값은 다음과 같습니다.
 
 ```kotlin
-implementation("io.clairveil:clairveil-android:0.1.0-alpha01")
+implementation("io.clairveil:clairveil-android:0.1.0")
 ```
 
 SDK 저장소 안의 샘플 앱처럼 쓸 때는 `implementation(project(":clairveil"))`면 충분합니다. Maven을 쓰면서 `@aar`를 붙이거나 바이너리만 복사하지 마세요. Maven 메타데이터가 Bouncy Castle, Kotlin, 코루틴 의존성까지 가져옵니다. 로컬 Maven은 개발용이지 원격 배포나 재현 가능한 CI 설정이 아닙니다. `v0.6.1` 같은 프로토콜 버전과 Android 패키지 버전은 **별개**입니다.
