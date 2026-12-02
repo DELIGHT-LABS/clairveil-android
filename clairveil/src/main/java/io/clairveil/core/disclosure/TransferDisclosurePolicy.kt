@@ -23,6 +23,9 @@ public enum class TransferDisclosurePolicy(public val wireValue: Int) {
         get() = (wireValue and FROM.wireValue) != 0
 
     public companion object {
+        public fun fromFields(amount: Boolean, recipient: Boolean, sender: Boolean): TransferDisclosurePolicy =
+            fromWireValue((if (amount) AMOUNT.wireValue else 0) or (if (recipient) TO.wireValue else 0) or (if (sender) FROM.wireValue else 0))
+
         public fun fromWireValue(value: Int): TransferDisclosurePolicy =
             values().firstOrNull { it.wireValue == value }
                 ?: throw ClairveilException(
