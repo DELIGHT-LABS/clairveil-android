@@ -32,6 +32,17 @@ class ClairveilPlannerTest {
                 }
                 assertTrue(ClairveilPlanner.needsZeroDummy(listOf(note(10)), asset, BaseUnits.of(7)))
                 val pair = listOf(note(10), note(0))
+                val single = listOf(note(10))
+                val target = BaseUnits.of(7)
+                val amounts = single.map { it.note.amount }
+                val transferPreview = ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal = false)
+                val withdrawPreview = ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal = true)
+                assertEquals(listOf(TransferPlanAction.PREPARE_DUMMY), transferPreview)
+                assertEquals(listOf(TransferPlanAction.PREPARE_DUMMY, TransferPlanAction.FINAL_TRANSFER), withdrawPreview)
+                assertEquals(ClairveilPlanner.planTransferPreparationActions(single, asset, target), transferPreview)
+                assertEquals(ClairveilPlanner.planWithdrawPreparationActions(single, asset, target), withdrawPreview)
+                assertTrue(ClairveilPlanner.previewPreparation(amounts, BaseUnits.of(10), forWithdrawal = true).isEmpty())
+                assertThrows(Exception::class.java) { ClairveilPlanner.previewPreparation(amounts, BaseUnits.of(11), forWithdrawal = false) }
                 val final = ClairveilPlanner.planTransferStep(pair, TransferRecipient(owner.shieldedAddress, asset, BaseUnits.of(7)), owner.shieldedAddress)
                 assertEquals(TransferPlanAction.FINAL_TRANSFER, final.action)
                 assertEquals(BaseUnits.of(3), final.change!!.amount)

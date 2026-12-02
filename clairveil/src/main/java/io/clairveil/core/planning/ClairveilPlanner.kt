@@ -16,8 +16,7 @@ public object ClairveilPlanner {
         amount: BaseUnits,
         maxSteps: Int = 6
     ): List<TransferPlanAction> = planPreparationActions(
-        spendableNotes = spendableNotes,
-        assetId = assetId,
+        inputAmounts = spendableNotes.filter { it.note.assetId == assetId }.map { it.note.amount },
         amount = amount,
         exactMatchCompletesPlan = false,
         includeFinalTransfer = false,
@@ -30,8 +29,7 @@ public object ClairveilPlanner {
         amount: BaseUnits,
         maxSteps: Int = 6
     ): List<TransferPlanAction> = planPreparationActions(
-        spendableNotes = spendableNotes,
-        assetId = assetId,
+        inputAmounts = spendableNotes.filter { it.note.assetId == assetId }.map { it.note.amount },
         amount = amount,
         exactMatchCompletesPlan = true,
         includeFinalTransfer = true,
@@ -172,9 +170,12 @@ public object ClairveilPlanner {
         target: BaseUnits
     ): Boolean = selectTransferInputs(spendableNotes, assetId, target).needsZeroDummy
 
+    /** Preview only. At proof time the wallet selects fresh, verified and unreserved notes. */
+    public fun previewPreparation(inputAmounts: List<BaseUnits>, amount: BaseUnits, forWithdrawal: Boolean, maxSteps: Int = 6): List<TransferPlanAction> =
+        planPreparationActions(inputAmounts, amount, forWithdrawal, forWithdrawal, maxSteps)
+
     private fun planPreparationActions(
-        spendableNotes: List<SpendableNote>,
-        assetId: AssetId,
+        inputAmounts: List<BaseUnits>,
         amount: BaseUnits,
         exactMatchCompletesPlan: Boolean,
         includeFinalTransfer: Boolean,
@@ -185,10 +186,7 @@ public object ClairveilPlanner {
         clairveilRequire(maxSteps > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Privacy preparation maxSteps must be positive"
         }
-        val amounts =
-            spendableNotes
-                .filter { it.note.assetId == assetId }
-                .mapTo(mutableListOf()) { it.note.amount }
+        val amounts = inputAmounts.toMutableList()
         val actions = mutableListOf<TransferPlanAction>()
 
         repeat(maxSteps) {

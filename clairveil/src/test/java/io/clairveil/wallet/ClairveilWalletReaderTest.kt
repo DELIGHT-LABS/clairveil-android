@@ -2,6 +2,8 @@ package io.clairveil.wallet
 
 import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
+import io.clairveil.core.merkle.MerklePath
+import io.clairveil.core.note.SpendableNote
 import io.clairveil.core.note.v2.V2NoteCipher
 import io.clairveil.core.scan.PrivacyScanCursorV1
 import io.clairveil.core.scan.PrivacyScanPageV2
@@ -10,6 +12,7 @@ import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
 import io.clairveil.storage.ClairveilNoteStore
 import io.clairveil.storage.InMemoryClairveilNoteStore
 import io.clairveil.storage.NoteSpendState
+import io.clairveil.storage.PrivacyNoteScope
 import io.clairveil.storage.StoredNote
 import io.clairveil.support.V2RuntimeFixture
 import kotlinx.coroutines.CancellationException
@@ -17,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -37,6 +41,7 @@ class ClairveilWalletReaderTest {
             assertTrue(balance.isFullyVerified)
             assertEquals(BaseUnits(unit * 5.toBigInteger()), balance.verifiedUnspent)
             assertEquals(List(5) { asset }, balance.notes.map { it.note.assetId })
+            assertNull(balance.availableNotes)
             assertNull(balance.reserved)
             assertNull(balance.available)
             assertEquals(1, f.calls.count { it.first.endsWith("/configuration") })
@@ -59,6 +64,7 @@ class ClairveilWalletReaderTest {
                 fun open() = ClairveilWalletReader.open(f.api, f.trust, material, store, V2NoteCipher(), index)
                 val first = open().refreshBalance(asset, maxPages = 2)
                 assertFalse(first.scanComplete)
+                assertNull(first.availableNotes)
                 assertNull(first.available)
                 assertEquals(BaseUnits(unit), first.verifiedUnspent)
                 assertEquals(first.cursor, store.getPrivacyScanCursor(f.chain))
@@ -78,6 +84,9 @@ class ClairveilWalletReaderTest {
                 assertEquals(4, uncertain.unverifiedNoteCount)
                 assertFalse(uncertain.isFullyVerified)
                 assertEquals(BaseUnits.ZERO, uncertain.verifiedUnspent)
+                assertNull(uncertain.availableNotes)
+                assertNotNull(repaired.availableNotes)
+                assertEquals(repaired.available, repaired.availableNotes!!.fold(BaseUnits.ZERO) { a, n -> a + n.note.amount })
                 assertNull(uncertain.available)
                 f.failNullifiers = null
                 assertEquals(repaired.available, open().refreshBalance(asset).available)
@@ -101,6 +110,27 @@ class ClairveilWalletReaderTest {
             f.observedChain = "different-chain"
             assertThrows(IllegalArgumentException::class.java) { runBlocking { home.refreshBalance(asset) } }
             assertEquals(first.cursor, store.getPrivacyScanCursor(f.chain))
+        }
+    }
+
+    @Test fun reservedNotesStayInInventoryButNotInThePreview(): Unit = runBlocking {
+        val f = V2RuntimeFixture()
+        f.material.use { material ->
+            ClairveilReservationIndex(InMemoryClairveilNoteReservationStore(), ByteArray(32) { 7 }).use { index ->
+                val home = ClairveilWalletReader.open(f.api, f.trust, material, InMemoryClairveilNoteStore(), V2NoteCipher(), index)
+                val before = home.refreshBalance(asset)
+                val selected = requireNotNull(before.availableNotes).first()
+                val scope = PrivacyNoteScope.auditV2(f.chain, "privacy", material.shieldedAddress.encoded, f.trust.networkNonce)
+                val input = SpendableNote(selected.note, selected.commitment, MerklePath(selected.commitment, emptyList(), 0), selected.nullifier)
+                index.manager(scope).reserveSpendableNotes(listOf(input))
+                f.scanOverride = f.emptyPage(before.cursor)
+                val after = home.refreshBalance(asset)
+                assertTrue(after.notes.any { it.commitment == selected.commitment })
+                assertEquals(selected.note.amount, after.reserved)
+                val available = requireNotNull(after.availableNotes)
+                assertTrue(available.none { it.commitment == selected.commitment })
+                assertEquals(after.available, available.fold(BaseUnits.ZERO) { sum, row -> sum + row.note.amount })
+            }
         }
     }
 
