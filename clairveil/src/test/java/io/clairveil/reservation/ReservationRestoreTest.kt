@@ -54,6 +54,56 @@ class ReservationRestoreTest {
         assertEquals(listOf(a, b), store.listReservations())
     }
 
+    @Test fun expiredLocalProofRecoveryRequiresTheExactCleanOperationAndLease(): Unit = runBlocking {
+        val a = record("a", "na").copy(payloadHash = "proof", metadata = mapOf("no_broadcast_attempt" to "true"))
+        val b = a.copy(reservationId = "b", nullifierLookupKey = "nb")
+        val store = InMemoryClairveilNoteReservationStore.restore(listOf(a, b)) { 200 }
+        val ids = listOf("a", "b")
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                store.compareAndSetReservationStatusBatch(
+                    ids.map {
+                        NoteReservationTransition(
+                            it,
+                            NoteReservationStatus.PROOF_READY,
+                            NoteReservationStatus.REPLAN_REQUIRED,
+                            NoteReservationPatch(
+                                leaseOwner = "worker",
+                                leaseToken = "token",
+                                metadata = mapOf("no_broadcast_attempt" to "true", "proof_discarded" to "true")
+                            )
+                        )
+                    }
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { store.discardProvenUnsubmittedProof("operation", "owner", ids.take(1), "proof", "worker", "token") }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { store.discardProvenUnsubmittedProof("operation", "other", ids, "proof", "worker", "token") }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { store.discardProvenUnsubmittedProof("operation", "owner", ids, "proof", "worker", "wrong") }
+        }
+        for (unsafe in listOf(
+            b.copy(signDocHash = "signed"),
+            b.copy(metadata = b.metadata + ("relay_handed_off" to "true")),
+            b.copy(broadcastAttemptCount = 1, broadcastInFlight = true),
+            b.copy(status = NoteReservationStatus.UNKNOWN)
+        )) {
+            val blocked = InMemoryClairveilNoteReservationStore.restore(listOf(a, unsafe)) { 200 }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { blocked.discardProvenUnsubmittedProof("operation", "owner", ids, "proof", "worker", "token") }
+            }
+            assertEquals(listOf(a, unsafe), blocked.listReservations())
+        }
+        assertEquals(listOf(a, b), store.listReservations())
+        val recovered = store.discardProvenUnsubmittedProof("operation", "owner", ids, "proof", "worker", "token")
+        assertEquals(ids, recovered.map { it.reservationId })
+        assertTrue(recovered.all { it.status == NoteReservationStatus.REPLAN_REQUIRED && it.metadata["proof_discarded"] == "true" })
+    }
+
     @Test fun amountBindingUsesTheSameCanonicalHashAcrossTheEntireUint128Range() {
         val manager = ClairveilNoteReservationManager("owner", ByteArray(32) { 9 })
         val max = io.clairveil.core.amount.Amount128.MAX_VALUE

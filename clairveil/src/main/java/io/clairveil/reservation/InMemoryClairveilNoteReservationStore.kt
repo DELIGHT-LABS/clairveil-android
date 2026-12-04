@@ -118,6 +118,44 @@ public class InMemoryClairveilNoteReservationStore(
         }
     }
 
+    /**
+     * Trusted persistence adapter recovery, including an expired lease. Call only after proving
+     * that the original owner cannot export this local proof and atomically checking/closing its
+     * durable submission journal. A time limit alone is not proof of discard. This does not
+     * replace fresh on-chain spend checks when planning another operation.
+     */
+    public suspend fun discardProvenUnsubmittedProof(
+        operationId: String,
+        ownerKeyId: String,
+        reservationIds: List<String>,
+        payloadHash: String,
+        leaseOwner: String,
+        leaseToken: String
+    ): List<NoteReservationRecord> = synchronized(this) {
+        require(reservationIds.isNotEmpty() && listOf(operationId, ownerKeyId, payloadHash, leaseOwner, leaseToken).all(String::isNotBlank))
+        requireCompleteOperations(reservationIds)
+        val records = reservationIds.map(recordsById::getValue)
+        require(
+            records.all {
+                it.operationId == operationId && it.ownerKeyId == ownerKeyId && it.payloadHash == payloadHash &&
+                    it.leaseOwner == leaseOwner && it.leaseToken == leaseToken && it.leaseUntilMillis > 0 &&
+                    it.status == NoteReservationStatus.PROOF_READY && it.signDocHash.isEmpty() &&
+                    it.txBytesHash.isEmpty() && it.submittedTxHash.isEmpty() && it.metadata["relay_handed_off"] in setOf(null, "false")
+            }
+        ) { "Proof discard evidence does not match the complete local reservation" }
+        val now = clockMillis()
+        val updated = records.map { record ->
+            val patch = NoteReservationPatch(
+                metadata = mapOf("no_broadcast_attempt" to "true", "proof_discarded" to "true")
+            )
+            val transition = NoteReservationTransition(record.reservationId, record.status, NoteReservationStatus.REPLAN_REQUIRED, patch)
+            requireTransitionEvidence(record, transition)
+            applyPatch(record, transition.to, patch, now)
+        }
+        updated.forEach { recordsById[it.reservationId] = it }
+        updated
+    }
+
     override suspend fun releaseReservationBatch(
         reservationIds: List<String>,
         ownerKeyId: String,
