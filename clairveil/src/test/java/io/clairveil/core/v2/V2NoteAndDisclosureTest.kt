@@ -3,22 +3,28 @@ package io.clairveil.core.v2
 import io.clairveil.core.ClairveilCore
 import io.clairveil.core.account.PrivacyMaterial
 import io.clairveil.core.account.RootSeed
+import io.clairveil.core.account.ShieldedAddress
+import io.clairveil.core.account.ShieldedAddressCodec
 import io.clairveil.core.amount.Amount128
 import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.crypto.CryptoPrimitives
+import io.clairveil.core.crypto.EdwardsPoint
 import io.clairveil.core.crypto.SecretBytes32
 import io.clairveil.core.disclosure.TransferDisclosureOptions
 import io.clairveil.core.disclosure.TransferDisclosurePolicy
 import io.clairveil.core.disclosure.UserDisclosureMode
 import io.clairveil.core.disclosure.v2.V2DisclosureCodec
+import io.clairveil.core.disclosure.v2.V2DisclosurePlaintext
 import io.clairveil.core.disclosure.v2.V2DisclosurePlane
 import io.clairveil.core.disclosure.v2.V2DisclosureService
 import io.clairveil.core.encoding.Hex
 import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.encoding.v2.V2EncryptedEnvelope
 import io.clairveil.core.encoding.v2.V2EnvelopeKind
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 import io.clairveil.core.note.v2.V2NoteCipher
 import io.clairveil.core.note.v2.V2NoteCodec
 import io.clairveil.core.note.v2.V2NoteRecovery
@@ -130,6 +136,38 @@ class V2NoteAndDisclosureTest {
     }
 
     @Test
+    fun noteCoordinatesAndCompressedKeysMustMatchAValidatedAddress() {
+        owner().use { material ->
+            val address = material.shieldedAddress
+            val spend = requireNotNull(address.spendPublicKey)
+            val view = requireNotNull(address.viewPublicKey)
+            val note = core.createNote(AssetId("uclair"), BaseUnits.of(123), address)
+            V2NoteCodec.encode(note)
+
+            for (key in listOf(spend.copy(x = spend.x + V2Encoding.modulus), spend.copy(compressed = view.compressed))) {
+                val forged = ShieldedAddress(
+                    address.prefix,
+                    address.version,
+                    address.encryptionPublicKey,
+                    address.spendTag,
+                    address.viewTag,
+                    address.encoded,
+                    key,
+                    view
+                )
+                assertThrows(IllegalArgumentException::class.java) { V2NoteCodec.encode(note.copy(recipient = forged)) }
+            }
+            val smallOrder = ShieldedAddressCodec.encode(
+                address.prefix,
+                EdwardsPoint(BigInteger.ZERO, V2Encoding.modulus - BigInteger.ONE),
+                EdwardsPoint(view.x, view.y)
+            )
+            val rejection = assertThrows(ClairveilException::class.java) { V2NoteCodec.encode(note.copy(recipient = smallOrder)) }
+            assertEquals(ClairveilErrorCode.INVALID_ADDRESS, rejection.code)
+        }
+    }
+
+    @Test
     fun outputBuilderKeepsChangePrivateAndSeparatesDisclosureBlindings() {
         val material = owner()
         val note = core.createNote(AssetId("uclair"), BaseUnits(Amount128.MAX_VALUE), material.shieldedAddress)
@@ -168,6 +206,36 @@ class V2NoteAndDisclosureTest {
         }
         assertThrows(IllegalStateException::class.java) { recipient.exportDisclosureBlindings() }
         assertThrows(Exception::class.java) { builder.prepare(AuditKind.TRANSFER, note, material, 1, TransferDisclosureOptions.publicDisclosure(TransferDisclosurePolicy.fromWireValue(1))) }
+    }
+
+    @Test
+    fun batchFullDisclosureDigestMatchesWithOrWithoutASelfViewEnvelope() {
+        owner().use { material ->
+            val address = material.shieldedAddress
+            val note = core.createNote(AssetId("uclair"), BaseUnits.of(123), address)
+            val commitment = core.noteCommitment(note)
+            val kind = AuditKind.BATCH_TRANSFER
+            for (includeSelfView in listOf(true, false)) {
+                V2OutputBuilder().prepare(kind, note, material, 3, includeSelfView = includeSelfView).use { prepared ->
+                    val effect = prepared.effect
+                    assertEquals(commitment, effect.commitment)
+                    val expected = V2DisclosurePlaintext(
+                        V2DisclosurePlane.FULL, 3, V2DisclosurePlaintext.FULL_MARKER, commitment,
+                        Amount128.fromBaseUnits(note.amount), Bytes32.from(V2Encoding.field(note.assetField)),
+                        address.spendPublicKey, address.viewPublicKey, address.spendPublicKey, address.viewPublicKey,
+                        prepared.exportDisclosureBlindings().second
+                    )
+                    val digest = V2DisclosureCodec.digest(expected, kind)
+                    assertEquals(digest, effect.selfFullDisclosureDigest)
+                    if (includeSelfView) {
+                        val decoded = V2DisclosureService.decodeSelfView(effect.selfViewDisclosurePayload, digest, commitment, 3, material.disclosureKey, kind)
+                        assertArrayEquals(V2DisclosureCodec.encode(expected), V2DisclosureCodec.encode(decoded))
+                    } else {
+                        assertTrue(effect.selfViewDisclosurePayload.isEmpty())
+                    }
+                }
+            }
+        }
     }
 
     @Test

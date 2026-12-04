@@ -94,13 +94,6 @@ public class AuditFieldCipher private constructor() : AuditEncryptionProvider, A
         public fun developmentJvm(): AuditFieldCipher = AuditFieldCipher()
 
         /** Public root calculation is not tag authentication or proof/chain verification. */
-        public fun computeRoot(context: AuditContextV2, envelope: AuditEnvelopeV2): AuditCipherRoot {
-            require(envelope.kind == context.kind && envelope.inputCount == context.inputCount && envelope.outputCount == context.outputCount)
-            val ephemeral = envelope.ephemeral
-            val values = context.transcript(envelope.nonce) + listOf(ephemeral.x, ephemeral.y) +
-                (envelope.ciphertext + envelope.tag).map { V2Encoding.field(it.toByteArray()) }
-            val root = AuditSponge.hash2(4 + context.kind.wireValue, values)
-            return AuditCipherRoot(Bytes32.from(V2Encoding.field(root[0])), Bytes32.from(V2Encoding.field(root[1])))
-        }
+        public fun computeRoot(context: AuditContextV2, envelope: AuditEnvelopeV2): AuditCipherRoot = envelope.rootFor(context)
     }
 }

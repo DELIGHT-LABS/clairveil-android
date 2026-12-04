@@ -2,15 +2,13 @@
 
 [한국어](V2_NOTES_AUDIT_DISCLOSURE_KR.md) · [Wallet guide](WALLET_API.md)
 
-A transfer can produce three different records. They serve different readers:
-
 | Record | Why it exists |
 | --- | --- |
 | Encrypted note | The receiving wallet finds and decrypts its payment during a scan. |
 | Mandatory audit envelope | The protocol binds audit information to the active audit key. An app cannot disable this by selecting a private Disclosure policy. |
 | User Disclosure | The sender chooses what payment information to reveal and to whom. Self-view can also let the sender inspect an output later. |
 
-The wallet API assembles the records. The byte formats below matter if you implement storage, decryption or a chain adapter. They apply to Clairveil v0.6.1, Suite 2; Cosmos and EVM use the same formats.
+Cosmos and EVM share these Clairveil v0.6.1 Suite 2 formats.
 
 ## Wire Formats
 
@@ -27,71 +25,65 @@ The wallet API assembles the records. The byte formats below matter if you imple
 | Mandatory batch audit envelope | 5808 bytes | `AuditEnvelopeV2` |
 
 `privacy-fixed-v2` uses binary version 2, 16-byte unsigned amounts, canonical BN254 Fr fields,
-validated nonidentity prime-subgroup keys, strict UTF-8 memos of at most 128 bytes and zero padding.
-Decoders reject unknown domains or versions, reserved bits, trailing bytes, invalid points and noncanonical fields.
+nonidentity prime-subgroup keys, UTF-8 memos up to 128 bytes and zero padding. Decoders reject
+unknown domains or versions, reserved bits, trailing bytes, invalid points and noncanonical fields.
 
-`V2NoteCipher.recover` additionally checks owner, expected commitment and the output-index-bound
-transfer view tag. A successfully decrypted note alone is not chain inclusion or unspent evidence.
-The host must validate scan provenance and refresh nullifiers before spending.
+`V2NoteCipher.recover` checks the owner, expected commitment and transfer view tag bound to the
+output index. Decryption does not establish inclusion or unspent status; see [scan validation](V2_RUNTIME_AND_SCAN.md).
 
 ## Output Preparation And Disclosure
 
-`V2OutputBuilder` prepares one public `V2OutputEffect` and separate private disclosure blindings.
-The effect contains only recovery ciphertext, view tag, user disclosure metadata and self-view data.
-Keep the preparation in trusted wallet memory; persist or transmit only its public effect when
-appropriate. Export private blindings only to an approved trusted prover and close the preparation.
+`V2OutputBuilder` separates the public `V2OutputEffect` from private disclosure blindings.
+Keep blindings out of storage and logs; disclose them only to the trusted prover with user
+consent. Close the preparation after use.
 
-Deposit and the transfer change output omit **all** user/self disclosure fields. Change must return
-to the owner. Transfer recipient and batch outputs carry a full-disclosure digest; their encrypted
-self-view payload is optional. All-private user disclosure has no target, digest or payload.
-Policies 1..7 select amount, recipient and sender fields with bits 1, 2 and 4. Undisclosed fields are
-exact zero sentinels. Asset identity is always present. Public and recipient-encrypted modes share
-the same selected plaintext. Full plaintext uses policy `0xffffffff` and bitmap 7.
+Deposit and change omit all user and self-view fields. Change returns to the owner. Transfer
+recipient and batch outputs require a full-disclosure digest; encrypted self-view is optional.
+All-private user Disclosure omits target, digest and payload. Policies 1–7 select amount,
+recipient and sender with bits 1, 2 and 4. Undisclosed fields are zero; the disclosed plaintext
+always includes the asset. Public and recipient-encrypted modes use the same selected plaintext.
+Full plaintext uses policy `0xffffffff` and bitmap 7.
 
-Transfer and batch have different consensus digest domains and field orders. Pass `AuditKind`
-explicitly for batch preparation/verification; a matching plaintext is not a matching digest.
-`V2DisclosureService` verifies plane, digest, commitment and output index after decoding/decryption.
-Decryption does not verify a transaction proof, chain inclusion or the source's authenticity.
+Transfer and batch use different digest domains and field order. Pass `AuditKind` explicitly for
+batch preparation or verification. `V2DisclosureService` checks plane, digest, commitment and
+output index; it does not verify a proof, inclusion or the source’s identity.
 
-`V2OutputEffects.encodeAux`/`auxDigest` implement the canonical Aux frame, including length prefixes
-and zero digest sentinels. Commitments, proof, audit envelope, creator and fee payer are excluded
-from Aux. The V2 PI23/proof path binds commitments and audit ciphertext roots; the Cosmos adapter
-also enforces the deposit creator principal. A fee payer is not a replacement principal and is not
-implicitly included in the proof. Withdraw recipient, not its relayer/creator, is proof-bound.
+`V2OutputEffects.encodeAux` and `auxDigest` use length prefixes and zero digest sentinels. Aux
+excludes commitments, proof, audit envelope, creator and fee payer. PI23 binds commitments and
+audit ciphertext roots separately; see [principal binding](V2_TRANSACTIONS.md#message-binding).
 
-For a wallet form, use `TransferDisclosurePolicy.fromFields(amount, recipient, sender)` and `TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)` to use the recipient’s encryption key. Pass a separate disclosure target only when explicitly supplied. To show an SDK-validated scan result, `ScannedPaymentDisclosure.from(output)` returns the payment’s declared mode and policy or `null` for a non-payment or unsupported declaration. `opensFor(material)` additionally authenticates an encrypted payload for the unlocked account. A declaration alone does not prove that the wallet can read it.
+Use `TransferDisclosurePolicy.fromFields(amount, recipient, sender)` to choose fields and
+`TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)` to use the recipient’s
+encryption key. Use a separate target only when supplied explicitly. For validated scan outputs,
+`ScannedPaymentDisclosure.from(output)` returns the declared mode and policy, or `null` if the
+output is not a payment or its declaration is unsupported. `opensFor(material)` checks whether
+the unlocked account can authenticate the encrypted payload.
 
 ## Mandatory Audit Suite 2
 
 One Suite 2 envelope covers the entire transaction. Its ciphertext root is part of the proof's public inputs.
 
-- `AuditKeyV2` validates a 64-byte public point and its suite-bound key ID.
-- `AuditContextV2` validates PI0..20, widths, kind/counts and key identity. The network digest binds
-  chain ID, genesis nonce and circuit set `privacy-note-v1-u128-audit-field-v1`.
-- `AuditPlaintext.fromNotes` derives the exact layouts from selected notes: deposit has asset,
-  amount and recipient keys; withdraw has asset and **input commitment**, not withdraw amount;
-  transfer has input commitments and output amounts/keys; batch pads 16 input and 32 output slots.
-  It checks ownership, duplicates, conservation and uint128 totals where applicable.
-- `AuditEnvelopeV2` validates version 2/suite 2 header, nonce, ephemeral point, canonical ciphertext
-  fields and tag. Structural parsing is not authentication.
-- `AuditEncryptionProvider` and `AuditDecryptionProvider` are trusted cryptographic runtime ports.
-  A native provider can return an envelope through `parse` and an encryption through `fromProvider`.
-  The provider owns secret scalar validation and cryptographic correctness; public-root validation
-  is not proof verification or a substitute for a trusted provider.
-- Encryption samples a fresh scalar and nonce for each attempt. Retrying/proving with changed
-  context requires a new preparation. The same encryption cannot be rebound to another context.
-- `AuditAuthorizationV2` carries key ID, positive uint64 epoch and public envelope. Its validation
-  checks metadata/shape, not proof validity. Registry trust, activation/expiry and chain policy must
-  come from validated runtime configuration before constructing the context.
+- `AuditKeyV2` validates a 64-byte public point and suite-bound key ID. `AuditContextV2`
+  validates PI0..20, widths, kind, counts and key identity. The network digest binds chain ID,
+  genesis nonce and circuit set `privacy-note-v1-u128-audit-field-v1`.
+- `AuditPlaintext.fromNotes` makes the layout for each operation. Deposit carries asset,
+  amount and recipient keys; withdraw carries asset and **input commitment**, not the withdrawal
+  amount. Transfer carries input commitments and output amounts and keys; batch pads to 16 inputs
+  and 32 outputs. It checks ownership, duplicates, conservation and uint128 totals where applicable.
+- `AuditEnvelopeV2` checks version 2, suite 2, nonce, ephemeral point, canonical ciphertext fields
+  and tag shape. `AuditAuthorizationV2` carries key ID, positive uint64 epoch and envelope.
+  Structural validation is not authentication or proof verification.
 
-`AuditFieldCipher.developmentJvm()` is for development and conformance tests. Its JVM field and curve operations are variable-time. For production, supply a reviewed constant-time provider. `close()` clears owned byte arrays, not exported data, immutable numbers or other runtime copies.
+Supply trusted `AuditEncryptionProvider` and `AuditDecryptionProvider` implementations. Encryption
+uses a fresh scalar and nonce per attempt and cannot be rebound to another context. A provider
+returning `AuditEncryption.fromProvider` is responsible for scalar validation; the public root
+check does not verify the proof. `AuditFieldCipher.developmentJvm()` is variable-time; use a
+reviewed constant-time implementation in production.
 
 ## Storage Contract
 
-Store notes under the `AUDIT_V2` profile. A note contains one randomness field; its shielded address supplies the recipient keys. Decrypted notes must not be logged.
-
-For V2 persistence use `StoredNoteRecordCodec`, **row version 3**. The row version is independent
-of binary payload version 2 and reservation schema versions. Bind a dedicated partition first:
+Use `StoredNoteRecordCodec` for `AUDIT_V2`. Its **row version 3** is separate from binary payload
+version 2. Bind a dedicated partition first:
 
 ```kotlin
 val scope = PrivacyNoteScope.auditV2(chainId, pool, material.shieldedAddress.encoded, genesisNonce)
@@ -107,45 +99,14 @@ val row = StoredNoteRecordCodec.encode(record, scope)
 val restored = StoredNoteRecordCodec.decode(row, scope)
 ```
 
-The host obtains `genesisNonce` from trusted network configuration, not an arbitrary remote response.
-Every row binds chain, pool, shielded owner, network digest and payload version. Commitment,
-optional nullifier, asset metadata and ownership are revalidated. Unknown fields and malformed rows
-fail closed. Room/SQL encryption, key custody, transactions and cross-process locking remain host
-responsibilities. The codec itself is plaintext and must not be logged or stored unencrypted.
+Use a trusted `genesisNonce`. Each row binds chain, pool, owner, network digest and payload
+version. Decoding rechecks commitment, optional nullifier, asset and ownership and rejects
+unknown fields. The codec returns plaintext: encrypt these rows and never log them.
 
-After loading, cached `VERIFIED_UNSPENT` becomes `UNVERIFIED`; `SPENT` stays spent and `UNKNOWN`
-stays unknown. Cached Merkle paths are not serialized. Refresh nullifiers and obtain current-root
-paths before planning/proving. This does not require replaying genesis solely to refresh spent state.
+On reload, `VERIFIED_UNSPENT` becomes `UNVERIFIED`. `SPENT` and `UNKNOWN` are unchanged. Merkle
+paths are not stored; recheck nullifiers and fetch current-root paths before spending. Follow the
+[atomic scan contract](V2_RUNTIME_AND_SCAN.md#scan-and-storage) for a custom store.
 
-`commitScan` must atomically persist notes, nullifier statuses, the complete cursor and validation
-snapshot, with optimistic expected-cursor checks. A V2 commit must include its exact `scope`.
-The in-memory reference store checks it before any mutation and rejects mixed-format writes.
-A custom store must implement the same checks within its database transaction. A row codec alone
-does not provide scan consistency, rollback handling or reservation lifecycle atomicity.
-
-Never relabel V1 rows/cursors as V2, silently reinterpret an old row or drop unresolved reservations
-and submission journals. Open a new namespace, retain unresolved evidence for reconciliation and
-explicitly rescan/backfill from a trusted checkpoint when upgrading. Old rows report
-`STORAGE_MIGRATION_REQUIRED`; network/owner mismatches report `STORAGE_SCOPE_MISMATCH`.
-No automatic V1-to-V2 fund conversion or chain migration is provided.
-
-## Reference Validation
-
-`conformance/audit_v2/final_{deposit,spend,join,batch}.json` are unmodified upstream frozen KATs
-from `x/privacy/crypto/auditfield/testdata` at Clairveil v0.6.1. They cover exact envelope bytes,
-cipher roots and decrypted fields. Test-only deterministic encryption uses scalar 101 and the
-fixture nonce; this is not a public deterministic encryption API.
-
-`privacy_fixed_v2_go_v0_6_1.json` is generated by the pinned Go implementation using
-`tools/generate-v2-fixture.sh`. It covers amounts 123, `2^64` and `2^128-1`, exact note encodings,
-commitments/nullifiers, all seven user policies and full disclosure, transfer/batch digests,
-Go-encrypted recovery/disclosures and deposit Aux. Ciphertext generation is randomized; plaintext
-and digest expectations are deterministic. Regeneration leaves the upstream checkout unchanged.
-
-```sh
-bash tools/generate-v2-fixture.sh /path/to/clairveil
-```
-
-Android tests additionally cover corruption, wrong keys/context/output index, all frame kinds,
-sentinels, padding/UTF-8, ownership/change, batch padding/overflow, explicit secret lifetimes,
-database reloads and atomic partition rejection. For live-chain coverage, see [validation](VALIDATION_SUMMARY.md).
+Legacy rows report `STORAGE_MIGRATION_REQUIRED`; scope mismatches report `STORAGE_SCOPE_MISMATCH`.
+Do not relabel V1 rows or cursors. Preserve unresolved reservations and submissions when
+[migrating](WALLET_RECOVERY.md). The SDK does not convert funds between protocol versions.

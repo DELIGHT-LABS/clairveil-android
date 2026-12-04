@@ -5,12 +5,16 @@ import io.clairveil.core.asset.AssetId
 import io.clairveil.core.note.ClairveilNoteFormat
 import io.clairveil.core.note.matchesAssetId
 import io.clairveil.core.query.NullifierStatus
+import io.clairveil.core.runtime.PrivacyBlockId
 import io.clairveil.core.scan.PrivacyScanCursorV1
 import io.clairveil.core.scan.PrivacyScanValidationStateSnapshotV2
 import io.clairveil.core.scan.detached
 import io.clairveil.core.types.Bytes32
 
-public class InMemoryClairveilNoteStore : ClairveilNoteStore {
+public class InMemoryClairveilNoteStore : VersionedPrivacyScanStore {
+    private var revision = 0L
+    private var observedHeight = 0L
+    private var block: PrivacyBlockId? = null
     private var owner: PrivacyNoteScope? = null
 
     override suspend fun bindScope(scope: PrivacyNoteScope) {
@@ -36,6 +40,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
                     notesByCommitment.clear()
                     it.forEach { note -> notesByCommitment[note.commitment] = note }
                 }
+            revision++
         }
     }
 
@@ -46,6 +51,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
                     notesByCommitment.clear()
                     it.forEach { note -> notesByCommitment[note.commitment] = note }
                 }
+            revision++
         }
     }
 
@@ -56,6 +62,7 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
                     notesByCommitment.clear()
                     it.forEach { note -> notesByCommitment[note.commitment] = note }
                 }
+            revision++
         }
     }
 
@@ -83,28 +90,50 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
         PrivacyScanCheckpoint(privacyScanCursorsByChain[chainId], privacyScanValidationStatesByChain[chainId]?.detached())
     }
 
+    override suspend fun readScanVersion(chainId: String): PrivacyScanVersion = synchronized(this) {
+        PrivacyScanVersion(PrivacyScanCheckpoint(privacyScanCursorsByChain[chainId], privacyScanValidationStatesByChain[chainId]?.detached()), revision, observedHeight, block)
+    }
+
+    override suspend fun commitScanAt(update: ClairveilNoteStoreScanCommit, expectedRevision: Long, observedHeight: Long, block: PrivacyBlockId?): Long = synchronized(this) {
+        check(revision == expectedRevision && observedHeight >= this.observedHeight) { "Scan observation superseded; reload the checkpoint" }
+        val cursor = update.privacyScanCursor ?: privacyScanCursorsByChain[update.chainId]
+        require((cursor?.height ?: 0) <= observedHeight)
+        require(observedHeight > 0 && (block == null || block.height == observedHeight && block.chainId == update.chainId))
+        require(this.block == null || block != null && (this.block?.height != observedHeight || this.block == block)) { "Scan anchor changed" }
+        applyScan(update, checkCursor = true)
+        this.observedHeight = observedHeight
+        this.block = block
+        revision
+    }
+
     override suspend fun commitScan(update: ClairveilNoteStoreScanCommit) {
         synchronized(this) {
-            require(owner == null || update.chainId == owner?.chainId) { "Scan belongs to another chain" }
-            if (owner?.format == ClairveilNoteFormat.AUDIT_V2) require(update.scope == owner) { "V2 scan requires its exact persisted scope" }
-            if (owner?.format == ClairveilNoteFormat.AUDIT_V2) {
-                require((update.privacyScanCursor == null) == (update.privacyScanValidationState == null)) { "A V2 checkpoint must be complete" }
-            }
-            if (update.scope != null) require(update.scope == owner) { "Scan scope mismatch" }
-            validatePartition(update.notes)
-            check(update.privacyScanCursor == null || privacyScanCursorsByChain[update.chainId] == update.expectedPrivacyCursor) {
-                "Privacy scan checkpoint changed; resume from the current store"
-            }
-            require(update.privacyScanCursor == null || update.expectedPrivacyCursor == null || !update.expectedPrivacyCursor.advancesFrom(update.privacyScanCursor)) { "Use explicit rollback to rewind a checkpoint" }
-            val validation = update.privacyScanValidationState?.detached()
-            val merged = NoteMergeHelper.merge(notesByCommitment.values.toList(), update.notes)
-            val refreshed = NoteMergeHelper.setNullifierStatuses(merged, update.nullifierStatuses)
-            val next = NoteMergeHelper.markSpent(refreshed, update.spentNullifiers).associateBy { it.commitment }
-            notesByCommitment.clear()
-            notesByCommitment.putAll(next)
-            update.privacyScanCursor?.let { cursor -> privacyScanCursorsByChain[update.chainId] = cursor }
-            validation?.let { state -> privacyScanValidationStatesByChain[update.chainId] = state }
+            check(block == null || update.privacyScanCursor == null) { "An anchored checkpoint requires a versioned scan commit" }
+            applyScan(update)
         }
+    }
+
+    private fun applyScan(update: ClairveilNoteStoreScanCommit, checkCursor: Boolean = update.privacyScanCursor != null) {
+        require(owner == null || update.chainId == owner?.chainId) { "Scan belongs to another chain" }
+        if (owner?.format == ClairveilNoteFormat.AUDIT_V2) require(update.scope == owner) { "V2 scan requires its exact persisted scope" }
+        if (owner?.format == ClairveilNoteFormat.AUDIT_V2) {
+            require((update.privacyScanCursor == null) == (update.privacyScanValidationState == null)) { "A V2 checkpoint must be complete" }
+        }
+        if (update.scope != null) require(update.scope == owner) { "Scan scope mismatch" }
+        validatePartition(update.notes)
+        check(!checkCursor || privacyScanCursorsByChain[update.chainId] == update.expectedPrivacyCursor) {
+            "Privacy scan checkpoint changed; resume from the current store"
+        }
+        require(update.privacyScanCursor == null || update.expectedPrivacyCursor == null || !update.expectedPrivacyCursor.advancesFrom(update.privacyScanCursor)) { "Use explicit rollback to rewind a checkpoint" }
+        val validation = update.privacyScanValidationState?.detached()
+        val merged = NoteMergeHelper.merge(notesByCommitment.values.toList(), update.notes)
+        val refreshed = NoteMergeHelper.setNullifierStatuses(merged, update.nullifierStatuses)
+        val next = NoteMergeHelper.markSpent(refreshed, update.spentNullifiers).associateBy { it.commitment }
+        notesByCommitment.clear()
+        notesByCommitment.putAll(next)
+        update.privacyScanCursor?.let { cursor -> privacyScanCursorsByChain[update.chainId] = cursor }
+        validation?.let { state -> privacyScanValidationStatesByChain[update.chainId] = state }
+        revision++
     }
 
     override suspend fun rollbackTo(heightOrBlock: Long) {
@@ -118,6 +147,9 @@ public class InMemoryClairveilNoteStore : ClairveilNoteStore {
             // No historical atomic checkpoint is retained by this in-memory implementation.
             privacyScanCursorsByChain.clear()
             privacyScanValidationStatesByChain.clear()
+            observedHeight = 0
+            block = null
+            revision++
         }
     }
 

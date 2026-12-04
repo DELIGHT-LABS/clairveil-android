@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AuditFieldProofSessionTest {
@@ -73,6 +74,7 @@ class AuditFieldProofSessionTest {
             f.runtime.recordIndex = 0; f.runtime.scheduleOverride = null
             val p = f.prepared(AuditKind.WITHDRAW)
             var now = 100L; var called = false
+            var verifierCalls = 0
             val session = AuditFieldProofSession(
                 AuditFieldProver {
                     called = true
@@ -86,46 +88,77 @@ class AuditFieldProofSessionTest {
                     f.snapshot().let { if (mode == 1 && called) AuditProofSnapshot(it.runtime, Bytes32.from(ByteArray(32) { 9 })) else it }
                 },
                 f.artifacts,
-                AuditProofVerifier { _, _, _, _ -> error("Stale response cannot reach verification") },
+                AuditProofVerifier { _, _, _, _ -> verifierCalls++; true },
                 { now }
             )
-            assertThrows(Exception::class.java) { runBlocking { session.prove(p) } }
+            val error = assertThrows(IllegalArgumentException::class.java) { runBlocking { session.prove(p) } }
+            assertEquals(if (mode == 1) "Audit verifier artifact changed" else "Audit preparation is stale or expired", error.message)
+            assertTrue(called)
+            assertEquals(0, verifierCalls)
             assertThrows(Exception::class.java) { p.exportWitnessScalar() }
         }
     }
 
     @Test
-    fun expiryDuringWitnessSigningPreventsSendingAnyRequest(): Unit = runBlocking {
-        val f = V2ProofFixture()
-        val p = f.prepared(AuditKind.DEPOSIT)
-        var now = 100L
-        var witness: GnarkAuditWitness? = null
-        val session = AuditFieldProofSession(
-            AuditFieldProver { error("Expired witness must not be transmitted") },
-            AuditWitnessProvider { f.witness(it).also { w -> witness = w; now = p.intent.expiresAtUnix } },
-            AuditProofSnapshotSource { f.snapshot() },
-            f.artifacts,
-            AuditProofVerifier { _, _, _, _ -> error("No proof exists") },
-            { now }
-        )
-        assertThrows(Exception::class.java) { runBlocking { session.prove(p) } }
-        assertThrows(Exception::class.java) { witness!!.exportBytes() }
+    fun rotationHaltOrExpiryDuringWitnessSigningPreventsSendingAnyRequest(): Unit = runBlocking {
+        for (mode in 0..2) {
+            val f = V2ProofFixture()
+            val p = f.prepared(AuditKind.DEPOSIT)
+            var now = 100L
+            var requests = 0
+            var witness: GnarkAuditWitness? = null
+            val session = AuditFieldProofSession(
+                AuditFieldProver { requests++; error("Stale witness must not be transmitted") },
+                AuditWitnessProvider {
+                    f.witness(it).also { w ->
+                        witness = w
+                        when (mode) {
+                            0 -> f.runtime.recordIndex = 1
+                            1 -> f.halt()
+                            2 -> now = p.intent.expiresAtUnix
+                        }
+                    }
+                },
+                AuditProofSnapshotSource { f.snapshot() },
+                f.artifacts,
+                AuditProofVerifier { _, _, _, _ -> error("No proof exists") },
+                { now }
+            )
+            val error = assertThrows(IllegalArgumentException::class.java) { runBlocking { session.prove(p) } }
+            assertEquals("Audit preparation is stale or expired", error.message)
+            assertEquals(0, requests)
+            assertThrows(Exception::class.java) { witness!!.exportBytes() }
+        }
     }
 
     @Test
-    fun rotationDuringLocalVerificationStillInvalidatesTheResult(): Unit = runBlocking {
-        val f = V2ProofFixture()
-        val p = f.prepared(AuditKind.DEPOSIT)
-        val session = AuditFieldProofSession(
-            AuditFieldProver { AuditFieldProofJson.decode(f.response(AuditKind.DEPOSIT)) },
-            AuditWitnessProvider { f.witness(it) },
-            AuditProofSnapshotSource { f.snapshot() },
-            f.artifacts,
-            AuditProofVerifier { _, _, _, _ -> f.runtime.recordIndex = 1; true },
-            { 100 }
-        )
-        assertThrows(Exception::class.java) { runBlocking { session.prove(p) } }
-        assertThrows(Exception::class.java) { p.exportWitnessScalar() }
+    fun rotationHaltOrExpiryDuringLocalVerificationStillInvalidatesTheResult(): Unit = runBlocking {
+        for (mode in 0..2) {
+            val f = V2ProofFixture()
+            val p = f.prepared(AuditKind.DEPOSIT)
+            var now = 100L
+            var verifierCalls = 0
+            val session = AuditFieldProofSession(
+                AuditFieldProver { AuditFieldProofJson.decode(f.response(AuditKind.DEPOSIT)) },
+                AuditWitnessProvider { f.witness(it) },
+                AuditProofSnapshotSource { f.snapshot() },
+                f.artifacts,
+                AuditProofVerifier { _, _, _, _ ->
+                    verifierCalls++
+                    when (mode) {
+                        0 -> f.runtime.recordIndex = 1
+                        1 -> f.halt()
+                        2 -> now = p.intent.expiresAtUnix
+                    }
+                    true
+                },
+                { now }
+            )
+            val error = assertThrows(IllegalArgumentException::class.java) { runBlocking { session.prove(p) } }
+            assertEquals("Audit preparation is stale or expired", error.message)
+            assertEquals(1, verifierCalls)
+            assertThrows(Exception::class.java) { p.exportWitnessScalar() }
+        }
     }
 
     @Test
@@ -133,21 +166,32 @@ class AuditFieldProofSessionTest {
         for (rotate in listOf(false, true)) {
             val f = V2ProofFixture()
             val p = f.prepared(AuditKind.WITHDRAW)
+            var witnessCalls = 0
+            var proverCalls = 0
             val session = AuditFieldProofSession(
-                AuditFieldProver { error("No witness may reach the prover") },
-                AuditWitnessProvider { error("Reservation preflight must finish on the same namespace") },
+                AuditFieldProver { proverCalls++; AuditFieldProofJson.decode(f.response(AuditKind.WITHDRAW)) },
+                AuditWitnessProvider { witnessCalls++; f.witness(it) },
                 AuditProofSnapshotSource { f.snapshot() },
                 f.artifacts,
                 AuditProofVerifier { _, _, _, _ -> error("No proof exists") },
                 { 100 }
             )
-            assertThrows(Exception::class.java) {
+            val error = assertThrows(Exception::class.java) {
                 runBlocking {
                     session.prove(p) {
                         if (rotate) f.runtime.recordIndex = 1 else throw CancellationException("Reservation cancelled")
                     }
                 }
             }
+            if (rotate) {
+                assertTrue(error is IllegalArgumentException)
+                assertEquals("Audit preparation is stale or expired", error.message)
+            } else {
+                assertTrue(error is CancellationException)
+                assertEquals("Reservation cancelled", error.message)
+            }
+            assertEquals(0, witnessCalls)
+            assertEquals(0, proverCalls)
             assertThrows(Exception::class.java) { p.exportWitnessScalar() }
         }
     }
@@ -173,5 +217,10 @@ class AuditFieldProofSessionTest {
         resume.complete(Unit)
         first.await().requireFresh(f.snapshot(), 100)
         assertThrows(Exception::class.java) { p.exportWitnessScalar() }
+    }
+
+    private fun V2ProofFixture.halt() {
+        runtime.scheduleOverride = org.json.JSONObject(runtime.record().getJSONObject("schedule").toString())
+            .put("halted", true).toString()
     }
 }

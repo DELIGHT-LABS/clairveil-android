@@ -17,8 +17,23 @@ public class AuditEnvelopeV2 private constructor(
 ) {
     private val nonceValue = nonce.copyOf()
     private val cipher = ciphertext.toList()
+    private var lastRoot: Pair<AuditContextV2, AuditCipherRoot>? = null
     public val nonce: ByteArray get() = nonceValue.copyOf()
     public val ciphertext: List<Bytes32> get() = cipher.toList()
+
+    /** Only this immutable envelope and exact public context share a digest; neither chain freshness nor proof validity is cached. */
+    @Synchronized
+    internal fun rootFor(context: AuditContextV2): AuditCipherRoot {
+        lastRoot?.let { (bound, root) -> if (bound === context) return root }
+        require(kind == context.kind && inputCount == context.inputCount && outputCount == context.outputCount)
+        val values = context.transcript(nonceValue) + listOf(ephemeral.x, ephemeral.y) +
+            (cipher + tag).map { V2Encoding.field(it.toByteArray()) }
+        val root = AuditSponge.hash2(4 + kind.wireValue, values)
+        return AuditCipherRoot(Bytes32.from(V2Encoding.field(root[0])), Bytes32.from(V2Encoding.field(root[1]))).also {
+            lastRoot = context to it
+        }
+    }
+
     public fun toByteArray(): ByteArray = ByteBuffer.allocate(kind.envelopeSize).apply {
         put(header(kind, inputCount, outputCount))
         put(nonceValue)

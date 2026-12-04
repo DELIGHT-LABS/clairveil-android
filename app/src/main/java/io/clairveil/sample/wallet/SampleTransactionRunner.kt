@@ -3,6 +3,7 @@ package io.clairveil.sample.wallet
 import io.clairveil.sample.maroo.toJournalEntry
 import io.clairveil.wallet.ClairveilPreparedTransaction
 import io.clairveil.wallet.ClairveilTransactionAction
+import io.clairveil.wallet.ClairveilWallet
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.math.BigInteger
@@ -13,14 +14,26 @@ internal class SampleTransactionRunner(
     private val phase: (String) -> Unit,
     private val log: (String) -> Unit,
     private val approve: suspend (ClairveilPreparedTransaction, DevelopmentAccount, Int) -> Boolean,
-    private val refresh: suspend () -> Unit
+    private val refresh: suspend () -> Unit,
+    private val refreshHistory: suspend () -> Unit
 ) {
     suspend fun execute(draft: TransactionDraft) {
         val expiry = System.currentTimeMillis() / 1000 + draft.expirySeconds
+        var confirmedHelper: ClairveilPreparedTransaction? = null
         for (number in 1..32) {
             phase("Proving step $number")
-            val step = prepare(draft, expiry)
-            val continuePlanning = try {
+            val previous = confirmedHelper
+            val step = if (previous == null) {
+                prepare(session.wallet, draft, expiry)
+            } else {
+                session.wallet.prepareAfterHelper(previous) { prepare(this, draft, expiry) } ?: run {
+                    phase("Waiting for confirmed helper evidence")
+                    log("status=waiting_for_helper_evidence\nhelper_operation=${previous.operationId}\nNo follow-up was signed. Check the confirmed helper in History.")
+                    refreshHistory()
+                    return
+                }
+            }
+            val continueSequence = try {
                 step.use {
                     val payer = if (step.canRelay) session.accounts.single { it.id == draft.relayerId && it.id != session.account.id } else session.account
                     if (step.canRelay) session.journal.edit(step.operationId) { it.put("payer", payer.id) }
@@ -38,6 +51,7 @@ internal class SampleTransactionRunner(
                     }
                     val fee = session.profile.config.feeAmount.removeSuffix(session.profile.config.denom).toBigInteger()
                     require(session.maroo != null || session.bank(payer.address) >= principal + fee) { "Fee payer has insufficient transparent funds" }
+                    step.helperEffects?.let { session.journal.recordHelperEffects(step.operationId, it) }
                     session.maroo?.abi?.let { abi ->
                         val event = abi.expectedEvent(step.proof, payer.address)
                         session.journal.edit(step.operationId) { it.put("expected_maroo_event", event.toJournalEntry()) }
@@ -61,15 +75,19 @@ internal class SampleTransactionRunner(
                 }
                 throw error
             }
-            refresh()
-            if (!continuePlanning) return
+            if (!continueSequence) {
+                refresh()
+                return
+            }
+            confirmedHelper = step
         }
         error("Preparation step limit reached; inspect notes before continuing")
     }
 
-    private suspend fun prepare(draft: TransactionDraft, expiry: Long): ClairveilPreparedTransaction = with(session) {
+    private suspend fun prepare(wallet: ClairveilWallet, draft: TransactionDraft, expiry: Long): ClairveilPreparedTransaction {
         require(expiry > System.currentTimeMillis() / 1000) { "Approved sequence expired" }
-        when (draft.mode) {
+        val asset = session.asset
+        return when (draft.mode) {
             TransactionDraft.Mode.DEPOSIT -> wallet.prepareDeposit(asset, draft.amount, expiry, draft.memo)
             TransactionDraft.Mode.TRANSFER -> wallet.prepareTransferStep(draft.payments.single(), expiry, draft.disclosures.single(), draft.selfView)
             TransactionDraft.Mode.BATCH -> wallet.prepareBatchTransfer(draft.payments, expiry, draft.disclosures, draft.selfView)

@@ -132,6 +132,68 @@ class StoredNoteRecordCodecTest {
         assertEquals(NoteSpendState.SPENT, NoteMergeHelper.merge(listOf(current.copy(state = NoteSpendState.SPENT)), listOf(unknown)).single().state)
     }
 
+    @Test fun warmRowsNeverConferAuthorityOrHideCorruptionAndPublicCopiesDropEvidence() {
+        val record = record()
+        val row = StoredNoteRecordCodec.encode(record, scope)
+        val decoder = ScopedNoteRecordCodec(scope, capacity = 1)
+        val first = decoder.decode(row, scope)
+        val second = decoder.decode(JSONObject(row).put("state", "UNKNOWN").put("nullifier", JSONObject.NULL).toString(), scope)
+        assertNull(second.nullifier)
+        assertEquals(NoteSpendState.UNKNOWN, second.state)
+        org.junit.Assert.assertSame(first.note.verifiedIdentity(), second.note.verifiedIdentity())
+        first.note.recipient.spendTag.fill(0)
+        assertFalse(second.note.recipient.spendTag.all { it == 0.toByte() })
+        val bad = Bytes32.from(ByteArray(32))
+        for ((key, value) in listOf("asset_id" to "other", "nullifier" to bad.toHex(), "commitment" to bad.toHex(), "spent_height" to "-1", "version" to "99")) {
+            assertThrows(ClairveilException::class.java) { decoder.decode(JSONObject(row).put(key, value).toString(), scope) }
+        }
+        for (other in listOf(scope.copy(pool = "other"), scope.copy(networkDigest = Bytes32.from(ByteArray(32) { 8 })))) {
+            assertThrows(ClairveilException::class.java) { decoder.decode(row, other) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { StoredNoteRecordCodec.validate(first.copy(note = first.note.copy(randomness = java.math.BigInteger.ONE)), scope) }
+        org.junit.Assert.assertNotSame(first.note.verifiedIdentity(), first.note.copy(memo = "changed").verifiedIdentity())
+        val next = StoredNoteRecordCodec.encode(record(), scope)
+        decoder.decode(next, scope)
+        decoder.decode(row, scope)
+        assertEquals(3L, decoder.payloadDecodes)
+        decoder.close()
+        assertThrows(IllegalStateException::class.java) { decoder.decode(row, scope) }
+    }
+
+    @Test fun sameCommitmentDoesNotAuthenticateDifferentMemoBytesOrPadding() {
+        val first = record()
+        val second = first.copy(note = first.note.copy(memo = "other memo"))
+        val oldRow = StoredNoteRecordCodec.encode(first, scope)
+        val newRow = StoredNoteRecordCodec.encode(second, scope)
+        ScopedNoteRecordCodec(scope).use { codec ->
+            assertEquals(first.commitment, codec.decode(oldRow, scope).commitment)
+            val restored = codec.decode(newRow, scope)
+            assertEquals(first.commitment, restored.commitment)
+            assertEquals("other memo", restored.note.memo)
+            val corrupt = JSONObject(newRow)
+            corrupt.put("note_hex", corrupt.getString("note_hex").dropLast(2) + "01")
+            assertThrows(ClairveilException::class.java) { codec.decode(corrupt.toString(), scope) }
+            assertEquals("memo", codec.decode(oldRow, scope).note.memo)
+            assertEquals(2L, codec.payloadDecodes)
+        }
+    }
+
+    @Test fun aFreshScanCanSeedTheNextSessionWithoutTransferringItsSourceOrStatus() {
+        val incoming = record()
+        ScopedNoteRecordCodec(scope).use { codec ->
+            val encoded = codec.encode(incoming, scope)
+            val row = JSONObject(encoded).put("state", "UNKNOWN").put("source", JSONObject.NULL)
+            val restored = codec.decode(row.toString(), scope)
+            org.junit.Assert.assertSame(incoming.note.verifiedIdentity(), restored.note.verifiedIdentity())
+            assertEquals(0, codec.payloadDecodes)
+            assertNull(restored.source)
+            assertNull(restored.note.source)
+            assertNull(restored.merklePath)
+            assertEquals(NoteSpendState.UNKNOWN, restored.state)
+            assertThrows(IllegalArgumentException::class.java) { codec.encode(incoming.copy(nullifier = Bytes32.from(ByteArray(32))), scope) }
+        }
+    }
+
     private suspend fun assertSuspendFails(block: suspend () -> Unit) {
         var failed = false
         try { block() } catch (_: IllegalArgumentException) { failed = true }

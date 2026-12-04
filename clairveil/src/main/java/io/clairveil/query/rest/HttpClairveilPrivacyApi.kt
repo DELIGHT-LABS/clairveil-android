@@ -19,11 +19,13 @@ import io.clairveil.core.query.ReserveState
 import io.clairveil.core.runtime.AuditConfigurationV2
 import io.clairveil.core.runtime.AuditKeyQueryV2
 import io.clairveil.core.runtime.AuditKeyScheduleV2
+import io.clairveil.core.runtime.PrivacyBlockId
 import io.clairveil.core.scan.PrivacyScanCursorV1
 import io.clairveil.core.scan.PrivacyScanPageV2
 import io.clairveil.core.types.Bytes32
 import io.clairveil.query.ClairveilPrivacyReadApi
 import io.clairveil.query.PrivacyChainReport
+import io.clairveil.query.runtime.PinnedRuntimeQueries
 import org.bouncycastle.util.encoders.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,7 +36,32 @@ public class HttpClairveilPrivacyApi(
     private val config: PrivacyRestConfig,
     private val timeoutMillis: Long = 30_000,
     private val transport: PrivacyHttpTransport = JavaNetPrivacyHttpTransport()
-) : ClairveilPrivacyReadApi {
+) : ClairveilPrivacyReadApi, PinnedRuntimeQueries {
+    override suspend fun blockId(height: Long?): PrivacyBlockId? {
+        require(height == null || height > 0)
+        val body = try {
+            transport.get("$base/cosmos/base/tendermint/v1beta1/blocks/" + (height ?: "latest"), timeoutMillis)
+        } catch (e: PrivacyHttpException) {
+            if (e.status in setOf(401, 403, 404, 405, 501)) return null
+            throw e
+        }
+        val response = JSONObject(body)
+        val header = (response.optJSONObject("sdk_block") ?: response.getJSONObject("block")).getJSONObject("header")
+        val hash = response.getJSONObject("block_id").getString("hash")
+        require(hash.length == 44)
+        val bytes = Base64.decode(hash)
+        require(Base64.toBase64String(bytes) == hash)
+        return PrivacyBlockId(header.getString("chain_id"), header.getString("height").toLong(), Bytes32.from(bytes)).also {
+            require(height == null || it.height == height) { "Wrong historical block" }
+        }
+    }
+
+    override suspend fun circuitConfigAt(height: Long): CircuitConfig =
+        parseCircuitConfig(transport.getAtHeight("$base/clairveil/privacy/v1/circuit_config", height, timeoutMillis))
+
+    override suspend fun disclosureConfigAt(height: Long): DisclosureConfig =
+        parseDisclosureConfig(transport.getAtHeight("$base/clairveil/privacy/v1/disclosure_config", height, timeoutMillis))
+
     private val base = config.restEndpoint.trimEnd('/')
     private val auditRuntime = HttpAuditRuntimeQueries(base, timeoutMillis, transport)
 

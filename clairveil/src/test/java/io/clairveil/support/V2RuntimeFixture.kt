@@ -17,6 +17,7 @@ import io.clairveil.query.rest.PrivacyRestConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
+import java.util.concurrent.CopyOnWriteArrayList
 
 internal class V2RuntimeFixture(identityOverride: JSONObject? = null) : PrivacyHttpTransport {
     val json = resource("privacy_runtime_v2_go_v0_6_1.json")
@@ -38,13 +39,14 @@ internal class V2RuntimeFixture(identityOverride: JSONObject? = null) : PrivacyH
     var scheduleOverride: String? = null
     var keyOverride: String? = null
     var observedChain = chain
+    var blockResponse: ((String) -> String)? = null
     var manifestAvailable = true
     var failNullifiers: Exception? = null
     var spent = emptySet<String>()
     var nullifierResponse: String? = null
     var scanOverride: String? = null
     var scanIndex = 0
-    val calls = mutableListOf<Triple<String, Long?, String?>>()
+    val calls = CopyOnWriteArrayList<Triple<String, Long?, String?>>()
     val api = HttpClairveilPrivacyApi(PrivacyRestConfig("https://query.example.invalid", chain), transport = this)
     val material by lazy {
         val note = V2NoteCodec.decode(Hex.decode(resource("privacy_fixed_v2_go_v0_6_1.json").getJSONArray("vectors").getJSONObject(1).getString("note_hex")))
@@ -64,6 +66,7 @@ internal class V2RuntimeFixture(identityOverride: JSONObject? = null) : PrivacyH
     private fun read(url: String, height: Long?): String {
         calls += Triple(url, height, null)
         return when {
+            "/blocks/" in url -> blockResponse?.invoke(url.substringAfterLast('/')) ?: throw io.clairveil.query.rest.PrivacyHttpException(404)
             url.endsWith("/node_info") -> JSONObject().put("default_node_info", JSONObject().put("network", observedChain)).toString()
             url.endsWith("/configuration") -> configuration
             url.endsWith("/key_schedule") -> scheduleOverride ?: record().getJSONObject("schedule").toString()

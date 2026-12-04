@@ -4,7 +4,6 @@ import io.clairveil.core.amount.Amount128
 import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.note.ClairveilNote
-import io.clairveil.core.note.NoteCommitments
 import io.clairveil.core.note.v2.V2NoteCodec
 import io.clairveil.core.types.Bytes32
 
@@ -41,9 +40,9 @@ public class AuditPlaintext(public val kind: AuditKind, fields: List<Bytes32>) :
             }
             if (kind == AuditKind.WITHDRAW) Amount128.fromBaseUnits(inputs.single().amount).requirePositive()
             val fields = mutableListOf(asset)
-            val core = NoteCommitments
-            require(inputs.map { core.noteCommitment(it) }.distinct().size == inputs.size) { "Duplicate audit inputs" }
-            require(outputs.map { core.noteCommitment(it) }.distinct().size == outputs.size) { "Duplicate audit outputs" }
+            val inputCommitments = inputs.map { it.verifiedIdentity().commitment }
+            require(inputCommitments.distinct().size == inputs.size) { "Duplicate audit inputs" }
+            require(outputs.map { it.verifiedIdentity().commitment }.distinct().size == outputs.size) { "Duplicate audit outputs" }
             if (inputs.isNotEmpty()) {
                 val owner = inputs.first()
                 fun sameOwner(note: ClairveilNote): Boolean = note.receiverSpendPubKeyX == owner.receiverSpendPubKeyX &&
@@ -57,7 +56,9 @@ public class AuditPlaintext(public val kind: AuditKind, fields: List<Bytes32>) :
                 fields += listOf(note.amount.value, note.receiverSpendPubKeyX, note.receiverSpendPubKeyY, note.receiverViewPubKeyX, note.receiverViewPubKeyY)
             } else {
                 val capacity = if (kind == AuditKind.BATCH_TRANSFER) 16 else inputs.size
-                repeat(capacity) { i -> fields += if (i < inputs.size) V2Encoding.field(core.noteCommitment(inputs[i]).toByteArray()) else java.math.BigInteger.ZERO }
+                repeat(capacity) { i ->
+                    fields += inputCommitments.getOrNull(i)?.let { V2Encoding.field(it.toByteArray()) } ?: java.math.BigInteger.ZERO
+                }
                 val outputCapacity = if (kind == AuditKind.BATCH_TRANSFER) 32 else outputs.size
                 repeat(outputCapacity) { i ->
                     if (i < outputs.size) {

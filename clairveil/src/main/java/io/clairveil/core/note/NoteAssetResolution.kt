@@ -8,7 +8,7 @@ public fun ClairveilNote.matchesAssetId(assetId: AssetId): Boolean =
 
 public fun ClairveilNote.withResolvedAssetId(assetId: AssetId): ClairveilNote =
     if (matchesAssetId(assetId) && this.assetId != assetId) {
-        copy(assetId = assetId)
+        withMetadata(asset = assetId)
     } else {
         this
     }

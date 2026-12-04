@@ -81,7 +81,7 @@ class ClairveilWalletReaderTest {
                 f.failNullifiers = IllegalStateException("offline")
                 val uncertain = open().refreshBalance(asset)
                 assertTrue(uncertain.scanComplete)
-                assertEquals(4, uncertain.unverifiedNoteCount)
+                assertEquals(5, uncertain.unverifiedNoteCount)
                 assertFalse(uncertain.isFullyVerified)
                 assertEquals(BaseUnits.ZERO, uncertain.verifiedUnspent)
                 assertNull(uncertain.availableNotes)

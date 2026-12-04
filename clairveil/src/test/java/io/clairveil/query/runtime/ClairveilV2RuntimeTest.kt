@@ -63,7 +63,7 @@ class ClairveilV2RuntimeTest {
         val f = V2RuntimeFixture()
         suspend fun reject() { assertThrows(Exception::class.java) { runBlocking { ClairveilV2RuntimeLoader(f.api, f.trust).load() } } }
         f.observedChain = "different"; reject()
-        assertEquals(1, f.calls.size)
+        assertEquals(listOf("latest", "node_info"), f.calls.map { it.first.substringAfterLast('/') })
         f.observedChain = f.chain
         for (key in listOf("network_nonce", "circuit_identity", "initial_height")) {
             val config = JSONObject(f.json.getJSONObject("configuration").toString())

@@ -5,6 +5,8 @@ import io.clairveil.core.crypto.CryptoPrimitives
 import io.clairveil.core.encoding.Bech32
 import io.clairveil.core.encoding.Hex
 import io.clairveil.core.query.NullifierStatus
+import io.clairveil.core.query.PrivacyBlockSource
+import io.clairveil.core.runtime.PrivacyBlockId
 import io.clairveil.core.types.Bytes32
 import io.clairveil.cosmos.account.CosmosAccountInfo
 import io.clairveil.cosmos.config.ClairveilCosmosConfig
@@ -13,9 +15,13 @@ import io.clairveil.cosmos.signing.CosmosClairveilSigner
 import io.clairveil.cosmos.transaction.CosmosTxResult
 import io.clairveil.cosmos.transaction.v2.CosmosV2Submitter
 import io.clairveil.operation.PrivacySubmissionObserver
+import io.clairveil.operation.v2.ClairveilV2OperationPreparer
 import io.clairveil.prover.v2.AuditProofSnapshotSource
 import io.clairveil.query.ClairveilPrivacyReadApi
+import io.clairveil.reservation.ClairveilNoteReservationManager
+import io.clairveil.reservation.NoteReservationStatus
 import io.clairveil.support.V2ProofFixture
+import io.clairveil.support.V2SpendFixture
 import io.clairveil.support.verified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -32,6 +38,8 @@ class CosmosV2SubmitterTest {
         var signed = 0
         var broadcasts = 0
         var queries = 0
+        var blockReads = 0
+        var block: PrivacyBlockId? = null
         var afterSign: suspend () -> Unit = {}
         var evidence: (List<Bytes32>) -> List<NullifierStatus> = { it.map(NullifierStatus::verifiedUnspent) }
         var send: suspend (ByteArray, suspend (String) -> Unit) -> CosmosTxResult = { bytes, accepted ->
@@ -39,7 +47,11 @@ class CosmosV2SubmitterTest {
             accepted(hash)
             CosmosTxResult(hash, 21, 0)
         }
-        val api: ClairveilCosmosApi = object : ClairveilCosmosApi, ClairveilPrivacyReadApi by f.runtime.api {
+        val api: ClairveilCosmosApi = object : ClairveilCosmosApi, ClairveilPrivacyReadApi by f.runtime.api, PrivacyBlockSource {
+            override suspend fun blockId(height: Long?): PrivacyBlockId? {
+                blockReads++
+                return block?.takeIf { it.height == height }
+            }
             override suspend fun getAccountInfo(address: String): CosmosAccountInfo = CosmosAccountInfo(address, 7, 3)
             override suspend fun checkNullifiersAtHeight(nullifiers: List<Bytes32>, stateHeight: Long): List<NullifierStatus> {
                 assertEquals(20, stateHeight.toInt())
@@ -63,7 +75,96 @@ class CosmosV2SubmitterTest {
             }
         }
         val config = ClairveilCosmosConfig("https://query.example.invalid", chainId = "fixture-chain-1", accountPrefix = "clair", denom = "uclair", feeAmount = "5000uclair", gasLimit = 300_000)
-        fun submitter(): CosmosV2Submitter = CosmosV2Submitter(config, api, signer, AuditProofSnapshotSource { f.snapshot() }, nowUnix = { now })
+        fun submitter(snapshots: AuditProofSnapshotSource = AuditProofSnapshotSource { f.snapshot() }): CosmosV2Submitter =
+            CosmosV2Submitter(config, api, signer, snapshots, nowUnix = { now })
+    }
+
+    @Test fun standaloneWriterRechecksPinnedSpendsAfterApprovalButDoesNotRecheckAnInputlessDeposit(): Unit = runBlocking {
+        for (kind in listOf(AuditKind.WITHDRAW, AuditKind.DEPOSIT)) {
+            val h = Harness()
+            if (kind == AuditKind.DEPOSIT) h.address = Bech32.encode("clair", ByteArray(20) { 0x31 })
+            val proof = h.f.verified(kind)
+            val runtime = h.f.snapshot().runtime
+            val pin = PrivacyBlockId(h.f.runtime.chain, runtime.stateHeight, Bytes32.from(ByteArray(32) { 1 }))
+            val snapshot = h.f.artifacts.snapshot(runtime.atBlock(pin))
+            h.block = pin
+            h.afterSign = {
+                h.evidence = { selected ->
+                    h.block = pin.copy(hash = Bytes32.from(ByteArray(32) { 2 }))
+                    selected.map(NullifierStatus::verifiedUnspent)
+                }
+            }
+            val writer = h.submitter(AuditProofSnapshotSource { snapshot })
+            if (kind == AuditKind.DEPOSIT) {
+                assertEquals(21L, writer.submit(proof).heightOrBlock)
+                assertEquals(0, h.blockReads)
+                assertEquals(1, h.broadcasts)
+            } else {
+                assertThrows(IllegalStateException::class.java) { runBlocking { writer.submit(proof) } }
+                assertEquals(2, h.blockReads)
+                assertEquals(0, h.broadcasts)
+            }
+            assertEquals(1, h.signed)
+        }
+    }
+
+    @Test
+    fun walletSharesExactlyOneSnapshotAndSelectedCheckAtEachSubmissionBoundary(): Unit = runBlocking {
+        for (shared in listOf(true, false)) V2SpendFixture().use { spend ->
+            val h = Harness()
+            val (p, inputs) = spend.spend(AuditKind.WITHDRAW)
+            var loads = 0
+            var rootChecks = 0
+            spend.onSnapshot = { loads++ }
+            val manager = ClairveilNoteReservationManager("wallet", ByteArray(32) { 3 })
+            val writerSnapshots = if (shared) spend.snapshots else AuditProofSnapshotSource { spend.snapshots.load() }
+            val handle = ClairveilV2OperationPreparer(
+                spend.session,
+                h.api,
+                spend.snapshots,
+                manager,
+                h.submitter(writerSnapshots).walletSubmitter(),
+                { h.now }
+            ).prepareSpend(p, inputs, relayedWithdraw = false) { rootChecks++ }
+            loads = 0; h.queries = 0; rootChecks = 0
+            h.afterSign = {
+                assertEquals(if (shared) 1 else 2, loads)
+                assertEquals(if (shared) 1 else 2, h.queries)
+                assertEquals(1, rootChecks)
+            }
+
+            assertEquals(21L, handle.submit().heightOrBlock)
+            assertEquals(if (shared) 2 else 4, loads)
+            assertEquals(if (shared) 2 else 4, h.queries)
+            assertEquals(2, rootChecks)
+            assertEquals(1, h.broadcasts)
+        }
+    }
+
+    @Test
+    fun guardedWalletSubmissionRejectsSpentNotesOrInvalidRootDuringApprovalBeforeBroadcast(): Unit = runBlocking {
+        for (spent in listOf(true, false)) V2SpendFixture().use { spend ->
+            val h = Harness()
+            val (p, inputs) = spend.spend(AuditKind.WITHDRAW)
+            var rootValid = true
+            val manager = ClairveilNoteReservationManager("wallet", ByteArray(32) { 3 })
+            val handle = ClairveilV2OperationPreparer(
+                spend.session,
+                h.api,
+                spend.snapshots,
+                manager,
+                h.submitter(spend.snapshots).walletSubmitter(),
+                { h.now }
+            ).prepareSpend(p, inputs, relayedWithdraw = false) { check(rootValid) }
+            h.afterSign = {
+                if (spent) h.evidence = { it.map(NullifierStatus::spent) } else rootValid = false
+            }
+
+            assertThrows(Exception::class.java) { runBlocking { handle.submit() } }
+            assertEquals(1, h.signed)
+            assertEquals(0, h.broadcasts)
+            assertEquals(NoteReservationStatus.REPLAN_REQUIRED, manager.store.listReservations().single().status)
+        }
     }
 
     @Test

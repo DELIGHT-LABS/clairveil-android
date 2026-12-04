@@ -3,7 +3,10 @@ package io.clairveil.evm
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.encoding.Hex
+import io.clairveil.core.query.ClairveilV2ReadQueries
+import io.clairveil.core.query.NullifierStatus
 import io.clairveil.core.transaction.TxResult
+import io.clairveil.core.types.Bytes32
 import io.clairveil.evm.config.EvmPrivacyDeployment
 import io.clairveil.evm.rpc.EvmCall
 import io.clairveil.evm.rpc.EvmRpcClient
@@ -11,9 +14,12 @@ import io.clairveil.evm.signing.EvmSigner
 import io.clairveil.evm.transaction.v2.EvmV2AbiAdapter
 import io.clairveil.evm.transaction.v2.EvmV2Submitter
 import io.clairveil.operation.PrivacySubmissionObserver
+import io.clairveil.operation.v2.ClairveilV2OperationPreparer
 import io.clairveil.prover.v2.AuditProofSnapshotSource
 import io.clairveil.prover.v2.VerifiedAuditProof
+import io.clairveil.reservation.ClairveilNoteReservationManager
 import io.clairveil.support.V2ProofFixture
+import io.clairveil.support.V2SpendFixture
 import io.clairveil.support.verified
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.crypto.digests.KeccakDigest
@@ -75,7 +81,54 @@ class EvmV2SubmitterTest {
             override suspend fun beforeBroadcast(signedTransaction: ByteArray, expectedTxHash: String) { assertEquals(hash, expectedTxHash); events += "attempt" }
             override suspend fun accepted(txHash: String) { assertEquals(hash, txHash); events += "accepted" }
         }
-        fun writer() = EvmV2Submitter(deployment, rpc, signer, abi, f.runtime.api, AuditProofSnapshotSource { f.snapshot() }, { now })
+        fun writer(
+            queries: ClairveilV2ReadQueries = f.runtime.api,
+            snapshots: AuditProofSnapshotSource = AuditProofSnapshotSource { f.snapshot() }
+        ) = EvmV2Submitter(deployment, rpc, signer, abi, queries, snapshots, { now })
+    }
+
+    @Test
+    fun guardedWalletSubmitsFromOneFreshSnapshotPerBoundaryAndBlocksChangesDuringApproval(): Unit = runBlocking {
+        for (spendDuringApproval in listOf(false, true)) V2SpendFixture().use { spend ->
+            val h = Harness()
+            val (p, inputs) = spend.spend(AuditKind.WITHDRAW)
+            var loads = 0
+            var selectedChecks = 0
+            var spent = false
+            spend.onSnapshot = { loads++ }
+            val reads = object : ClairveilV2ReadQueries by spend.f.runtime.api {
+                override suspend fun checkNullifiersAtHeight(nullifiers: List<Bytes32>, stateHeight: Long): List<NullifierStatus> {
+                    assertEquals(p.intent.nullifiers, nullifiers)
+                    selectedChecks++
+                    return nullifiers.map { NullifierStatus.fromUsed(it, spent) }
+                }
+            }
+            val handle = ClairveilV2OperationPreparer(
+                spend.session,
+                reads,
+                spend.snapshots,
+                ClairveilNoteReservationManager("wallet", ByteArray(32) { 3 }),
+                h.writer(reads, spend.snapshots).walletSubmitter(),
+                { h.now }
+            ).prepareSpend(p, inputs)
+            loads = 0; selectedChecks = 0
+            h.afterSign = {
+                assertEquals(1, loads)
+                assertEquals(1, selectedChecks)
+                spent = spendDuringApproval
+            }
+
+            if (spendDuringApproval) {
+                assertThrows(Exception::class.java) { runBlocking { handle.submit(h.observer) } }
+                assertEquals(emptyList<String>(), h.events)
+            } else {
+                assertEquals(h.hash, handle.submit(h.observer).txHash)
+                assertEquals(listOf("attempt", "accepted"), h.events)
+            }
+            assertEquals(2, loads)
+            assertEquals(2, selectedChecks)
+            assertEquals(if (spendDuringApproval) 0 else 1, h.sent)
+        }
     }
 
     @Test

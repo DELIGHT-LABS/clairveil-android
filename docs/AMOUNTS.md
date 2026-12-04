@@ -1,15 +1,15 @@
 # Amounts
 
+[한국어](AMOUNTS_KR.md)
+
 ## Accounting And Proof Amounts
 
-`BaseUnits` is an unbounded, non-negative `BigInteger` accounting value. Use it for wallet balances,
-transparent balances, lifetime deposit/withdraw totals and totals spanning multiple transactions.
-Do not cap these aggregates at uint128: two valid notes of `M` may form a wallet balance of `2M`.
+`BaseUnits` is a non-negative `BigInteger` with no upper bound. Use it for wallet and transparent
+balances and totals across transactions. Two valid notes of `M` can make a balance of `2M`.
 
-`Amount128` represents one note/disclosure amount or one proof's input/output total, where
-`M = 340282366920938463463374607431768211455` (`2^128 - 1`). Note, transfer, batch and prepared
-payload boundaries validate that range.
-Deposits and helper/padding notes may be zero. Withdrawals must be strictly positive.
+`Amount128` bounds each note or disclosure amount and each proof's input and output totals at
+`M = 340282366920938463463374607431768211455` (`2^128 - 1`). Deposits and helper or padding notes
+may be zero; withdrawals must be positive.
 
 ```kotlin
 val noteAmount = Amount128.parse("18446744073709551616")
@@ -20,40 +20,17 @@ val operationTotal = Amount128.sum(listOf(baseUnits, BaseUnits.ZERO))
 val walletTotal = baseUnits + baseUnits // Unbounded accounting, not one proof.
 ```
 
-Single-proof input and output totals are checked separately, even if conservation holds:
-`[M, 1] -> [M, 1]` is invalid; `[M-1, 1] -> [M, 0]` satisfies the amount limits.
-An outer batch containing multiple independent proofs is not itself a single-proof amount total.
-Input selection skips overflowing pairs. Batch selection tries a sufficient single note, then
-bounded ascending/descending selections; it does not promise exhaustive subset selection. A host
-can supply an explicit valid input plan when automatic selection finds no admissible subset.
+The input and output totals are checked separately: `[M, 1] -> [M, 1]` exceeds the limit;
+`[M-1, 1] -> [M, 0]` fits. A batch of independent proofs has no shared `Amount128` total.
+Automatic selection is not exhaustive; the host can supply a valid input plan.
 
 ## Decimal And Binary Encoding
 
-Protocol decimal strings are ASCII digits with no sign, leading zero (except `0`), whitespace,
-fraction or exponent. `Amount128.parse` rejects noncanonical strings rather than normalizing them.
-Display parsing remains separate: `ClairveilAmountParser` converts display precision exactly and
-returns unbounded `BaseUnits`; note/operation boundaries then apply the appropriate limit.
+`Amount128.parse` accepts only ASCII digits: no sign, leading zero (except `0`), whitespace,
+fraction or exponent. Use `ClairveilAmountParser` for exact conversion from display units to `BaseUnits`.
 
-`toBytes16`/`fromBytes16` use exactly 16 unsigned big-endian bytes. `toBytes32` uses 16 leading zero
-bytes followed by that amount. `fromBytes32` rejects any nonzero upper byte, rather than truncating
-or reducing the value modulo the curve field. This encodes only `PublicAmount`, not the full PI23.
-Expiry, epoch, sequence and index widths are unchanged. Invalid amounts report `INVALID_AMOUNT`;
-wrong binary widths report `INVALID_BYTES`.
+`toBytes16`/`fromBytes16` use exactly 16 unsigned big-endian bytes. The 32-byte form encodes
+`PublicAmount`: 16 zero bytes followed by the amount. `fromBytes32` rejects nonzero upper bytes.
+An invalid amount reports `INVALID_AMOUNT`; a wrong binary width reports `INVALID_BYTES`.
 
-For per-proof spending limits see [transactions](V2_TRANSACTIONS.md); for the persisted amount format see [stored notes](V2_NOTES_AUDIT_DISCLOSURE.md).
-
-## Reference Validation
-
-`privacy_amount128_go_v0_6_1.json` is generated from the exact tagged Go `x/privacy/amount/amount.go`
-implementation, with its commit and SHA-256 recorded in the file. It is a Go-derived amount vector,
-not an upstream prover fixture or a proving-success claim. It covers eight boundary values, 64
-arithmetic pairs, invalid decimals and every upper field byte. Regenerate it with an upstream checkout containing the `v0.6.1` tag:
-
-```sh
-bash tools/generate-amount128-fixture.sh /path/to/clairveil
-```
-
-The generator tests the tagged Go implementation in a temporary module, leaves the upstream
-checkout untouched and prints the fixture JSON to stdout. Consuming the AAR does not require Go;
-building the SDK tests from source requires Go and the Android NDK. Kotlin tests also cover operation overflow, zero-withdraw rejection, planning,
-and a stored wallet balance of `2M`.
+See [transactions](V2_TRANSACTIONS.md) and the [note format](V2_NOTES_AUDIT_DISCLOSURE.md).

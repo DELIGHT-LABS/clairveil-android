@@ -2,7 +2,7 @@
 
 [한국어](COSMOS_SDK_ADAPTER_KR.md) · [Wallet integration](WALLET_API.md)
 
-Connect the wallet’s existing signer to `ClairveilCosmosClient`. The host supplies the REST origin, chain ID, address prefix, denomination, fee and gas limit.
+Connect the wallet’s existing signer to `ClairveilCosmosClient`.
 
 ```kotlin
 val config = ClairveilCosmosConfig(
@@ -25,6 +25,11 @@ For a deposit, the signer must be the account funding the proof-bound amount. Fo
 
 ## Broadcasting
 
-The adapter checks the network, active audit key, expiry and input spend status before and after signing. It compares the node’s acceptance hash with the SHA-256 of the signed `TxRaw` and records it **before** polling. Confirmation requires a matching committed transaction with a positive height and `code = 0`. On a timeout, reconcile the existing hash; do not sign again.
+The adapter checks the network, active audit key, expiry and input spend status before and after
+signing. Persist the expected hash (SHA-256 of the signed `TxRaw`) before broadcasting, and record
+matching node acceptance before polling. Confirmation requires that hash, a positive committed
+height and `code = 0`. On timeout, look up the original hash instead of signing again.
 
-Custom implementations of `ClairveilCosmosApi` must support height-pinned reads and the acceptance callback. The `/clairveil/privacy/v1` prefix on a read endpoint is independent of the V2 transaction format. [Read contract](V2_RUNTIME_AND_SCAN.md) · [Local node walkthrough](COSMOS_V2_LOCAL_E2E.md)
+A custom `ClairveilCosmosApi` must support [height-pinned reads](V2_RUNTIME_AND_SCAN.md) and call
+`onAccepted` before polling. The `/clairveil/privacy/v1` read prefix does not select the transaction
+format. See the [local node walkthrough](COSMOS_V2_LOCAL_E2E.md).

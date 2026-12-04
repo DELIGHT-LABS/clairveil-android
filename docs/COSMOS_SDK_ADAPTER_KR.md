@@ -2,7 +2,7 @@
 
 [English](COSMOS_SDK_ADAPTER.md) · [지갑 연동](WALLET_API_KR.md)
 
-지갑의 서명기를 `ClairveilCosmosClient`에 연결합니다. REST 주소, 체인 ID, 주소 접두사, 자산 단위, 수수료와 가스 한도는 앱에서 지정합니다.
+지갑의 기존 서명기를 `ClairveilCosmosClient`에 연결합니다.
 
 ```kotlin
 val config = ClairveilCosmosConfig(
@@ -25,6 +25,11 @@ val wallet = client.wallet(network, material, storage, proving)
 
 ## 전송과 확정
 
-어댑터는 서명 전후에 네트워크, 활성 감사 키, 만료 시각, 입력 노트의 사용 여부를 확인합니다. 노드가 반환한 접수 해시와 서명한 `TxRaw`의 SHA-256을 대조하고 **영수증 조회 전에** 기록합니다. 같은 거래가 양수 높이의 블록에 포함되고 `code = 0`이어야 성공입니다. 응답이 끊기면 다시 서명하지 말고 기록한 해시로 결과를 확인하세요.
+어댑터는 서명 전후에 네트워크, 활성 감사 키, 만료 시각, 입력 노트의 사용 여부를 확인합니다.
+전송 전에 서명한 `TxRaw`의 SHA-256을 예상 해시로 저장하고, 영수증 조회 전에 노드의 접수
+응답이 이 해시와 일치하는지 확인해 기록합니다. 같은 해시의 거래가 양수 높이의 블록에 포함되고
+`code = 0`이어야 성공입니다. 응답이 끊기면 다시 서명하지 말고 원래 해시로 조회하세요.
 
-`ClairveilCosmosApi`를 직접 구현한다면 블록 높이를 고정한 요청과 거래 접수 콜백을 지원해야 합니다. 조회 경로의 `/clairveil/privacy/v1` 접두사는 V2 거래 형식과 별개입니다. [조회 규격](V2_RUNTIME_AND_SCAN_KR.md) · [로컬 노드 실행](COSMOS_V2_LOCAL_E2E_KR.md)
+`ClairveilCosmosApi`를 직접 구현한다면 [높이를 고정한 조회](V2_RUNTIME_AND_SCAN_KR.md)를
+지원하고 영수증 조회 전에 `onAccepted`를 호출해야 합니다. 조회 경로의
+`/clairveil/privacy/v1` 접두사는 거래 형식과 별개입니다. [로컬 노드 실행](COSMOS_V2_LOCAL_E2E_KR.md)

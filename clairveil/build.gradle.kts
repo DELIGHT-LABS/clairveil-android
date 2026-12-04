@@ -10,7 +10,7 @@ plugins {
 
 val onJitPack = providers.environmentVariable("JITPACK").orNull == "true"
 group = if (onJitPack) providers.environmentVariable("GROUP").get() else "io.clairveil"
-version = if (onJitPack) providers.environmentVariable("VERSION").get() else "0.1.0"
+version = if (onJitPack) providers.environmentVariable("VERSION").get() else providers.gradleProperty("clairveilVersion").get()
 
 android {
     namespace = "io.clairveil"

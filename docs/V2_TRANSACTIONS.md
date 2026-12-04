@@ -6,12 +6,10 @@ The wallet prepares one proof-bound transaction per approval. Cosmos and EVM sha
 
 ## Shared Workflow
 
-`ClairveilWallet` selects verified-unspent inputs, fetches a single-root/snapshot path set, constructs notes and
-Disclosure, creates immutable audit intent/PI23, reserves all spend inputs atomically, obtains a trusted proof and
-uses the bundled verifier. The backend's output must match the requested payment/Disclosure settings.
-Output blindings and witness/preparation buffers are closed after the attempt; public effects remain immutable.
-
-`ClairveilV2OperationPreparer` coordinates reservations and proving. The chain-specific `ClairveilV2Submitter` receives the verified effect and submission observer.
+`ClairveilWallet` selects verified-unspent notes, checks their paths against one root, reserves the
+inputs together and locally verifies a proof for the requested payment and Disclosure. Get consent
+before sending private inputs to the prover. The chain-specific `ClairveilV2Submitter` receives the
+verified effects and a submission observer.
 
 ## Message Binding
 
@@ -20,47 +18,30 @@ Creator is the actual signer. Deposit principal must equal creator; withdrawal r
 while a relayer may be creator. Amount/asset/nullifiers/outputs/audit authorization cannot be overridden.
 EVM applies the same rules through a reviewed [deployment-specific V2 adapter](EVM_PRECOMPILE.md).
 
-Fee/gas, nonce coordination, approval UI and custody remain host-owned.
-
 ## Lifecycle
 
-```text
-trusted runtime + explicit unspent evidence + snapshot paths
-  -> atomic Reserved / Proving for every input
-  -> witness + one trusted prover + exact binding + local Groth16 verification
-  -> fresh unspent/namespace check -> atomic ProofReady
-  -> host approval for this one transaction
-  -> signer/chain/expiry/namespace/unspent recheck
-  -> durable signed-byte fingerprint and expected transaction hash
-  -> one external broadcast -> durable acceptance before receipt polling
-  -> matching committed receipt
-  -> scan/nullifier reconciliation -> ConfirmedSpent
-```
-
-Missing/extra/duplicate/unknown/failed nullifier responses are never spend permission.
-Fresh checks do not eliminate changes before inclusion; consensus validates the final execution again.
-
-Before-broadcast failure and external uncertainty are different. A lease/owner/token-safe operation transition
-cannot release another worker's notes or partially mark a multi-input operation.
-An ambiguous broadcast keeps transaction identity and blocks retry. Restart restores evidence, not an old handle.
-Success alone never manufactures a note or marks it spent.
+1. Review and approve one prepared transaction. Missing, extra, duplicate or failed nullifier
+   responses never authorize a spend. Fresh checks cannot prevent another device from spending first.
+2. Persist the expected signed hash before broadcast and node acceptance before receipt polling.
+   A submitter must return the matching successful committed transaction, not just acceptance.
+3. Reconcile notes and reservations with the scan and nullifiers. A receipt alone does not credit a
+   note. If broadcast is uncertain, keep inputs reserved and look up the original hash instead of
+   signing again. A restart restores the journal, not the prepared transaction.
 
 ## Helpers and Relay
 
-Each `prepareTransferStep`/`prepareWithdrawStep` returns one explicit action. Zero-note deposit, self-merge and
-exact-note self-transfer are user-paid; the SDK does not run an auto-sign loop. Confirm, scan and explicitly prepare again.
-Batch creates one bounded batch proof and does not fall back to multiple transfers.
+Each `prepareTransferStep` or `prepareWithdrawStep` returns one action. Zero-note deposits, merges
+and exact-note self-transfers are user-paid. After a confirmed helper, use `prepareAfterHelper`
+to [prepare the next step for separate approval](WALLET_REFRESH.md#submit-one-approved-step-at-a-time).
+Batch uses one bounded proof; it does not fall back to several transfers.
 
-Only a final withdrawal prepared for relay permits `handoff()`. It records export after fresh checks and consumes
-local submit/discard authority. It preserves recipient and does not send a note to the fee payer.
-An authenticated relay service and safe untrusted-request import belong to the service integration, not this SDK.
+Only a final withdrawal prepared for relay permits `handoff()`. It consumes local submission and
+discard authority while preserving the recipient. Send the proof, not the note, through an authenticated relay.
 
 ## Persistence
 
-Normal setup supplies `ClairveilStorage`: atomic note/checkpoint store, durable reservation store, persistent
-private lookup-index key and durable submission observers. See the [wallet contract](WALLET_API.md).
-`AuditReservationBinding` records public network/key/epoch/manifest/expiry metadata for recovery, never secrets.
-The payload hash is an Android journal identifier over artifact identity and final PI23, not the chain tx hash.
-
-Read-only recovery remains possible when halted. The node's `manifest_available` flag is not a gate for independently
-validated local V2 artifacts. For persisted records, follow the [storage and recovery guide](WALLET_RECOVERY.md).
+`ClairveilStorage` needs an atomic note/checkpoint store, durable reservations, a persistent
+private lookup-index key and durable submission observers. Change reservations for all inputs
+together and only for the owning operation. `AuditReservationBinding` records public
+network/key/epoch/manifest/expiry metadata. The payload hash identifies the artifact and PI23 in
+the journal; it is not the chain transaction hash. See [storage and recovery](WALLET_RECOVERY.md).

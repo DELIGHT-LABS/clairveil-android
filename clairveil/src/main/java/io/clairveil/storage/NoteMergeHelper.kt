@@ -69,7 +69,7 @@ public object NoteMergeHelper {
     public fun rollback(notes: List<StoredNote>, heightOrBlock: Long): List<StoredNote> {
         return notes.filter { note ->
             val height = note.source?.height
-            height == null || height <= heightOrBlock
+            height != null && height <= heightOrBlock
         }.map { note ->
             if (note.state == NoteSpendState.SPENT && note.spentAtHeightOrBlock?.let { it <= heightOrBlock } == true) {
                 note.copy(merklePath = null)

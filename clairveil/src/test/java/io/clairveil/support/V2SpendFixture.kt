@@ -32,11 +32,13 @@ internal class V2SpendFixture : AutoCloseable {
     val material = RootSeed.fromBytes(ByteArray(32) { 3 }).use { core.derivePrivacyMaterial(it) }
     var now = 100L
     var proverCalls = 0
+    var onSnapshot: suspend () -> Unit = {}
+    var onWitness: suspend () -> Unit = {}
     var onProof: suspend () -> Unit = {}
     var verify: suspend () -> Boolean = { true }
     private val outputs = mutableListOf<V2OutputPreparation>()
     private val attempts = mutableListOf<AuditProofPreparation>()
-    val snapshots = AuditProofSnapshotSource { f.snapshot() }
+    val snapshots = AuditProofSnapshotSource { onSnapshot(); f.snapshot() }
     val session = AuditFieldProofSession(
         AuditFieldProver { request ->
             proverCalls++
@@ -45,6 +47,7 @@ internal class V2SpendFixture : AutoCloseable {
             UnverifiedAuditProof(request.publicInputs.circuit, request.artifactHash, request.publicInputs.fields, frame)
         },
         AuditWitnessProvider { prepared ->
+            onWitness()
             val fields = ByteArray(prepared.publicInputs.circuit.secretFieldCount * 32)
             val scalar = prepared.exportWitnessScalar()
             try {

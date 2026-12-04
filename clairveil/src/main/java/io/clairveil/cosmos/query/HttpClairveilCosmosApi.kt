@@ -11,6 +11,7 @@ import io.clairveil.query.rest.JavaNetPrivacyHttpTransport
 import io.clairveil.query.rest.PrivacyHttpException
 import io.clairveil.query.rest.PrivacyHttpTransport
 import io.clairveil.query.rest.PrivacyRestConfig
+import io.clairveil.query.runtime.PinnedRuntimeQueries
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -19,16 +20,15 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-public class HttpClairveilCosmosApi(
+public class HttpClairveilCosmosApi private constructor(
     config: ClairveilCosmosConfig,
-    private val timeoutMillis: Long = 30_000,
-    private val transport: PrivacyHttpTransport = JavaNetPrivacyHttpTransport()
-) : ClairveilCosmosApi,
-    ClairveilPrivacyReadApi by HttpClairveilPrivacyApi(
-        PrivacyRestConfig(config.restEndpoint, config.chainId),
-        timeoutMillis,
-        transport
-    ) {
+    private val timeoutMillis: Long,
+    private val transport: PrivacyHttpTransport,
+    queries: HttpClairveilPrivacyApi
+) : ClairveilCosmosApi, ClairveilPrivacyReadApi by queries, PinnedRuntimeQueries by queries {
+    public constructor(config: ClairveilCosmosConfig, timeoutMillis: Long = 30_000, transport: PrivacyHttpTransport = JavaNetPrivacyHttpTransport()) :
+        this(config, timeoutMillis, transport, HttpClairveilPrivacyApi(PrivacyRestConfig(config.restEndpoint, config.chainId), timeoutMillis, transport))
+
     private val base = config.restEndpoint.trimEnd('/')
 
     override suspend fun getAccountInfo(address: String): CosmosAccountInfo {

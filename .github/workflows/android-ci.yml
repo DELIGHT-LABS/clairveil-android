@@ -65,13 +65,41 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools platforms;android-36 ndk;27.0.12077973"
+      - name: Test the wallet and compile each chain adapter independently
+        run: ./gradlew --build-cache --max-workers=2 :clairveil:testDebugUnitTest :app:testDebugUnitTest :clairveil:verifySdkBoundaries
       - name: Build the public Maven publication
         env:
           JITPACK: "true"
           GROUP: com.github.DELIGHT-LABS
           ARTIFACT: clairveil-android
-          VERSION: "0.1.0"
         run: |
+          VERSION="$(sed -n 's/^clairveilVersion=//p' gradle.properties)"
+          export VERSION
           bash tools/jitpack-install.sh -Dmaven.repo.local="$RUNNER_TEMP/m2" --build-cache
           artifact="$RUNNER_TEMP/m2/com/github/DELIGHT-LABS/clairveil-android/$VERSION/$ARTIFACT-$VERSION"
           for suffix in .aar .pom .module -sources.jar; do test -s "$artifact$suffix"; done
+          python3 - "$artifact.pom" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          pom = ET.parse(sys.argv[1]).getroot()
+          ns = {"": "http://maven.apache.org/POM/4.0.0"}
+          for tag, expected in {
+              "groupId": os.environ["GROUP"],
+              "artifactId": os.environ["ARTIFACT"],
+              "version": os.environ["VERSION"],
+              "packaging": "aar",
+          }.items():
+              assert pom.findtext(tag, namespaces=ns) == expected, tag
+          dependencies = {
+              (d.findtext("groupId", namespaces=ns), d.findtext("artifactId", namespaces=ns))
+              for d in pom.findall("dependencies/dependency", ns)
+          }
+          required = {
+              ("org.jetbrains.kotlin", "kotlin-stdlib"),
+              ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"),
+              ("org.bouncycastle", "bcprov-jdk18on"),
+          }
+          assert required <= dependencies, f"Missing POM dependencies: {required - dependencies}"
+          PY
