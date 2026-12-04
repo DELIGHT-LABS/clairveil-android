@@ -33,7 +33,7 @@ public class ClairveilCosmosClient(
             proving,
             ::decode,
             { decode(signer.address(config.accountPrefix)) },
-            { snapshots -> CosmosV2Submitter(config, queries, signer, snapshots) }
+            { snapshots -> CosmosV2Submitter(config, queries, signer, snapshots).walletSubmitter() }
         )
     }
 }

@@ -31,7 +31,7 @@ public class ClairveilEvmClient(
             proving,
             ClairveilEvmAddressCodec::evmAddressBytes,
             { ClairveilEvmAddressCodec.evmAddressBytes(signer.address()) },
-            { snapshots -> EvmV2Submitter(deployment, rpc, signer, abi, queries, snapshots) }
+            { snapshots -> EvmV2Submitter(deployment, rpc, signer, abi, queries, snapshots).walletSubmitter() }
         )
     }
 }
