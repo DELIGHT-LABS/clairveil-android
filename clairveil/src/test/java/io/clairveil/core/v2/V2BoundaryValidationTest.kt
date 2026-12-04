@@ -53,6 +53,7 @@ class V2BoundaryValidationTest {
         AuditPlaintext.fromNotes(AuditKind.BATCH_TRANSFER, listOf(first, second), listOf(out)).use {
             val fields = it.exportFields()
             assertEquals(177, fields.size)
+            assertEquals(listOf(core.noteCommitment(first), core.noteCommitment(second)), fields.subList(1, 3))
             assertEquals(Bytes32.from(ByteArray(32)), fields[16])
             assertEquals(BigInteger.valueOf(7), BigInteger(1, fields[17].toByteArray()))
             assertEquals(Bytes32.from(ByteArray(32)), fields.last())

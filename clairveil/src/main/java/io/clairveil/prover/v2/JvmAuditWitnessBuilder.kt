@@ -5,8 +5,9 @@ import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.audit.v2.AuditPlaintext
 import io.clairveil.core.crypto.GoClairveilCompat
 import io.clairveil.core.encoding.v2.V2Encoding
+import io.clairveil.core.merkle.indexBits
+import io.clairveil.core.merkle.requireMembership
 import io.clairveil.core.note.ClairveilNote
-import io.clairveil.core.note.NoteCommitments
 import io.clairveil.core.note.SpendableNote
 import io.clairveil.core.proof.v2.AuditProofPreparation
 import io.clairveil.core.transaction.v2.V2OutputEffects
@@ -28,7 +29,7 @@ public class JvmAuditWitnessBuilder {
         kind.validateCounts(inputs.size, outputs.size)
         require(outputPreparations.size == outputs.size)
         require(outputPreparations.map { it.effect.commitment } == prepared.intent.outputs.map { it.commitment })
-        require(outputs.map(NoteCommitments::noteCommitment) == prepared.intent.outputs.map { it.commitment })
+        require(outputs.map { it.verifiedIdentity().commitment } == prepared.intent.outputs.map { it.commitment })
         require(V2OutputEffects.encodeAux(kind, outputPreparations.map { it.effect }).contentEquals(V2OutputEffects.encodeAux(kind, prepared.intent.outputs)))
         AuditPlaintext.fromNotes(kind, inputs.map { it.note }, outputs).close()
         val all = inputs.map { it.note } + outputs
@@ -38,10 +39,10 @@ public class JvmAuditWitnessBuilder {
             require(BigInteger(1, requireNotNull(prepared.intent.publicAsset).toByteArray()) == asset)
         }
         inputs.forEachIndexed { i, input ->
-            require(input.commitment == NoteCommitments.noteCommitment(input.note))
-            require(V2Encoding.noteNullifier(input.note) == prepared.intent.nullifiers[i])
+            require(input.commitment == input.note.verifiedIdentity().commitment)
+            require(input.note.verifiedIdentity().nullifier == prepared.intent.nullifiers[i])
             require(input.nullifier == null || input.nullifier == prepared.intent.nullifiers[i])
-            validatePath(input, requireNotNull(prepared.intent.merkleRoot).toByteArray())
+            input.merklePath.requireMembership(input.commitment, requireNotNull(prepared.intent.merkleRoot))
         }
         val blindings = outputPreparations.map { it.exportDisclosureBlindings() }
         val raw = ByteBuffer.allocate(prepared.publicInputs.circuit.secretFieldCount * 32)
@@ -55,7 +56,7 @@ public class JvmAuditWitnessBuilder {
             repeat(32) { j ->
                 val input = inputs.getOrNull(i)
                 if (helpers) {
-                    num(input?.let { pathBits(it)[j] } ?: 0)
+                    num(input?.merklePath?.indexBits()?.get(j) ?: 0)
                 } else {
                     put(input?.merklePath?.siblings?.get(j)?.let { BigInteger(1, it.toByteArray()) } ?: BigInteger.ZERO)
                 }
@@ -78,7 +79,7 @@ public class JvmAuditWitnessBuilder {
             when (kind) {
                 AuditKind.DEPOSIT -> {
                     val note = outputs.single()
-                    raw.put(NoteCommitments.noteCommitment(note).toByteArray()); point(note, false); point(note, true); put(note.randomness)
+                    raw.put(note.verifiedIdentity().commitment.toByteArray()); point(note, false); point(note, true); put(note.randomness)
                 }
                 AuditKind.WITHDRAW -> {
                     val note = inputs.single().note
@@ -117,27 +118,5 @@ public class JvmAuditWitnessBuilder {
             val witness = GnarkAuditWitness.fromFields(prepared.publicInputs, raw.array())
             return try { witness.validateFor(prepared); witness } catch (error: Throwable) { witness.close(); throw error }
         } finally { raw.array().fill(0) }
-    }
-
-    private fun pathBits(input: SpendableNote): List<Int> {
-        val path = input.merklePath
-        require(path.leafIndex in 0..0xffffffffL && path.siblings.size == 32)
-        val expected = List(32) { ((path.leafIndex ushr it) and 1).toInt() }
-        require(path.pathHelper.isEmpty() || path.pathHelper == expected) { "Merkle path helper/index mismatch" }
-        return expected
-    }
-    private fun validatePath(input: SpendableNote, expected: ByteArray) {
-        val bits = pathBits(input)
-        var current = BigInteger(1, input.commitment.toByteArray())
-        input.merklePath.siblings.forEachIndexed { i, raw ->
-            val sibling = V2Encoding.field(raw.toByteArray())
-            current = GoClairveilCompat.mimcHash(
-                GoClairveilCompat.domainFieldV1("clairveil.note-tree-node.v1"),
-                BigInteger.valueOf(i.toLong()),
-                if (bits[i] == 0) current else sibling,
-                if (bits[i] == 0) sibling else current
-            )
-        }
-        require(V2Encoding.field(current).contentEquals(expected) && input.merklePath.root.toByteArray().contentEquals(expected)) { "Merkle path does not match the prepared root" }
     }
 }

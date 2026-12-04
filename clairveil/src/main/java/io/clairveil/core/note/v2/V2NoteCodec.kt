@@ -64,15 +64,18 @@ public object V2NoteCodec {
         ).also(::validate)
     }
 
-    internal fun validate(note: ClairveilNote) {
+    internal fun validate(note: ClairveilNote) { note.verifiedIdentity() }
+
+    internal fun verifyOrigin(note: ClairveilNote): V2NoteIdentity {
         Amount128.fromBaseUnits(note.amount)
         require(V2Encoding.utf8(note.memo.orEmpty()).size <= MEMO_CAPACITY) { "V2 note memo exceeds 128 UTF-8 bytes" }
-        V2Encoding.point(note.receiverSpendPubKeyX, note.receiverSpendPubKeyY)
-        V2Encoding.point(note.receiverViewPubKeyX, note.receiverViewPubKeyY)
+        // Decoding checks both canonical prime-order points; equality binds coordinates and compressed bytes.
         val recipient = ShieldedAddressCodec.decode(note.recipient.encoded)
         require(
-            recipient.spendPublicKey?.x == note.receiverSpendPubKeyX && recipient.spendPublicKey?.y == note.receiverSpendPubKeyY &&
-                recipient.viewPublicKey?.x == note.receiverViewPubKeyX && recipient.viewPublicKey?.y == note.receiverViewPubKeyY
+            recipient.spendPublicKey == note.recipient.spendPublicKey && recipient.viewPublicKey == note.recipient.viewPublicKey &&
+                recipient.encryptionPublicKey == note.recipient.encryptionPublicKey && recipient.prefix == note.recipient.prefix &&
+                recipient.version == note.recipient.version && recipient.spendTag.contentEquals(note.recipient.spendTag) &&
+                recipient.viewTag.contentEquals(note.recipient.viewTag)
         ) { "Note recipient/key mismatch" }
         require(
             note.assetId.value == GoClairveilCompat.denomFromAssetField(note.assetField) ||
@@ -80,7 +83,10 @@ public object V2NoteCodec {
         ) { "Note asset metadata mismatch" }
         V2Encoding.field(note.assetField)
         V2Encoding.field(note.randomness)
-        require(NoteCommitments.noteCommitment(note) != Bytes32.from(ByteArray(32))) { "Zero note commitment" }
-        require(V2Encoding.noteNullifier(note) != Bytes32.from(ByteArray(32))) { "Zero note nullifier" }
+        val commitment = NoteCommitments.noteCommitment(note)
+        val nullifier = V2Encoding.noteNullifier(note, commitment)
+        require(commitment != Bytes32.from(ByteArray(32))) { "Zero note commitment" }
+        require(nullifier != Bytes32.from(ByteArray(32))) { "Zero note nullifier" }
+        return V2NoteIdentity(commitment, nullifier)
     }
 }

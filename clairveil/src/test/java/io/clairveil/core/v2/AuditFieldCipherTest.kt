@@ -20,6 +20,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.math.BigInteger
@@ -66,6 +67,29 @@ class AuditFieldCipherTest {
                 assertEquals(fields(json.getJSONArray("plain")), it.exportFields())
             }
         }
+    }
+
+    @Test
+    fun aBoundPublicRootCannotAuthorizeAnotherContextOrEnvelope() {
+        val vector = fixture("join")
+        val original = context(vector, AuditKind.TRANSFER)
+        val envelope = AuditEnvelopeV2.parse(original.kind, original.inputCount, original.outputCount, Hex.decode(vector.getString("envelope_hex")))
+        val expected = root(vector)
+        val bound = AuditFieldCipher.computeRoot(original, envelope)
+        assertEquals(expected, bound)
+        assertSame(bound, AuditFieldCipher.computeRoot(original, envelope))
+        val other = AuditContextV2(
+            original.kind,
+            original.publicInputs.toMutableList().apply {
+                this[7] = Bytes32.from(V2Encoding.field(V2Encoding.field(this[7].toByteArray()) + BigInteger.ONE))
+            }
+        )
+        assertNotEquals(bound, AuditFieldCipher.computeRoot(other, envelope))
+        assertThrows(IllegalArgumentException::class.java) { AuditEncryption.fromProvider(other, envelope, bound, ByteArray(32)) }
+        val changedBytes = envelope.toByteArray().apply { this[32] = (this[32].toInt() xor 1).toByte() }
+        val changedEnvelope = AuditEnvelopeV2.parse(original.kind, original.inputCount, original.outputCount, changedBytes)
+        assertThrows(IllegalArgumentException::class.java) { AuditEncryption.fromProvider(original, changedEnvelope, bound, ByteArray(32)) }
+        assertEquals(expected, AuditFieldCipher.computeRoot(original, envelope))
     }
 
     @Test

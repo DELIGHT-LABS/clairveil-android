@@ -14,13 +14,11 @@ import io.clairveil.core.disclosure.v2.V2DisclosurePlane
 import io.clairveil.core.disclosure.v2.V2DisclosureService
 import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.note.ClairveilNote
-import io.clairveil.core.note.NoteCommitments
 import io.clairveil.core.note.v2.V2NoteCipher
 import io.clairveil.core.types.Bytes32
 import java.math.BigInteger
 
 public class V2OutputBuilder {
-    private val core = NoteCommitments
     private val noteCipher = V2NoteCipher()
     public fun prepare(
         kind: AuditKind,
@@ -32,7 +30,7 @@ public class V2OutputBuilder {
     ): V2OutputPreparation {
         require(kind != AuditKind.WITHDRAW)
         val recovery = if (kind == AuditKind.DEPOSIT) noteCipher.encryptDeposit(note, owner) else noteCipher.encryptTransfer(note, outputIndex)
-        val commitment = core.noteCommitment(note)
+        val commitment = note.verifiedIdentity().commitment
         val disclosed = kind == AuditKind.BATCH_TRANSFER || kind == AuditKind.TRANSFER && outputIndex == 0
         if (!disclosed) {
             require(userDisclosure.policy == TransferDisclosurePolicy.ALL_PRIVATE && userDisclosure.mode == UserDisclosureMode.NONE)
@@ -86,14 +84,14 @@ public class V2OutputBuilder {
                 full,
                 requireNotNull(owner.disclosurePublicKey).compressed,
                 kind
-            ).payload
+            )
         } else {
-            ByteArray(0)
+            null
         }
         val effect = V2OutputEffect(
             commitment, recovery.envelope.toByteArray(), recovery.viewTag,
             userDisclosure.policy.wireValue, userDisclosure.mode, user.digest, user.targetPubKey, user.payload,
-            V2DisclosureCodec.digest(full, kind), self
+            self?.digest ?: V2DisclosureCodec.digest(full, kind), self?.payload ?: ByteArray(0)
         )
         effect.validate(kind, outputIndex)
         return V2OutputPreparation(effect, Bytes32.from(V2Encoding.field(userBlinding)), Bytes32.from(V2Encoding.field(fullBlinding)))

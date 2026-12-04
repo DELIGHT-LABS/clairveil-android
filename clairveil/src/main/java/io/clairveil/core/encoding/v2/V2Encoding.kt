@@ -42,11 +42,11 @@ internal object V2Encoding {
     fun utf8(value: ByteArray): String = Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(ByteBuffer.wrap(value)).toString()
-    fun noteNullifier(note: ClairveilNote): Bytes32 = Bytes32.from(
+    fun noteNullifier(note: ClairveilNote, commitment: Bytes32 = NoteCommitments.noteCommitment(note)): Bytes32 = Bytes32.from(
         GoClairveilCompat.canonicalBytes(
             GoClairveilCompat.mimcHash(
                 GoClairveilCompat.domainFieldV1("clairveil.note-nullifier.v1"),
-                BigInteger(1, NoteCommitments.noteCommitment(note).toByteArray()),
+                BigInteger(1, commitment.toByteArray()),
                 note.randomness,
                 note.receiverSpendPubKeyX,
                 note.receiverSpendPubKeyY

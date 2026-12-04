@@ -8,15 +8,12 @@ import io.clairveil.core.crypto.GoClairveilCompat
 import io.clairveil.core.encoding.v2.V2EncryptedEnvelope
 import io.clairveil.core.encoding.v2.V2EnvelopeKind
 import io.clairveil.core.note.ClairveilNote
-import io.clairveil.core.note.NoteCommitments
 import io.clairveil.core.types.Bytes32
 import java.math.BigInteger
 import java.security.MessageDigest
 
 /** Development/conformance JVM backend; BigInteger secret arithmetic is not constant-time. */
 public class V2NoteCipher : V2NoteRecoveryProvider {
-    private val core = NoteCommitments
-
     /** Bind recovered plaintext to the scan output, not merely a successfully decrypted envelope. */
     override fun recover(recovery: V2NoteRecovery, material: PrivacyMaterial, expectedCommitment: Bytes32, outputIndex: Int, assetId: AssetId?): ClairveilNote? {
         require(outputIndex in 0..31)
@@ -30,7 +27,7 @@ public class V2NoteCipher : V2NoteRecoveryProvider {
                 val shared = GoClairveilCompat.scalarMultiply(ephemeral, scalar)
                 if (!MessageDigest.isEqual(GoClairveilCompat.deriveViewTag(shared, expectedCommitment.toByteArray(), outputIndex), recovery.viewTag)) return null
             }
-            decrypt(recovery.envelope, material, assetId)?.takeIf { core.noteCommitment(it) == expectedCommitment }
+            decrypt(recovery.envelope, material, assetId)?.takeIf { it.verifiedIdentity().commitment == expectedCommitment }
         } catch (_: Exception) { null }
     }
     public fun encryptDeposit(note: ClairveilNote, material: PrivacyMaterial): V2NoteRecovery {
@@ -59,7 +56,7 @@ public class V2NoteCipher : V2NoteRecoveryProvider {
             val result = GoClairveilCompat.asymEncryptWithViewTag(
                 plain,
                 EdwardsPoint(note.receiverViewPubKeyX, note.receiverViewPubKeyY),
-                core.noteCommitment(note).toByteArray(),
+                note.verifiedIdentity().commitment.toByteArray(),
                 outputIndex
             )
             return V2NoteRecovery(V2EncryptedEnvelope.wrap(V2EnvelopeKind.TRANSFER_NOTE, result.ciphertext), result.viewTag)
