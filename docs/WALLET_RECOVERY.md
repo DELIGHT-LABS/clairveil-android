@@ -2,29 +2,29 @@
 
 [한국어](WALLET_RECOVERY_KR.md) · [Wallet guide](WALLET_API.md)
 
-A note is an encrypted payment to a shielded account. A **nullifier** is the chain's marker that a note has been spent. A **reservation** is only a local lock while a transaction is in progress. Neither a receipt nor a cached `spent = false` proves a note is spendable.
+Neither a receipt nor cached `spent = false` proves a note is spendable. Check fresh chain evidence and local reservations.
 
 ## What the app persists
 
 | Store | Required behavior |
 | --- | --- |
-| [Notes and cursor](../app/src/main/java/io/clairveil/sample/data/SqliteNoteStore.kt) | Isolate by account, network and pool. Commit recovered notes, partial scan data and cursor together; never advance the cursor ahead of the notes. Encrypt private data. |
-| [Reservations](../app/src/main/java/io/clairveil/sample/data/SqliteReservationStore.kt) | Reserve or release all inputs of an operation atomically. Share the same index with the reader and spender. Keep its stable private key (at least 32 bytes) separate from the DB. If lost, restore or reconcile; do not silently generate a new key over the old DB. |
-| [Submission journal](../app/src/main/java/io/clairveil/sample/data/SampleJournal.kt) | In `journal.open(record)`, persist `operationId`, `payloadHash`, `action`, `expiresAtUnix` and `canRelay`. The observer's `beforeBroadcast` records the signed-byte fingerprint and expected chain hash before network I/O. `accepted` records the returned hash before receipt polling. |
+| [Notes and cursor](../app/src/main/java/io/clairveil/sample/data/SqliteNoteStore.kt) | Encrypt private data and isolate by account, network and pool. Commit notes, partial scan data and cursor together. |
+| [Reservations](../app/src/main/java/io/clairveil/sample/data/SqliteReservationStore.kt) | Share one index between the reader and spender. Reserve or release all inputs atomically. Store its stable private key (at least 32 bytes) outside the DB. If lost, restore it or reconcile existing reservations before replacing it. |
+| [Submission journal](../app/src/main/java/io/clairveil/sample/data/SampleJournal.kt) | At `journal.open(record)`, persist `operationId`, `payloadHash`, `action`, `expiresAtUnix` and `canRelay`. Before broadcasting, record the signed-byte fingerprint and expected chain hash in `beforeBroadcast`. In `accepted`, record the hash returned by the node before polling. |
 
-The intent hash is not the chain transaction hash. Do not journal decrypted notes, witnesses, root signatures, blinding values or approval objects. The SDK borrows host stores and account material; your app controls their lifetime. An in-memory store is for disposable tests only.
+The intent's `payloadHash` is not the chain transaction hash. Keep decrypted notes, witnesses, root signatures, blinding values and approval objects out of the journal.
 
 ## After restart
 
-- **Known asset:** call `refreshBalance(asset, maxPages = 20)` again. It resumes from the stored cursor and checks nullifiers at a committed height; ordinary restarts do not require a genesis scan.
-- **Unknown assets:** call `synchronize(maxPages = …)` in bounded batches until `hasMore` is false, then `knownNotes()` across assets. `knownNotes` rechecks known notes but does not discover new payments. A read-only scan still writes to local storage.
-- **Submit or relay timed out:** look up the existing hash or relay operation ID, then reconcile against receipts and nullifiers. Keep inputs reserved while the outcome is unknown. Do not re-sign, resend or treat restart as approval. A final relay export cannot be cancelled by discarding the local handle.
-- **Switching accounts or networks:** stop in-flight work, close owned sensitive material and reopen the correct partition. Never use another account's cursor, reservation index or submission records.
+- **Known asset:** call `refreshBalance(asset, maxPages = 20)` to resume the saved cursor.
+- **Discover all assets:** call `synchronize(maxPages = 20)` until `hasMore` is false, then call `knownNotes()`. The scan updates local storage; `knownNotes()` alone does not discover new payments.
+- **Submit or relay timed out:** reconcile receipts and spend markers using the original hash or relay ID. Keep inputs reserved until the result is known. Do not re-sign or resend. Discarding the local handle does not cancel a relay handoff.
+- **Account or network changed:** cancel in-flight work, discard old results, close sensitive material and open the matching partition.
 
-When a **direct** receipt provides `directRevert`, pass it to `reader.refreshBalance(asset).releaseRevertedInputs(reservations, operationId, directRevert)`. Use the original account's reservation store. The SDK checks the chain, receipt height, signed hash and fresh unspent evidence for **every** reserved input. It releases the whole operation or none of it. Do not construct revert evidence from a timeout or a relay response; even one reverted relay attempt cannot revoke an exported proof.
+With `directRevert` from a verified **direct** receipt, call `reader.refreshBalance(asset).releaseRevertedInputs(reservations, operationId, directRevert)` using the original account's store. The chain and signed hash must match, and every reserved input must be freshly verified unspent at or above the receipt height. A timeout or reverted relay attempt does not revoke an exported proof.
 
 ## Upgrading from older formats
 
-Keep V1 notes, cursors and unresolved journals separate. This SDK does not migrate funds by relabeling rows or by interpreting V1 ciphertext as V2. Use a new V2 partition with authenticated network and artifact settings; reconcile old operations before retiring their stores. When replacing a custom V2 reservation manager, reconcile the old owner and index-key namespace first.
+Keep V1 notes, cursors and pending submissions separate from V2. Use a new V2 partition with authenticated network and artifact settings. Reconcile old submissions and reservations before retiring a store or replacing its index key. For existing V2 checkpoints, see [scan migration](WALLET_REFRESH.md#upgrading-persisted-scans).
 
-For exact query and storage behavior see [runtime and scan](V2_RUNTIME_AND_SCAN.md), [note formats](V2_NOTES_AUDIT_DISCLOSURE.md) and the [transaction lifecycle](V2_TRANSACTIONS.md).
+[Query and storage requirements](V2_RUNTIME_AND_SCAN.md) · [Transaction lifecycle](V2_TRANSACTIONS.md)

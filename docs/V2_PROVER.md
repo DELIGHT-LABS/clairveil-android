@@ -2,82 +2,44 @@
 
 [한국어](V2_PROVER_KR.md) · [Wallet guide](WALLET_API.md)
 
-1. The wallet selects notes and fixes the transaction's public effects. The **witness** is the private input needed to prove that this transaction is allowed.
-2. With the user's consent, the SDK sends the witness to **one trusted prover**. A proof verifier on the phone cannot make an untrusted prover safe to use.
-3. The phone checks the returned proof against the intended public effects and the independently pinned verification key. **Only then** can the app approve a separate chain signature.
-
-The wallet path always uses the [bundled verifier](NATIVE_PROOF_VERIFICATION.md). A test verifier is for isolated tests, not a wallet. The wire details below describe the v0.6.1 development integration; [local Cosmos tests](COSMOS_V2_LOCAL_E2E.md) exercise it with real services.
+The wallet fixes the transaction's public effects before proving. The **witness** contains the private inputs needed to prove those effects are valid. Get the user's consent before preparing or sending them to one trusted prover. The phone then checks the returned proof with the [bundled verifier](NATIVE_PROOF_VERIFICATION.md) and an independently pinned verification key. Approve the chain signature separately, after verification.
 
 ## Protocol
 
-All operations use `POST /v2/prover/audit-field`; the JSON request and response use `version: "v1"`.
-The circuit set is `privacy-note-v1-u128-audit-field-v1`.
+All operations use `POST /v2/prover/audit-field`. Both request and response use JSON `version: "v1"` and circuit set `privacy-note-v1-u128-audit-field-v1`.
 
 | Operation | Circuit ID | Secret gnark fields |
 | --- | --- | ---: |
 | Deposit | `deposit-audit-field-u128-v1` | 8 |
 | Withdraw | `spend-audit-field-u128-v1` | 75 |
 | Transfer | `joinsplit-2x2-audit-field-u128-v1` | 167 |
-| Batch | `batch-joinsplit-16x32-audit-field-u128-v1` | 1418 |
+| Batch transfer | `batch-joinsplit-16x32-audit-field-u128-v1` | 1418 |
 
-Every witness has 23 public fields, then those secret fields in the tagged Go circuit schema order.
-Its binary header is three uint32 BE counts: public, secret, vector length. Each vector entry is one
-canonical 32-byte BN254 Fr value. Counts, size, trailing bytes and every field are checked without
-reducing out-of-range values. The public part must match the locally constructed PI23 exactly;
-the first two secret fields must match this preparation's encryption scalar and nonce.
+The binary witness starts with three big-endian uint32 counts: public fields, secret fields and total fields. Then come 23 public fields and the secret fields in circuit order, each a canonical 32-byte BN254 Fr element. The SDK rejects wrong counts, lengths, trailing bytes and out-of-range elements without reducing them. The public fields must match the wallet's PI23 exactly; the first two secret fields must match the preparation's audit encryption scalar and nonce.
 
-The JSON request has exactly `version`, `circuit_set_id`, `circuit_id`, `artifact_hash`,
-`public_inputs`, `witness`. All binary values are base64, not hex. The response replaces `witness`
-with a canonical 164-byte Groth16 `proof`, repeating all other binding fields. Duplicate/unknown
-keys, trailing JSON, excessive nesting, noncanonical base64/fields and mismatched echoes fail closed.
-Canonical proof framing is not the Groth16 pairing check.
+The request has exactly `version`, `circuit_set_id`, `circuit_id`, `artifact_hash`, `public_inputs` and `witness`. Binary values use canonical base64, not hex. The response repeats the binding fields and replaces `witness` with a canonical 164-byte Groth16 `proof`. The SDK rejects duplicate or unknown keys, trailing JSON, excessive nesting, noncanonical values and mismatched echoes. Correct framing does not establish proof validity.
 
-## Public Inputs And Owner Signature
+## Public inputs and owner signature
 
-`AuditProofIntent` contains immutable public effects: nullifiers, Merkle root, exact output effects,
-expiry and transparent amount/asset/principal where applicable. It does not create another note or
-encrypt a replacement output. Build outputs once and use the same effects for preparation and witness.
-For deposit, principal is the canonical creator bytes; for withdraw, the canonical recipient bytes.
-It is never a relayer, fee payer or funder override. Chain adapters must enforce the address binding.
+`AuditProofIntent` fixes the nullifiers, Merkle root, exact output effects, expiry and any public amount, asset and principal. Build outputs once; use the same effects for preparation and the witness. The deposit principal is the canonical creator address; the withdrawal principal is the canonical recipient address. Chain adapters must enforce those bindings, not substitute a relayer, fee payer or separate funder.
 
-`AuditPublicInputs.context` derives PI0..20 locally: network/key limbs, epoch, audit key, expiry,
-root/counts, exact-capacity nullifier/commitment/disclosure roots, public amount/asset/target and Aux.
-Single/2x2 vector capacity differs from batch's padded 16/32 vectors. Encryption then determines
-the two cipher-root fields, yielding final PI23. No prover-provided public witness is trusted.
+`AuditPublicInputs.context` builds PI0–20 locally: network and key ID limbs, epoch, audit key, expiry, Merkle root and counts, nullifier, commitment and disclosure roots, public amount, asset and target digest, and Aux. Single-operation and 2×2 vectors use their exact capacities; batch vectors are padded to 16 inputs and 32 outputs. `AuditPublicInputs.finalize` adds the two cipher-root fields (PI21–22) to make PI23. The wallet never relies on public inputs supplied by the prover.
 
-Withdraw/transfer/batch use the final `clairveil.audit.field.owner.v1` intent over the audit transcript,
-actual nonce and cipher roots. `AuditOwnerSigner` produces the privacy EdDSA signature, **not** the
-EVM or Cosmos transaction signature.
-Deposit does not need that owner-intent signature. The host owns custody and approval UI.
+For withdrawal, transfer and batch transfer, `AuditOwnerSigner` signs the `clairveil.audit.field.owner.v1` intent over the audit transcript, including the actual nonce and cipher roots. This is the privacy EdDSA signature, not the EVM or Cosmos transaction signature. Deposit does not require it. The host app manages key custody and approvals.
 
-`JvmAuditWitnessBuilder` reuses selected notes/paths, outputs and their disclosure blindings, checks
-the note/asset/amount/root bindings and packs the four circuit layouts. Merkle depth is exactly 32;
-directions must agree with the leaf index. Inactive batch slots follow Go's zero/owner-key padding.
-It is explicitly a development backend: immutable private JVM numbers cannot be securely erased,
-and not every circuit constraint is a client-side precheck. A failed relation must not become a proof.
-Production hosts supply a reviewed `AuditWitnessProvider`; complete imported witnesses can also be
-checked/copied using `GnarkAuditWitness.fromEncoded` without exposing a JSON persistence model.
+`JvmAuditWitnessBuilder` is for development. It reuses the selected notes, paths, outputs and disclosure blindings and checks the note, asset, amount and root bindings. Paths are exactly 32 levels deep; directions must match the leaf index. Inactive batch slots use zero and owner-key padding. JVM numbers cannot be reliably erased, and client prechecks do not cover every circuit constraint. Supply a reviewed `AuditWitnessProvider` outside local development. Use `GnarkAuditWitness.fromEncoded` to validate and copy a complete binary witness, not as a persistence format.
 
-## Artifacts And Readiness
+## Artifacts and readiness
 
-`AuditVerifierArtifacts.load` takes exact local manifest bytes, independently authenticated circuit
-identity and all four local verification keys. It validates the ordered 12 canonical descriptors,
-VK SHA-256s, all four pinned public-input schema hashes and identity equality. The artifact namespace
-hash is SHA-256 of the **exact manifest bytes**, not reformatted JSON or an operator's arbitrary label.
-Wallet verification does not require loading large R1CS/proving keys; the prover validates those.
+`AuditVerifierArtifacts.load` takes the original local manifest bytes, independently authenticated circuit identity and all four local verification keys. It checks the 12 ordered descriptors, verification-key SHA-256 hashes, the four PI23 schema hashes and the circuit identity. The artifact hash is SHA-256 of the exact manifest bytes, not reformatted JSON. The prover validates its R1CS and proving keys; wallet verification does not load them.
 
-The tagged audit-field set is development-only. Both the `development_only` marker and explicit
-`allowDevelopmentArtifacts = true` are required. Removing the marker cannot promote a development
-bundle to production. This is not a trusted-setup integrity check or a production authorization.
+The v0.6.1 audit-field set is development-only. It requires both the manifest's `development_only` marker and explicit `allowDevelopmentArtifacts = true`. Removing the marker does not make the bundle production-ready. Neither this check nor a valid proof establishes trusted-setup integrity.
 
-Consensus `circuit_config` reports circuit identity, not local artifact inventory; in this tag it
-returns `manifest_available=false`. That must not block a separately validated local artifact bundle.
-Preparation/freshness checks use the halt flag; local artifacts and prover readiness are separate.
-`HttpAuditFieldProver` checks `/readyz` for `ready`, the V2 route and `audit-field-v1` before posting.
-Readiness alone does not prove remote artifacts match: mandatory local verification prevents that
-assertion from substituting for proof validity.
+The v0.6.1 consensus `circuit_config` identifies the circuits and reports `manifest_available=false`; that does not block a separately verified local bundle. The wallet still honors the halt flag. Before posting a witness, `HttpAuditFieldProver` checks that `/readyz` reports `ready` and advertises the V2 route. Readiness does not authenticate the prover's artifacts or replace local proof verification.
 
-## Lifecycle And Integration
+## Lifecycle and integration
+
+For this low-level example, the host supplies the trusted origin, runtime source, reviewed encryption and witness providers. Run it only after the user consents to sending private inputs to that origin.
 
 ```kotlin
 val artifacts = AuditVerifierArtifacts.load(
@@ -85,63 +47,33 @@ val artifacts = AuditVerifierArtifacts.load(
     allowDevelopmentArtifacts = true
 )
 val snapshots = AuditProofSnapshotSource { artifacts.snapshot(runtimeSource.load()) }
-val prepared = AuditPlaintext.fromNotes(kind, inputNotes, outputNotes).use { plaintext ->
-    AuditProofPreparation.prepare(snapshots.load(), intent, plaintext, reviewedAuditEncryption)
-}
 val session = AuditFieldProofSession(
     prover = HttpAuditFieldProver(trustedProverOrigin),
     witnesses = reviewedWitnessProvider,
     snapshots = snapshots,
     artifacts = artifacts
 )
+val prepared = AuditPlaintext.fromNotes(kind, inputNotes, outputNotes).use { plaintext ->
+    AuditProofPreparation.prepare(snapshots.load(), intent, plaintext, reviewedAuditEncryption)
+}
 val verified = session.prove(prepared)
-verified.requireFresh(snapshots.load()) // Also required immediately before later chain submission.
+verified.requireFresh(snapshots.load()) // Call again immediately before chain submission.
 ```
 
-The verifier receives the circuit, its authenticated verification key, the locally constructed public inputs and the proof. Only a session that has verified the proof can produce a `VerifiedAuditProof`. A low-level HTTP call returns an `UnverifiedAuditProof`; callers using that interface own verification, disposal and retry policy.
+The session verifies the proof with the pinned key and locally constructed public inputs before returning `VerifiedAuditProof`. A low-level HTTP call only returns `UnverifiedAuditProof`; direct callers are responsible for verification, cleanup and retry policy.
 
-The session checks fresh namespace/expiry before witness construction, immediately before proving,
-after the response and after local verification. Network, key/epoch, exact manifest and circuit
-identity must still match; height may advance, not regress behind preparation. Halt or expiry rejects
-the attempt. A competing attempt cannot clear the first caller's live secrets. Every owned attempt
-clears preparation/request/full witness on success, failure or cancellation. Re-proving needs a fresh
-preparation, not reuse of an old scalar/nonce. The optional trusted `beforeWitness` hook runs under
-the claimed attempt; freshness is rechecked afterward. The shared V2 operation preparer uses it to
-reserve all inputs before witness construction and manages reservation rollback separately.
+The session rechecks freshness before building the witness, before sending it, after the response and after verification. Network, audit key and epoch, manifest and circuit identity must still match; the height cannot go backward. Halt or expiry rejects the attempt. The optional trusted `beforeWitness` hook can reserve inputs before witness construction; freshness is rechecked afterward. Do not persist secrets in the hook.
 
-A verified proof contains public effects and proof bytes. It is not a signature or receipt. Before submission, the chain adapter must recheck freshness and encode those exact effects. If submission times out, reconcile the transaction separately; never reuse the proof preparation.
+An attempt owns and clears its preparation, request and full witness on success, failure or cancellation. A competing call cannot take ownership or clear it. Prepare again for a new proof; never reuse the old scalar or nonce.
 
-## Sensitive Transport
+A verified proof contains public effects and proof bytes, not a transaction signature or receipt.
+Review and approve **one step at a time**. Before submitting, recheck freshness and have the chain
+adapter encode those exact effects. On timeout, keep inputs reserved and reconcile the original
+transaction hash. Do not sign or send again while the outcome is unknown. See
+[safe submission and helper continuation](WALLET_REFRESH.md#submit-one-approved-step-at-a-time).
 
-The complete witness reveals transaction secrets. Use only an explicitly trusted local/controlled
-prover. HTTPS is required except exact loopback development; URL credentials/query/fragment/path
-overrides are rejected. There are no redirects, automatic retries or alternative prover endpoints.
-Default proof timeout is 120 seconds; blocking JavaNet I/O runs off the caller thread. Cancellation
-is cooperative; an already-blocking socket may wait until its timeout.
+## Sensitive transport
 
-The sensitive body is encoded as owned bytes, never a witness-bearing JVM String, and wiped after
-the request. Custom transports must implement `postJsonBytes` without a String conversion or logging;
-the default interface fails rather than falling back to string transport. Arbitrary server error
-messages are redacted because they may echo witness data. Status/code/retryability remain typed.
-Exported witness copies, framework/provider buffers, BigInteger values and JIT/GC copies still cannot
-be fully erased. No full secure-memory guarantee is made.
+Send the witness only to an explicitly trusted prover you control or trust to handle private data. A verifier cannot make an untrusted recipient safe. Use HTTPS except for exact loopback development (`localhost`, `127.0.0.1` or `::1`). Supply an origin without credentials, query, fragment or path override. There are no redirects, automatic retries or fallback endpoints. The default proof timeout is 120 seconds; blocking JavaNet I/O runs off the caller thread. Cancelling a request can still leave a blocking socket waiting until timeout.
 
-## Validation
-
-`privacy_prover_v2_go_v0_6_1.json` is generated from the exact tag. It verifies PI23, owner intent,
-schema hashes, secret-field order/count, gnark binary encoding and HTTP JSON against Go APIs.
-Use this fixture for wire-format tests only. It contains a correctly framed but mathematically invalid proof and checksum-only test keys. Use the [Groth16 vectors](NATIVE_PROOF_VERIFICATION.md) to test proof validity.
-
-```sh
-bash tools/generate-prover-v2-fixture.sh /path/to/clairveil
-```
-
-Normal-note witness tests also export synthetic test-only requests under `clairveil/build/v2-witness-checks`.
-The same tagged helper can decode them into the real four Go circuit assignments and check their
-constraint relations. This is a relation check, not trusted-setup/proving/pairing or node E2E:
-
-```sh
-bash tools/generate-prover-v2-fixture.sh /path/to/clairveil /absolute/path/to/clairveil-android/clairveil/build/v2-witness-checks
-```
-
-Regenerate the Cosmos wire vectors with `tools/generate-cosmos-v2-fixture.sh` whenever the prover fixture’s public effects or envelopes change.
+Do not log or store witness data. The SDK uses a byte buffer for the request body and wipes it afterward. Custom transports must implement `postJsonBytes` without converting the body to a string or logging it; the default method fails rather than falling back to a string request. Server-provided error text is redacted, while status, code and retryability remain available. Exported copies, provider buffers, `BigInteger` values and JVM runtime copies cannot be reliably erased.

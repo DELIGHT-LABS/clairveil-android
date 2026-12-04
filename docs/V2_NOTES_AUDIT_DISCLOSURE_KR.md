@@ -2,15 +2,13 @@
 
 [English](V2_NOTES_AUDIT_DISCLOSURE.md) · [지갑 연동](WALLET_API_KR.md)
 
-보호 송금에서 만들어지는 기록은 용도와 독자가 다릅니다.
-
 | 기록 | 필요한 이유 |
 | --- | --- |
 | 암호화된 노트 | 받는 지갑이 스캔 중 자기 결제를 찾아 복호화합니다. |
 | 필수 감사 데이터 | 프로토콜이 정한 감사 정보를 현재 감사 키에 묶습니다. 사용자가 비공개를 선택해도 이 부분은 끌 수 없습니다. |
 | 선택적 공개(Disclosure) | 보내는 사람이 어떤 결제 정보를 누구에게 공개할지 정합니다. 본인 열람(self-view)을 켜면 보낸 사람이 나중에 출력을 확인할 수도 있습니다. |
 
-거래를 준비하면 지갑 API가 이 기록들을 구성합니다. 다음 바이트 규격은 저장소·복호화·체인 어댑터를 구현할 때 참고하세요. 기준은 Clairveil v0.6.1, Suite 2이며 Cosmos와 EVM이 공유합니다.
+Cosmos와 EVM은 Clairveil v0.6.1의 Suite 2 형식을 공유합니다.
 
 ## 데이터 규격
 
@@ -26,73 +24,66 @@
 | 필수 transfer 감사 envelope | 560바이트 | `AuditEnvelopeV2` |
 | 필수 batch 감사 envelope | 5808바이트 | `AuditEnvelopeV2` |
 
-`privacy-fixed-v2`는 binary version 2, unsigned 16바이트 금액, canonical BN254 Fr 필드,
-항등원이 아닌 prime-subgroup 공개키, 최대 128바이트의 올바른 UTF-8 memo와 0 padding을 사용합니다.
-알 수 없는 도메인이나 버전, 예약 비트, 뒤에 붙은 바이트, 잘못된 공개키, 비정규 필드 표현은 거부합니다.
+`privacy-fixed-v2`는 바이너리 버전 2, 부호 없는 16바이트 금액, 정규 BN254 Fr 필드,
+항등원이 아닌 소수 위수 부분군의 공개키, 최대 128바이트 UTF-8 메모와 0 패딩을 사용합니다.
+알 수 없는 도메인·버전, 예약 비트, 끝에 붙은 바이트, 잘못된 공개키와 비정규 필드는 거부합니다.
 
-`V2NoteCipher.recover`는 소유자, 예상 commitment, output index에 묶인 transfer view tag까지
-검사합니다. 복호화 성공은 체인 포함 여부나 미사용 증거가 아닙니다.
-Scan 출처를 검증하고 소비 전에 nullifier를 다시 확인해야 합니다.
+`V2NoteCipher.recover`는 소유자, 예상 커밋먼트, 송금 출력 순번에 묶인 뷰 태그를 검사합니다.
+복호화는 체인 포함이나 미사용의 증거가 아닙니다. [스캔 검증](V2_RUNTIME_AND_SCAN_KR.md)을 참고하세요.
 
 ## 출력 준비와 Disclosure
 
-`V2OutputBuilder`는 공개 `V2OutputEffect`와 별도의 비공개 disclosure blinding을 만듭니다.
-Effect에는 노트 복구 암호문, view tag, 사용자 disclosure 정보와 self-view만 포함됩니다.
-준비 객체는 신뢰된 지갑 메모리에 유지하고, 적절한 경우 공개 effect만 저장하거나 전송합니다.
-Blinding은 사용자가 승인한 신뢰된 prover에만 명시적으로 export하고 준비 객체를 닫습니다.
+`V2OutputBuilder`는 공개 `V2OutputEffect`와 비공개 블라인딩 값을 분리합니다. 블라인딩 값은
+저장하거나 로그에 남기지 말고, 사용자 동의를 받은 뒤 신뢰하는 증명 서버에만 보내세요.
+사용한 준비 객체는 닫습니다.
 
-Deposit과 transfer의 change 출력은 사용자/self disclosure 필드를 **모두 생략**합니다.
-Change는 소유자에게 돌아가야 합니다. Transfer 수신 출력과 batch 출력은 full-disclosure digest를
-갖고 self-view 암호문은 선택 사항입니다. All-private 사용자 disclosure에는 target/digest/payload가
-없습니다. 정책 1..7은 bit 1/2/4로 금액/수신자/발신자를 선택하며 공개하지 않는 필드는 정확히 0입니다.
-Asset 식별자는 항상 포함합니다. Public과 recipient-encrypted 모드는 같은 선택 평문을 사용합니다.
-Full 평문은 policy `0xffffffff`, bitmap 7을 사용합니다.
+입금과 거스름 출력에는 사용자 공개·본인 열람 필드가 없습니다. 거스름 노트는 소유자에게
+돌아갑니다. 송금 수신 출력과 일괄 송금 출력에는 전체 공개 다이제스트가 필요하며 본인 열람
+암호문은 선택입니다. 모두 비공개라면 공개 대상·다이제스트·페이로드를 생략합니다. 정책 1–7은
+비트 1·2·4로 금액·수신자·발신자를 선택합니다. 공개하지 않는 필드는 0이며, 공개용 평문에는
+자산 식별값이 항상 들어갑니다. 공개 모드와 수신자용 암호화 모드는 같은 평문을 사용합니다.
+전체 평문의 정책은 `0xffffffff`, 비트맵은 7입니다.
 
-Transfer와 batch는 consensus digest domain과 필드 순서가 다릅니다. Batch 준비/검증 시
-`AuditKind`를 명시해야 합니다. 평문이 같아도 digest는 같지 않습니다.
-`V2DisclosureService`는 복호화/디코딩 후 plane, digest, commitment, output index를 확인합니다.
-거래 proof, 체인 포함 여부, 원본 데이터 제공자의 진위까지 검증하는 기능은 아닙니다.
+송금과 일괄 송금은 다이제스트 도메인과 필드 순서가 다릅니다. 일괄 송금 준비·검증에는
+`AuditKind`를 명시하세요. `V2DisclosureService`는 공개 유형, 다이제스트, 커밋먼트, 출력 순번을
+확인하지만 증명이나 체인 포함 여부, 데이터 제공자의 신원은 검증하지 않습니다.
 
-`V2OutputEffects.encodeAux`/`auxDigest`는 길이 prefix와 0 digest sentinel을 포함한 정규 Aux를
-구현합니다. Commitment, proof, 감사 envelope, creator, 수수료 납부자는 Aux에 포함되지 않습니다.
-Commitment와 감사 암호문 root는 V2 PI23/proof 경로에서 결합하고 Cosmos adapter는 deposit creator의
-principal 일치도 강제합니다. 수수료 납부자가 principal을 대체하거나 proof에 암묵적으로 포함되는 것은
-아닙니다. Withdraw는 relayer/creator가 아닌 수신자를 proof에 결합합니다.
+`V2OutputEffects.encodeAux`와 `auxDigest`는 길이 접두사와 0 다이제스트를 사용합니다. 커밋먼트,
+증명, 감사 봉투, 거래 생성자, 수수료 납부자는 Aux에 포함하지 않습니다. PI23은 커밋먼트와
+감사 암호문 루트를 별도로 묶습니다. [주소 결합 규칙](V2_TRANSACTIONS_KR.md#메시지-결합)을 참고하세요.
 
-송금 화면에서는 `TransferDisclosurePolicy.fromFields(amount, recipient, sender)`로 공개할 항목을 고르고, `TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)`로 수신자 주소의 암호화 키를 사용합니다. 별도 공개 키를 명시적으로 받은 경우에만 기본값을 바꾸세요. SDK가 검증한 스캔 출력에 `ScannedPaymentDisclosure.from(output)`를 적용하면 결제 출력에 선언된 공개 방식과 항목을 얻습니다. 결제 출력이 아니거나 지원하지 않는 선언이면 `null`입니다. 잠금 해제한 계정이 실제 암호문을 열 수 있는지는 `opensFor(material)`로 따로 확인합니다.
+`TransferDisclosurePolicy.fromFields(amount, recipient, sender)`로 공개할 항목을 고르고,
+`TransferDisclosureOptions.recipientEncrypted(policy, recipientAddress)`로 수신자의 암호화 키를
+사용합니다. 다른 공개 대상은 명시적으로 받은 경우에만 지정하세요. 검증한 스캔 출력의
+`ScannedPaymentDisclosure.from(output)`은 선언된 공개 방식과 항목을 반환합니다. 결제 출력이
+아니거나 지원하지 않는 선언이면 `null`입니다. 현재 계정으로 암호문을 인증할 수 있는지는
+`opensFor(material)`로 확인합니다.
 
 ## 필수 감사 Suite 2
 
 Suite 2 감사 봉투 하나가 거래 전체를 다룹니다. 감사 암호문의 루트는 증명의 공개 입력에 포함됩니다.
 
-- `AuditKeyV2`: 64바이트 공개키와 suite에 묶인 key ID를 검사합니다.
-- `AuditContextV2`: PI0..20, 정수 범위, 거래 종류/입출력 수, key ID를 검사합니다.
-  Network digest는 chain ID, genesis nonce, circuit set `privacy-note-v1-u128-audit-field-v1`에 묶입니다.
-- `AuditPlaintext.fromNotes`: 선택 노트로 정확한 평문을 만듭니다. Deposit은 asset/금액/수신 키,
-  withdraw는 asset과 **입력 commitment**이며 출금 금액이 아닙니다. Transfer는 입력 commitment와
-  출력 금액/키를 포함하고 batch는 입력 16개, 출력 32개 용량까지 0 padding합니다.
-  해당되는 소유권, 중복, 금액 보존, uint128 합계도 검사합니다.
-- `AuditEnvelopeV2`: version 2/suite 2 header, nonce, 임시 공개키, 정규 암호문 필드와 tag를
-  검사합니다. 구조 검사가 인증 성공을 뜻하지는 않습니다.
-- `AuditEncryptionProvider`/`AuditDecryptionProvider`: 신뢰된 암호 구현을 주입하는 port입니다.
-  Native 구현은 `parse`로 envelope를 만들고 `fromProvider`로 암호화 결과를 반환할 수 있습니다.
-  비밀 scalar 검증과 암호 연산의 정확성은 provider 책임입니다. 공개 root 검사만으로 proof나
-  provider 자체를 신뢰할 수는 없습니다.
-- 매 암호화 시 새 scalar와 nonce를 사용합니다. Context가 달라진 재시도/proving은 새 준비가
-  필요하며 기존 암호화 결과를 다른 context에 재결합할 수 없습니다.
-- `AuditAuthorizationV2`: key ID, 양수 uint64 epoch, 공개 envelope를 전달합니다. 검증 범위는
-  metadata/shape이며 proof 검증이 아닙니다. Registry 신뢰, 활성/만료 여부, 체인 정책은
-  context 생성 전 검증된 runtime 설정으로 확인해야 합니다.
+- `AuditKeyV2`는 64바이트 공개키와 Suite에 묶인 키 ID를 검사합니다. `AuditContextV2`는
+  PI0..20, 값의 범위, 거래 종류, 입출력 수와 키 식별값을 검사합니다. 네트워크 다이제스트는
+  체인 ID, 제네시스 논스, 회로 집합 `privacy-note-v1-u128-audit-field-v1`에 묶입니다.
+- `AuditPlaintext.fromNotes`는 거래에 맞는 평문을 구성합니다. 입금은 자산·금액·수신 키, 출금은
+  자산과 **입력 커밋먼트**를 담습니다. 출금 금액은 넣지 않습니다. 송금은 입력 커밋먼트와 출력
+  금액·키를 담고 일괄 송금은 입력 16개와 출력 32개까지 패딩합니다. 소유권, 중복, 금액 보존과
+  uint128 합계는 해당되는 경우 검사합니다.
+- `AuditEnvelopeV2`는 버전 2, Suite 2, 논스, 임시 공개키, 정규 암호문 필드와 태그 형식을
+  검사합니다. `AuditAuthorizationV2`는 키 ID, 양수 uint64 에포크, 봉투를 담습니다.
+  형식 검사는 인증이나 증명 검증이 아닙니다.
 
-`AuditFieldCipher.developmentJvm()`은 개발·규격 테스트용입니다. JVM에서의 필드·곡선 연산 시간은 입력에 따라 달라집니다. 운영 환경에서는 검토된 상수 시간 암호 구현을 제공하세요. `close()`로 지울 수 있는 것은 소유한 바이트 배열이며, 내보낸 값이나 JVM이 만든 복사본까지 지울 수는 없습니다.
+신뢰하는 `AuditEncryptionProvider`와 `AuditDecryptionProvider` 구현을 제공하세요. 시도마다 새
+스칼라와 논스를 쓰며 이미 만든 암호화 결과를 다른 거래 문맥에 쓸 수 없습니다.
+`AuditEncryption.fromProvider`를 사용하는 구현이 스칼라를 검증해야 합니다. 공개 루트 검사로는
+증명을 검증하지 않습니다. `AuditFieldCipher.developmentJvm()`의 실행 시간은 입력에 따라
+달라지므로 운영 환경에서는 검토한 상수 시간 구현을 쓰세요.
 
 ## Storage 계약
 
-저장할 때는 `AUDIT_V2` 프로필을 사용합니다. 노트에는 난수 필드 하나가 있고 수신자 키는 보호 주소에서 가져옵니다. 복호화한 노트는 로그에 남기지 마세요.
-
-V2 영속 저장에는 **row version 3**인 `StoredNoteRecordCodec`을 사용합니다.
-저장 row version은 binary payload version 2, reservation schema version과 별개입니다.
-먼저 전용 partition을 바인딩합니다.
+`AUDIT_V2` 노트는 `StoredNoteRecordCodec`으로 저장합니다. **행 버전 3**은 바이너리
+페이로드 버전 2와 별개입니다. 먼저 전용 저장 영역을 연결합니다.
 
 ```kotlin
 val scope = PrivacyNoteScope.auditV2(chainId, pool, material.shieldedAddress.encoded, genesisNonce)
@@ -108,44 +99,14 @@ val row = StoredNoteRecordCodec.encode(record, scope)
 val restored = StoredNoteRecordCodec.decode(row, scope)
 ```
 
-`genesisNonce`는 임의 원격 응답이 아니라 신뢰된 네트워크 설정에서 가져옵니다.
-각 row는 chain/pool/shielded owner/network digest/payload version에 묶이고, commitment,
-선택적 nullifier, asset metadata와 소유권을 다시 검사합니다. 알 수 없는 필드와 잘못된 row는 거부합니다.
-Room/SQL 암호화, 키 보관, 트랜잭션과 프로세스 간 잠금은 앱 책임입니다.
-Codec 출력은 평문이므로 로그나 암호화되지 않은 저장소에 남기지 않습니다.
+신뢰할 수 있는 `genesisNonce`를 사용하세요. 각 행은 체인·풀·소유자·네트워크 다이제스트·
+페이로드 버전에 묶입니다. 불러올 때 커밋먼트, 널리파이어(있는 경우), 자산과 소유권을 다시
+검사하며 알 수 없는 필드는 거부합니다. 코덱 출력은 평문이므로 암호화해 저장하고 로그에 남기지 마세요.
 
-재로드한 `VERIFIED_UNSPENT`는 `UNVERIFIED`로 바뀌며 `SPENT`/`UNKNOWN`은 유지됩니다.
-캐시된 Merkle path는 저장하지 않습니다. 계획/proving 전에 nullifier를 갱신하고 현재 root 기준
-path를 구합니다. 사용 여부 갱신만을 위해 genesis부터 재스캔할 필요는 없습니다.
+다시 불러오면 `VERIFIED_UNSPENT`는 `UNVERIFIED`로 바뀌고 `SPENT`와 `UNKNOWN`은 유지됩니다.
+머클 경로는 저장하지 않습니다. 노트를 소비하기 전에 널리파이어를 다시 확인하고 현재 루트의 경로를 조회하세요.
+자체 저장소는 [스캔 저장 규칙](V2_RUNTIME_AND_SCAN_KR.md#스캔과-저장)을 따릅니다.
 
-`commitScan`은 노트, nullifier 상태, 전체 cursor, validation snapshot을 원자적으로 저장하고
-예상 이전 cursor가 일치하는지 검사해야 합니다. V2 commit에는 정확한 `scope`도 포함해야 합니다.
-메모리 참조 구현은 어떤 값도 수정하기 전에 scope를 확인하고 format이 섞인 쓰기를 거부합니다.
-커스텀 저장소는 같은 검증을 DB 트랜잭션 안에서 구현해야 합니다. Row codec만으로 scan 일관성,
-rollback 처리, reservation lifecycle 원자성이 생기지는 않습니다.
-
-V1 row/cursor를 V2로 이름만 바꾸거나 자동 재해석하지 말고, 미해결 reservation/제출 journal도
-삭제하지 않습니다. 새 namespace를 열고 기존 증거를 reconciliation용으로 보존한 뒤,
-필요하면 신뢰된 checkpoint에서 명시적으로 rescan/backfill합니다.
-이전 row는 `STORAGE_MIGRATION_REQUIRED`, network/owner 불일치는 `STORAGE_SCOPE_MISMATCH`입니다.
-자동 V1→V2 자금 변환이나 체인 migration은 제공하지 않습니다.
-
-## 참조 검증
-
-`conformance/audit_v2/final_{deposit,spend,join,batch}.json`은 위 commit의
-`x/privacy/crypto/auditfield/testdata`에서 수정 없이 가져온 고정 KAT입니다.
-정확한 envelope, cipher root, 복호화 필드를 확인합니다. 테스트 전용 결정적 암호화는 scalar 101과
-fixture nonce를 사용하며 공개 API로 결정적 암호화를 제공하지 않습니다.
-
-`privacy_fixed_v2_go_v0_6_1.json`은 `tools/generate-v2-fixture.sh`가 고정 Go 구현으로 생성합니다.
-금액 123, `2^64`, `2^128-1`, 노트 인코딩, commitment/nullifier, 7가지 정책과 full disclosure,
-transfer/batch digest, Go가 암호화한 복구/disclosure 데이터, deposit Aux를 포함합니다.
-평문/digest는 결정적이고 암호문은 실행마다 새로 생성됩니다. Upstream checkout은 변경하지 않습니다.
-
-```sh
-bash tools/generate-v2-fixture.sh /path/to/clairveil
-```
-
-Android 테스트는 변조, 잘못된 키/context/output index, 모든 frame 종류, sentinel, padding/UTF-8,
-소유권/change, batch padding/overflow, 명시적인 비밀값 수명, DB 재로드와 partition의 원자적 거부도
-검증합니다. 로컬 unit/conformance 검증이며 노드/prover E2E, proof 성공이나 side-channel 인증은 아닙니다.
+구형 행은 `STORAGE_MIGRATION_REQUIRED`, 저장 영역이 맞지 않으면 `STORAGE_SCOPE_MISMATCH`입니다.
+V1 행과 커서를 V2로 이름만 바꾸지 마세요. [이전](WALLET_RECOVERY_KR.md)할 때 결과가 미확인인
+예약과 제출 기록은 보존하세요. SDK는 프로토콜 간 자금 변환을 제공하지 않습니다.
