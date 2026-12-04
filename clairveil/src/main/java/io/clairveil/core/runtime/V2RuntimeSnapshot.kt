@@ -11,9 +11,16 @@ public class V2RuntimeSnapshot private constructor(
     public val stateHeight: Long,
     public val auditKey: AuditEpochKeyV2,
     public val schedule: AuditKeyScheduleV2,
-    /** Node-local diagnostic only, never a gate for independently pinned V2 verification keys. */
+    /** Node-local diagnostic sampled at full verification; not a live readiness signal or a gate for pinned keys. */
     public val manifestAvailable: Boolean
 ) {
+    public var block: PrivacyBlockId? = null
+        private set
+    internal fun atBlock(id: PrivacyBlockId): V2RuntimeSnapshot {
+        require(block == null && id.chainId == trust.chainId && id.height == stateHeight)
+        return also { block = id }
+    }
+
     public val networkDigest: Bytes32 = AuditContextV2.networkDigest(trust.chainId, trust.networkNonce)
     public companion object {
         public fun verify(
