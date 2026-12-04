@@ -25,6 +25,8 @@ node --test tools/test/private-output.test.cjs
 
 For **live** tests, follow the [node/prover steps](COSMOS_V2_LOCAL_E2E.md). To run JNI instrumentation on an attached device, use `./gradlew :clairveil:connectedDebugAndroidTest`. Live suite reports are kept separate from ordinary JVM test results. To inspect the published AAR and source JAR, see [distribution](DISTRIBUTION_AND_R8.md).
 
+The [restore workload](../clairveil/src/sharedTest/java/io/clairveil/storage/NoteRestoreWorkloadTest.kt) measures SDK decoding, not app or RPC latency. The [helper tests](../clairveil/src/test/java/io/clairveil/wallet/PointHelperWithdrawalTest.kt) distinguish targeted reads from full scans; [legacy journal coverage](../clairveil/src/test/java/io/clairveil/wallet/ProjectedWithdrawalTest.kt) covers the fallback. To time real blocks and proof generation separately, run the [opt-in local withdrawal test](../clairveil/src/test/java/io/clairveil/e2e/CosmosV2LiveHelperWithdrawalTest.kt).
+
 ## Deployment checks
 
 Before enabling spending, test your production storage against interrupted commits and your signer against the target network. A committed-height HTTP response is not a light-client proof. Verify the deployed circuits and trusted setup independently, and treat the prover as a recipient of private data.

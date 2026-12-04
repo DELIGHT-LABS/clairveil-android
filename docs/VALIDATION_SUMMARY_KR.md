@@ -25,6 +25,8 @@ node --test tools/test/private-output.test.cjs
 
 **실제 체인 거래**는 [노드·증명 서버 실행 절차](COSMOS_V2_LOCAL_E2E_KR.md)를 따르세요. 연결한 기기에서 JNI 계측 테스트를 하려면 `./gradlew :clairveil:connectedDebugAndroidTest`를 사용합니다. 실제 노드 테스트는 JVM 단위 테스트와 다른 위치에 결과를 남깁니다. AAR과 소스 JAR 검사 방법은 [배포 문서](DISTRIBUTION_AND_R8_KR.md)에 있습니다.
 
+[복원 측정 코드](../clairveil/src/sharedTest/java/io/clairveil/storage/NoteRestoreWorkloadTest.kt)는 앱이나 RPC 지연이 아닌 SDK 디코딩을 측정합니다. [준비 거래 테스트](../clairveil/src/test/java/io/clairveil/wallet/PointHelperWithdrawalTest.kt)는 해당 노트만 조회하는 경로를, [이전 저널 테스트](../clairveil/src/test/java/io/clairveil/wallet/ProjectedWithdrawalTest.kt)는 스캔이 필요한 경로를 확인합니다. 블록 대기와 증명 생성 시간을 따로 재려면 [로컬 출금 테스트](../clairveil/src/test/java/io/clairveil/e2e/CosmosV2LiveHelperWithdrawalTest.kt)를 실행하세요.
+
 ## 배포 환경에서 확인할 사항
 
 거래 기능을 활성화하기 전에 운영 저장소가 쓰기 중단 후 복구되는지, 실제 서명기가 대상 네트워크에서 동작하는지 확인하세요. 같은 블록 높이의 HTTP 응답은 라이트 클라이언트 증명이 아닙니다. 배포된 회로와 신뢰 설정은 별도로 확인하고, 증명 서버는 비공개 입력을 받는 주체로 다루세요.
