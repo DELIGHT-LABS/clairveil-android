@@ -9,7 +9,6 @@ import io.clairveil.core.disclosure.TransferDisclosureOptions
 import io.clairveil.core.encoding.Hex
 import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.note.ClairveilNote
-import io.clairveil.core.note.NoteCommitments
 import io.clairveil.core.note.SpendableNote
 import io.clairveil.core.planning.TransferRecipient
 import io.clairveil.core.proof.v2.AuditProofIntent
@@ -48,7 +47,9 @@ internal class WalletProofPreparer(
         principal: ByteArray = ByteArray(0),
         disclosure: List<TransferDisclosureOptions> = List(outputs.size) { TransferDisclosureOptions.allPrivate() },
         selfView: Boolean = true,
-        relayed: Boolean = false
+        relayed: Boolean = false,
+        helper: HelperChainEvidence? = null,
+        allowCompanionReselection: Boolean = false
     ): ClairveilPreparedTransaction {
         require(expiresAtUnix > nowUnix()) { "Transaction already expired" }
         material.requireOpen()
@@ -60,7 +61,7 @@ internal class WalletProofPreparer(
                 preparations += output
                 val effect = output.effect
                 effect.validate(kind, i)
-                require(effect.commitment == NoteCommitments.noteCommitment(note)) { "Crypto backend changed output commitment" }
+                require(effect.commitment == note.verifiedIdentity().commitment) { "Crypto backend changed output commitment" }
                 if (kind == AuditKind.BATCH_TRANSFER || kind == AuditKind.TRANSFER && i == 0) {
                     require(
                         effect.userPrivacyPolicy == disclosure[i].policy.wireValue && effect.userDisclosureMode == disclosure[i].mode &&
@@ -90,7 +91,7 @@ internal class WalletProofPreparer(
                 proving.artifacts,
                 nowUnix = nowUnix
             )
-            fun details() = ClairveilTransactionDetails(
+            val details = ClairveilTransactionDetails(
                 (inputs.firstOrNull()?.note ?: outputs.first()).assetId,
                 inputs.size,
                 outputs.map { TransferRecipient(it.recipient, it.assetId, it.amount, it.memo) },
@@ -98,7 +99,16 @@ internal class WalletProofPreparer(
                 intent.principal
             )
             if (kind != AuditKind.DEPOSIT) {
-                val operation = ClairveilV2OperationPreparer(session, api, snapshots, reservations, submitter, nowUnix).prepareSpend(prepared, inputs, relayed)
+                val evidence = WalletSpendEvidence(material, api, SpendRootCheck(inputs), helper)
+                val operation = ClairveilV2OperationPreparer(session, api, snapshots, reservations, submitter, nowUnix)
+                    .prepareSpend(
+                        prepared,
+                        inputs,
+                        relayed,
+                        allowCompanionReselection = allowCompanionReselection,
+                        verifyCanonical = evidence::verifyCanonical,
+                        verifyRoot = evidence::verifyRoot
+                    )
                 val journal = try { storage.journal(ClairveilTransactionRecord(operation.operationId, operation.payloadHash, action, expiresAtUnix, relayed)) } catch (error: Throwable) {
                     try { withContext(NonCancellable) { operation.discard() } } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }; throw error
                 }
@@ -107,7 +117,7 @@ internal class WalletProofPreparer(
                     operation.operationId,
                     operation.payloadHash,
                     operation.request,
-                    details(),
+                    details,
                     { operation.submit(journal) },
                     { operation.discard() },
                     if (relayed) ({ operation.handoff(operation.payloadHash) }) else null
@@ -117,7 +127,8 @@ internal class WalletProofPreparer(
             val hash = Hex.encode(CryptoPrimitives.sha256("clairveil.android.audit-effect.v2".encodeToByteArray() + verified.snapshot.artifactHash.toByteArray() + verified.publicInputs.fields.flatMap { it.toByteArray().toList() }.toByteArray()))
             val id = "deposit:${UUID.randomUUID()}"
             val journal = storage.journal(ClairveilTransactionRecord(id, hash, action, expiresAtUnix, false))
-            return ClairveilPreparedTransaction(action, id, hash, verified, details(), { submitter.submit(verified, journal) }, {})
+            val writer = submitter // Do not capture the proof preparer in the approval callback.
+            return ClairveilPreparedTransaction(action, id, hash, verified, details, { writer.submit(verified, journal) }, {})
         } finally { preparations.forEach { it.close() } }
     }
 }

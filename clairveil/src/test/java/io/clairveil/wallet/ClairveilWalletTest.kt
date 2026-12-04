@@ -3,6 +3,8 @@ package io.clairveil.wallet
 import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.audit.v2.AuditKind
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 import io.clairveil.core.planning.TransferRecipient
 import io.clairveil.core.transaction.TxResult
 import io.clairveil.operation.PrivacySubmissionObserver
@@ -31,6 +33,7 @@ class ClairveilWalletTest {
         var recordIntent: suspend (ClairveilTransactionRecord) -> Unit = {}
         var sendError = false
         var broadcasts = 0
+        var receiptHeight = 21L
         val storage = ClairveilStorage(notes, ClairveilReservationIndex(reservations, ByteArray(32) { 7 })) { intent ->
             recordIntent(intent)
             intents += intent
@@ -44,7 +47,7 @@ class ClairveilWalletTest {
             broadcasts++
             if (sendError) error("ambiguous network failure")
             observer.accepted("tx")
-            TxResult("tx", 21)
+            TxResult("tx", receiptHeight)
         }
         val wallet = ClairveilWallet(
             f.real.runtime.trust, f.api, f.material, storage, proving,
@@ -53,6 +56,33 @@ class ClairveilWalletTest {
         suspend fun seed() {
             notes.bindScope(PrivacyNoteScope.auditV2(f.real.runtime.chain, "privacy", f.material.shieldedAddress.encoded, f.real.runtime.trust.networkNonce))
             notes.upsert(f.inputs.map { StoredNote(f.real.runtime.chain, it.commitment, it.note, nullifier = it.nullifier) })
+        }
+    }
+
+    @Test
+    fun emptyOrInsufficientOrdinarySpendsFailWithInvalidAmountBeforePreparingAHelper(): Unit = runBlocking {
+        RealWalletFixture.create(AuditKind.WITHDRAW).use { f ->
+            val h = Harness(f)
+            val asset = AssetId("uclair")
+            // A single sufficient note may need a zero-note helper; a single smaller note must not.
+            val amount = f.inputs.single().note.amount + BaseUnits.of(1)
+            val expiry = f.prepared.intent.expiresAtUnix
+            fun invalidAmount(prepare: suspend () -> ClairveilPreparedTransaction) {
+                val error = assertThrows(ClairveilException::class.java) { runBlocking { prepare() } }
+                assertEquals(ClairveilErrorCode.INVALID_AMOUNT, error.code)
+            }
+            fun rejectBothSpends() {
+                invalidAmount { h.wallet.prepareTransferStep(TransferRecipient(f.material.shieldedAddress, asset, amount), expiry) }
+                invalidAmount { h.wallet.prepareWithdrawStep(asset, amount, "0x" + "31".repeat(20), expiry) }
+            }
+            rejectBothSpends()
+            h.seed()
+            rejectBothSpends()
+            assertEquals(0, f.witnessCalls)
+            assertEquals(0, f.requests)
+            assertTrue(h.intents.isEmpty())
+            assertTrue(h.reservations.listReservations().isEmpty())
+            assertEquals(0, h.broadcasts)
         }
     }
 
@@ -75,6 +105,8 @@ class ClairveilWalletTest {
             assertTrue(h.events.isEmpty())
             assertEquals(f.inputs.size, operation.details.inputCount)
             assertEquals(f.outputs.map { it.amount }, operation.details.payments.map { it.amount })
+            assertEquals(operation.proof.intent.outputs.map { it.commitment }.toSet(), operation.ownedOutputCommitments(f.material.shieldedAddress.encoded))
+            assertTrue(operation.ownedOutputCommitments("another-account").isEmpty())
             assertEquals("ClairveilTransactionDetails(<redacted>)", operation.details.toString())
             assertEquals(1, f.requests)
             assertEquals(1, f.witnessCalls)
@@ -172,6 +204,49 @@ class ClairveilWalletTest {
     }
 
     @Test
+    fun helperNeedsEverySpentInputAndEveryAvailableOwnedOutputAtTheConfirmedHeight(): Unit = runBlocking {
+        RealWalletFixture.create(AuditKind.TRANSFER).use { f ->
+            val h = Harness(f); h.seed()
+            val operation = h.wallet.prepareWithdrawStep(AssetId("uclair"), f.outputs.first().amount, "0x" + "31".repeat(20), f.prepared.intent.expiresAtUnix, selfView = false)
+            val effects = requireNotNull(operation.helperEffects)
+            assertThrows(IllegalStateException::class.java) { runBlocking { h.wallet.prepareAfterHelper(operation) { error("not confirmed") } } }
+            h.receiptHeight = 20
+            val receipt = operation.submit()
+            val r = f.real.runtime
+            r.scanOverride = r.emptyPage(io.clairveil.core.scan.PrivacyScanCursorV1(r.chain))
+            var next = 0
+            suspend fun attempt() = h.wallet.prepareAfterHelper(operation) { next++; operation }
+            r.spent = effects.inputs.map { it.toHex() }.toSet()
+            org.junit.Assert.assertNull(attempt())
+            suspend fun output(i: Int, height: Long) {
+                val note = f.outputs[i].withMetadata(origin = io.clairveil.core.note.NoteSource(height, "scan-hash"))
+                h.notes.upsert(listOf(StoredNote(r.chain, effects.outputs[i], note, nullifier = note.verifiedIdentity().nullifier)))
+            }
+            output(0, 20)
+            org.junit.Assert.assertNull(attempt())
+            output(1, 19)
+            org.junit.Assert.assertNull(attempt())
+            output(1, 20)
+            org.junit.Assert.assertNull(h.wallet.prepareAfterHelper(effects, receipt.txHash, receipt.copy(heightOrBlock = 21)) { error("behind") })
+            assertThrows(IllegalArgumentException::class.java) { runBlocking { h.wallet.prepareAfterHelper(effects, "another-hash", receipt) { error("wrong receipt") } } }
+            r.spent = setOf(effects.inputs.first().toHex())
+            org.junit.Assert.assertNull(attempt())
+            r.spent = effects.inputs.map { it.toHex() }.toSet()
+            r.failNullifiers = IllegalStateException("offline")
+            org.junit.Assert.assertNull(attempt())
+            r.failNullifiers = null
+            assertEquals(0, next)
+            // The evidence is now sufficient to enter the callback, but it cannot return the old helper.
+            assertThrows(IllegalStateException::class.java) { runBlocking { attempt() } }
+            assertEquals(1, next)
+            r.spent = r.spent + f.outputs.last().verifiedIdentity().nullifier.toHex()
+            org.junit.Assert.assertNull(attempt())
+            assertEquals(1, next)
+            assertEquals(1, h.broadcasts)
+        }
+    }
+
+    @Test
     fun finalWithdrawalHandoffRetainsItsRecipientAndConsumesLocalAuthority(): Unit = runBlocking {
         RealWalletFixture.create(AuditKind.WITHDRAW).use { f ->
             val h = Harness(f); h.seed()
@@ -211,6 +286,17 @@ class ClairveilWalletTest {
             assertTrue(h.reservations.listReservations().all { it.status == NoteReservationStatus.UNKNOWN })
             assertEquals(1, h.notes.listTracked().size)
             assertTrue(h.wallet.inventory(AssetId("uclair")).available.isEmpty())
+        }
+    }
+
+    @Test fun rootPrunedBetweenApprovalAndSubmissionStopsBeforeBroadcast(): Unit = runBlocking {
+        RealWalletFixture.create(AuditKind.WITHDRAW).use { f ->
+            val h = Harness(f); h.seed()
+            val op = h.wallet.prepareWithdrawStep(AssetId("uclair"), f.inputs.single().note.amount, "0x" + "31".repeat(20), f.prepared.intent.expiresAtUnix)
+            f.pathSnapshotHeight = -1
+            assertThrows(IllegalArgumentException::class.java) { runBlocking { op.submit() } }
+            assertEquals(0, h.broadcasts)
+            assertTrue(h.events.isEmpty())
         }
     }
 

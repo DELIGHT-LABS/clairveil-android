@@ -140,6 +140,19 @@ public object ClairveilPlanner {
         return TransferInputSelection(pair, pair[0].note.amount + pair[1].note.amount, selection.final, false)
     }
 
+    /** A confirmed helper is an input constraint, not a hint to replan using unrelated notes. */
+    internal fun selectWithHelper(required: SpendableNote, candidates: List<SpendableNote>, target: BaseUnits): TransferInputSelection? {
+        val partners = candidates.filter {
+            it.commitment != required.commitment && it.note.assetId == required.note.assetId &&
+                (it.note.amount + required.note.amount).value <= Amount128.MAX_VALUE
+        }
+        val sufficient = partners.filter { it.note.amount + required.note.amount >= target }.minWithOrNull(spendablePlannerComparator)
+        val partner = sufficient ?: partners.filter { !it.note.amount.isZero() && !required.note.amount.isZero() }
+            .maxWithOrNull(spendablePlannerComparator) ?: return null
+        val pair = listOf(required, partner).sortedWith(compareBy<SpendableNote> { it.note.amount.isZero() }.then(spendablePlannerComparator))
+        return TransferInputSelection(pair, required.note.amount + partner.note.amount, isFinal = sufficient != null, needsZeroDummy = false)
+    }
+
     public fun planWithdraw(
         spendableNotes: List<SpendableNote>,
         assetId: AssetId,

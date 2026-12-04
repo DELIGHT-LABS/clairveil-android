@@ -4,13 +4,44 @@ import io.clairveil.core.account.PrivacyMaterial
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.merkle.MerklePath
 import io.clairveil.core.note.SpendableNote
+import io.clairveil.core.note.withResolvedAssetId
 import io.clairveil.core.proof.v2.AuditProofSnapshot
+import io.clairveil.core.types.Bytes32
 import io.clairveil.operation.ClairveilV2Reader
 import io.clairveil.query.ClairveilPrivacyReadApi
+import io.clairveil.reservation.ClairveilNoteReservationManager
+import io.clairveil.storage.ClairveilNoteStore
+import io.clairveil.storage.NoteSpendState
+import io.clairveil.storage.PrivacyNoteScope
+import io.clairveil.storage.StoredNote
 
-internal class WalletNoteInventory(private val reader: ClairveilV2Reader, private val api: ClairveilPrivacyReadApi, private val material: PrivacyMaterial) {
-    suspend fun available(asset: AssetId): List<SpendableNote> = reader.inventory(material, asset).available.map { note ->
-        SpendableNote(note.note, note.commitment, MerklePath(note.commitment, emptyList(), 0), requireNotNull(note.nullifier))
+internal fun StoredNote.asCandidate() = SpendableNote(note, commitment, MerklePath(commitment, emptyList(), 0), requireNotNull(nullifier))
+
+internal class WalletNoteInventory(
+    private val reader: ClairveilV2Reader,
+    private val api: ClairveilPrivacyReadApi,
+    private val material: PrivacyMaterial,
+    private val store: ClairveilNoteStore,
+    private val reservations: ClairveilNoteReservationManager,
+    private val scope: PrivacyNoteScope
+) {
+    suspend fun available(asset: AssetId): List<SpendableNote> = reader.inventory(material, asset).available.map(StoredNote::asCandidate)
+
+    /** Local planning hints only: the selected companion still needs bound chain inclusion and a fresh unspent check. */
+    suspend fun localHelperCandidates(asset: AssetId, excludedInputNullifiers: Set<Bytes32>): List<StoredNote> {
+        material.requireOpen()
+        // A reopened store deliberately forgets "verified unspent". It still knows the note.
+        val candidates = store.listTracked(asset).filter {
+            it.state != NoteSpendState.SPENT && it.spentAtHeightOrBlock == null && it.nullifier != null && it.nullifier !in excludedInputNullifiers
+        }.map { row ->
+            val note = row.note.withResolvedAssetId(asset)
+            require(row.chainId == scope.chainId && row.format == scope.format && note.assetId == asset && note.recipient == material.shieldedAddress) {
+                "Helper companion belongs to a different wallet or asset"
+            }
+            row.copy(note = note)
+        }
+        val blocked = reservations.blockedStoredNotes(candidates)
+        return candidates.filterNot { it.commitment in blocked }
     }
 
     suspend fun withPaths(selected: List<SpendableNote>, snapshot: AuditProofSnapshot): List<SpendableNote> {
