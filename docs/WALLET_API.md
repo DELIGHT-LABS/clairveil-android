@@ -2,6 +2,8 @@
 
 [한국어](WALLET_API_KR.md) · [Install the SDK](DISTRIBUTION_AND_R8.md) · [Sample integration](../app/src/main/java/io/clairveil/sample/wallet/SampleSession.kt)
 
+This guide targets Android SDK `0.2.0`. For the older package, see the [0.1.0 wallet guide](https://github.com/DELIGHT-LABS/clairveil-android/blob/0.1.0/docs/WALLET_API.md).
+
 Start with balances. Add proving and signing only when the user wants to transact. The examples run in a coroutine for **one unlocked account**. Names such as `signRootMessage`, `journal`, `reviewBeforeSigning` and `relay` are your app's integrations, not SDK services.
 
 ## 1. Open the same shielded account
@@ -66,21 +68,19 @@ For a local test, load the matching manifest and four verification keys with `Au
 
 ## 4. Approve one transaction
 
-Before planning a spend, refresh until the available balance is known. **Get consent before calling a prepare method:** the trusted prover receives private inputs. A later signing prompt does not undo that disclosure. Amounts are integer base units; expiry is an absolute Unix time in seconds.
+The example below uses a direct deposit. For a transfer or a withdrawal that may need several signatures, see [the approval and restart example](WALLET_REFRESH.md).
+
+Prepare only after the user has agreed to disclose the necessary private inputs to the trusted prover. Amounts are integer base units; expiry is an absolute Unix time in seconds.
 
 ```kotlin
-val payment = TransferRecipient(shieldedRecipient, asset, BaseUnits.of(10))
-val expiresAtUnix = System.currentTimeMillis() / 1000 + 300
-val needsAnotherStep = wallet.prepareTransferStep(payment, expiresAtUnix).use { step ->
-    if (!reviewBeforeSigning(step)) return@use false
-    val result = step.submit()
-    showTransaction(result.txHash)
-    step.requiresAnotherStep
+wallet.prepareDeposit(asset, amount, expiresAtUnix).use { step ->
+    if (!reviewBeforeSigning(step)) return@use
+    val included = step.submit()
+    journal.saveIncluded(step.operationId, included)
 }
-val after = wallet.refreshBalance(asset)
 ```
 
-Your review UI should show the action, actual payer, fee, recipients, amounts, change, expiry and each output's Disclosure setting. If the user declines, `use` discards the unused step. If `needsAnotherStep` is true, finish the scan and offer the **next** transaction for separate approval. A confirmed receipt alone does not credit a note.
+Review the action, recipients, amounts, fee payer, fee, change, expiry and disclosure before signing. Declining discards an unused preparation. A verified receipt and a refreshed shielded balance are separate results.
 
 | Intent | Call | What matters |
 | --- | --- | --- |
@@ -91,13 +91,4 @@ Your review UI should show the action, actual payer, fee, recipients, amounts, c
 
 ## 5. Sponsor only the final withdrawal
 
-```kotlin
-wallet.prepareWithdrawStep(asset, amount, publicRecipient, expiresAtUnix, relayed = true).use { step ->
-    if (!reviewBeforeSigning(step)) return@use
-    if (step.canRelay) relay.deliver(step.operationId, step.handoff()) else step.submit()
-}
-```
-
-`relay.deliver` is your authenticated service, not an SDK endpoint. Helpers are signed and paid by the user. The relayer signs and pays only the final withdrawal; it never receives the note. After `handoff()`, a timeout does **not** return signing authority. Look up the same operation and reconcile. [Storage, timeouts and migration](WALLET_RECOVERY.md)
-
-For a relay accepting the `audit-withdraw-v2` JSON format, persist the approved event, fee payer, call digest and a stable relay request ID **before** handoff. After approval, encode the returned proof with `AuditWithdrawV2Artifact.encode(step.handoff(), asset, accountPrefix)`. Send those bytes over your authenticated relay transport, clear the buffer after use, and use the saved request ID to look up an ambiguous response. Never send a note, spending key or witness to the relayer.
+Helpers are always user-paid. Only a final withdrawal can be handed to the app's authenticated relay. **Before** `step.handoff()`, durably record the expected event, fee payer, call digest and a stable relay request ID. Submit and recover using that same ID. An export or timeout is not a receipt; it does not return signing authority. [Complete example](WALLET_REFRESH.md) · [Storage and recovery](WALLET_RECOVERY.md)

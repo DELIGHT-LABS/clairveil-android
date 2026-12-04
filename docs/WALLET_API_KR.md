@@ -2,6 +2,8 @@
 
 [English](WALLET_API.md) · [SDK 설치](DISTRIBUTION_AND_R8_KR.md) · [샘플 연동 코드](../app/src/main/java/io/clairveil/sample/wallet/SampleSession.kt)
 
+이 문서는 Android SDK `0.2.0` 기준입니다. 이전 패키지를 사용한다면 [0.1.0 지갑 가이드](https://github.com/DELIGHT-LABS/clairveil-android/blob/0.1.0/docs/WALLET_API_KR.md)를 참고하세요.
+
 잔액 화면부터 붙인 뒤, 거래가 필요할 때 증명과 서명을 연결하세요. 아래 코드는 **잠금을 해제한 계정 하나**를 대상으로 코루틴에서 실행합니다. `signRootMessage`, `journal`, `reviewBeforeSigning`, `relay`는 SDK가 제공하는 서비스가 아니라 앱이 연결할 부분입니다.
 
 ## 1. 같은 보호 계정 열기
@@ -66,21 +68,19 @@ val wallet = ClairveilCosmosClient(config, signer).wallet(network, material, sto
 
 ## 4. 거래 한 건 승인하기
 
-보호 잔액을 쓰려면 먼저 스캔을 마치고 사용 가능 잔액을 확인하세요. **준비 메서드를 호출하기 전에 동의를 받아야 합니다.** 이때 비공개 입력이 증명 서버로 전송되므로 나중에 서명을 취소해도 전송을 되돌릴 수 없습니다. 금액은 정수 최소 단위, 만료 시간은 초 단위 Unix 시각입니다.
+아래는 준비 거래가 필요 없는 입금 예제입니다. 여러 번 서명해야 할 수 있는 송금·출금은 [승인과 재시작 예제](WALLET_REFRESH_KR.md)를 참고하세요.
+
+필요한 비공개 입력을 신뢰한 증명 서버로 보내는 데 동의받은 뒤에만 준비를 시작하세요. 금액은 정수 최소 단위, 만료 시각은 초 단위 Unix 시각입니다.
 
 ```kotlin
-val payment = TransferRecipient(shieldedRecipient, asset, BaseUnits.of(10))
-val expiresAtUnix = System.currentTimeMillis() / 1000 + 300
-val needsAnotherStep = wallet.prepareTransferStep(payment, expiresAtUnix).use { step ->
-    if (!reviewBeforeSigning(step)) return@use false
-    val result = step.submit()
-    showTransaction(result.txHash)
-    step.requiresAnotherStep
+wallet.prepareDeposit(asset, amount, expiresAtUnix).use { step ->
+    if (!reviewBeforeSigning(step)) return@use
+    val included = step.submit()
+    journal.saveIncluded(step.operationId, included)
 }
-val after = wallet.refreshBalance(asset)
 ```
 
-승인 화면에는 실제 동작, 수수료 부담자와 금액, 받는 주소, 송금액, 잔돈, 만료 시각, 출력별 공개 설정을 표시하세요. 거절하면 `use`가 미사용 거래를 폐기합니다. `needsAnotherStep`이 참이면 스캔을 마친 뒤 **다음 거래를 별도로 승인**받습니다. 거래가 성공했다는 영수증만으로 노트 잔액이 증가하지 않습니다.
+서명 전에는 실제 동작, 수신자, 금액, 수수료 부담자, 수수료, 잔돈, 만료 시각, 공개 범위를 확인합니다. 거절하면 사용하지 않은 준비 거래를 폐기합니다. 거래 영수증 확인과 보호 잔액 갱신은 별개입니다.
 
 | 사용자 동작 | 호출 | 주의할 점 |
 | --- | --- | --- |
@@ -91,13 +91,4 @@ val after = wallet.refreshBalance(asset)
 
 ## 5. 최종 출금만 대납하기
 
-```kotlin
-wallet.prepareWithdrawStep(asset, amount, publicRecipient, expiresAtUnix, relayed = true).use { step ->
-    if (!reviewBeforeSigning(step)) return@use
-    if (step.canRelay) relay.deliver(step.operationId, step.handoff()) else step.submit()
-}
-```
-
-`relay.deliver`는 앱이 연결한 인증된 릴레이 서비스입니다. 준비 거래는 사용자가 서명하고 수수료도 직접 냅니다. 릴레이어는 **마지막 출금만** 서명하고 수수료를 냅니다. 노트를 릴레이어에게 보내는 것이 아닙니다. `handoff()` 후 응답이 끊겨도 서명 권한이 돌아오는 건 아니므로 같은 작업 ID로 결과를 확인하세요. [저장·응답 유실·마이그레이션](WALLET_RECOVERY_KR.md)
-
-릴레이가 `audit-withdraw-v2` JSON을 받는다면 **인계 전에** 승인된 이벤트, 수수료 납부자, 호출 데이터 해시, 재조회할 릴레이 요청 ID를 저장합니다. 사용자 승인 후 `AuditWithdrawV2Artifact.encode(step.handoff(), asset, accountPrefix)`로 만든 바이트만 앱의 인증된 릴레이 연결로 보내고, 사용한 버퍼는 지우세요. 응답이 끊기면 저장한 요청 ID로 조회합니다. 노트·지출 키·증명용 비공개 입력은 릴레이어에게 보내지 않습니다.
+준비 거래는 항상 사용자가 직접 부담하고, 마지막 출금만 앱이 연결한 릴레이로 대납할 수 있습니다. `step.handoff()` **전에** 예상 이벤트, 수수료 납부자, 호출 데이터 해시, 고정 릴레이 요청 ID를 영속 저장하세요. 제출과 결과 조회에는 같은 ID를 사용합니다. 인계나 타임아웃은 성공 영수증이 아니며, 서명 권한이 앱으로 돌아오지도 않습니다. [전체 예제](WALLET_REFRESH_KR.md) · [저장과 복구](WALLET_RECOVERY_KR.md)
