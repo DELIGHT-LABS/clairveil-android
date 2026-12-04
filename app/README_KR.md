@@ -22,6 +22,8 @@ bash tools/sample-app-local.sh install
 | History | 거래 해시 복사, 선택적 공개(Disclosure) 확인, 미확정 거래 조회를 할 수 있습니다. 결과를 모른다고 다시 서명하지 않습니다. |
 | Setup | 네트워크와 증명 서버를 확인합니다. 서버를 바꿔도 기존 인증 토큰이 따라가지 않습니다. |
 
+자동 계획을 켜면 데모는 확인된 보조 거래를 `prepareAfterHelper`에 넘겨 다음 단계를 준비합니다. 보조 거래의 결과를 아직 확인할 수 없으면 진행을 멈추고, 이미 확인된 거래는 History에서 볼 수 있습니다. 다시 서명하거나 앱 재시작 후 자동으로 이어서 진행하지 않습니다.
+
 ## Maroo 로컬 EVM
 
 두 Maroo 예제에서만 `$MAROO_ANDROID`를 Maroo Android 체크아웃 경로로 설정하고 아래 옵션으로 샘플을 빌드하세요. 기본 샘플은 Cosmos만으로 동작하며 배포하는 SDK AAR에는 Maroo 코드가 포함되지 않습니다.

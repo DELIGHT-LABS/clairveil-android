@@ -158,7 +158,11 @@ internal class SampleViewModel(application: Application) : AndroidViewModel(appl
     }
     private suspend fun <T> optionalQuery(block: suspend () -> T): T? = try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
     fun start(draft: TransactionDraft) = launchWork("Preparing") {
-        SampleTransactionRunner(session(), { phase -> mutate { it.copy(phase = phase) } }, ::log, ::confirm, ::refreshInternal).execute(draft)
+        val s = session()
+        SampleTransactionRunner(s, { phase -> mutate { it.copy(phase = phase) } }, ::log, ::confirm, ::refreshInternal) {
+            val history = withContext(Dispatchers.IO) { s.journal.list() }
+            mutate { it.copy(history = history, revision = it.revision + 1) }
+        }.execute(draft)
     }
 
     private suspend fun confirm(step: ClairveilPreparedTransaction, payer: DevelopmentAccount, number: Int): Boolean {

@@ -22,6 +22,8 @@ The script installs the debug app, forwards the local ports and imports a privat
 | History | Copy a hash, inspect a Disclosure, or check a pending receipt. An uncertain result is not a reason to sign again. |
 | Setup | Check the network and prover. Changing the prover does not transfer its bearer token. |
 
+With auto-plan enabled, the demo passes the confirmed helper to `prepareAfterHelper` before preparing the next step. If its effects aren't visible yet, the demo stops the sequence and shows the confirmed helper in History. It does not sign again or resume the sequence after a restart.
+
 ## Local Maroo EVM
 
 For either Maroo example, set `$MAROO_ANDROID` to the Maroo Android checkout and build the sample with the option below. The standalone sample works with Cosmos and the published SDK never includes this adapter.

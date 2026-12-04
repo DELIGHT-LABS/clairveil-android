@@ -2,6 +2,9 @@ package io.clairveil.sample.data
 
 import io.clairveil.core.encoding.Hex
 import io.clairveil.operation.PrivacySubmissionObserver
+import io.clairveil.wallet.ClairveilHelperEffects
+import io.clairveil.wallet.ClairveilHelperEffectsCodec
+import io.clairveil.wallet.ClairveilTransactionAction
 import io.clairveil.wallet.ClairveilTransactionRecord
 import org.json.JSONObject
 
@@ -12,6 +15,15 @@ internal class SampleJournal(private val db: SampleDatabase, private val namespa
             state.put(record.operationId, JSONObject().put("id", record.operationId).put("owner", owner).put("payer", if (record.canRelay) "pending" else owner).put("action", record.action.name).put("relay_allowed", record.canRelay).put("status", "proof_ready").put("payload_hash", record.payloadHash).put("expires", record.expiresAtUnix).put("created", System.currentTimeMillis()).put("hash", "").put("height", 0).put("error", ""))
         }
         return observer(record.operationId)
+    }
+    suspend fun recordHelperEffects(id: String, effects: ClairveilHelperEffects) = edit(id) { row ->
+        check(row.getString("status") == "proof_ready" && row.getString("hash").isEmpty() && !row.has("helper_effects")) {
+            "Helper evidence must be journaled once before signing"
+        }
+        val action = requireNotNull(ClairveilTransactionAction.entries.firstOrNull { it.name == row.opt("action") })
+        ClairveilHelperEffectsCodec.requireAction(effects, action)
+        // SampleDatabase encrypts this field; history omits both old object records and new codec bytes.
+        row.put("helper_effects", Hex.encode(ClairveilHelperEffectsCodec.encode(effects)))
     }
     fun observer(id: String): PrivacySubmissionObserver = object : PrivacySubmissionObserver {
         override suspend fun beforeBroadcast(signedTransaction: ByteArray, expectedTxHash: String) {
@@ -30,6 +42,11 @@ internal class SampleJournal(private val db: SampleDatabase, private val namespa
             it.put("status", if (it.optString("hash").isNotBlank() || it.optString("status").startsWith("relay_")) "unknown" else "not_broadcast").put("error", error.take(512))
         }
     }
-    suspend fun list(): List<JSONObject> = db.read(namespace) { state -> state.keys().asSequence().map { JSONObject(state.getJSONObject(it).toString()) }.sortedByDescending { it.getLong("created") }.toList() }
+    suspend fun list(): List<JSONObject> = db.read(namespace) { state ->
+        state.keys().asSequence()
+            .map { JSONObject(state.getJSONObject(it).toString()).apply { remove("helper_effects") } }
+            .sortedByDescending { it.getLong("created") }
+            .toList()
+    }
     suspend fun edit(id: String, change: (JSONObject) -> Unit) { db.update(namespace) { state -> change(state.getJSONObject(id)) } }
 }
