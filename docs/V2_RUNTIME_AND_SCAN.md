@@ -24,6 +24,8 @@ The host supplies endpoints. `ClairveilV2RuntimeLoader` checks the observed chai
 | `GET /clairveil/privacy/v2/audit/keys/{epoch}` | Same height, active epoch |
 | `circuit_config` / `disclosure_config` | Cross-check pins, V2 contract and node readiness |
 
+If the node exposes block identities, the HTTP adapter reads the audit configuration, key schedule, active key, circuit config and disclosure config at one committed height. It checks that block again before caching the result. When the block endpoint is unavailable and no anchor has been established, the legacy path uses the latest circuit/disclosure cross-checks and reads the audit schedule/key at the audit configuration’s height. It does not cache that result. Once a block has been pinned, a missing block identity is `QUERY_UNAVAILABLE`, and a conflicting hash at the same height is `INVALID_CURSOR`; neither case falls back to latest.
+
 Snapshot requests use `x-cosmos-block-height`. The default HTTP transport requires the response to echo the requested
 height in that header or `grpc-metadata-x-cosmos-block-height`. If both or repeated values are present, all must agree.
 Configure gateways to forward the headers; a response from “latest” is not an acceptable fallback. Configuration/schedule/key heights must agree.
@@ -76,12 +78,11 @@ Do not reuse an already-bound V1 partition.
   remains separately available.
 - Refresh all tracked nullifiers at the snapshot, even on empty incremental scans. Only explicit
   Boolean `used: false` establishes `VERIFIED_UNSPENT`. Missing, duplicate, malformed or failed checks
-  become `UNKNOWN`; known spent stays spent. Cancellation propagates.
+  become `UNKNOWN` in the balance. A persisted spend stays blocked even if the node reports unused. Cancellation propagates. See [account-scoped caching and checkpoint revisions](WALLET_REFRESH.md).
 - Atomically commit notes, statuses, spent evidence, cursor, validation snapshot and exact V2 scope.
   Compare the expected old cursor in that transaction. Failure must leave everything unchanged.
   The reference in-memory store follows this contract; custom Room/SQL stores must also implement it.
-- Row v3 reload demotes cached unspent status and omits Merkle paths. Fresh inventory restores status
-  without replaying genesis. Missing/corrupt checkpoints, inventory completeness and reorg recovery
+- Row v3 reload demotes cached unspent status and omits Merkle paths. Inventory returns freshly assessed rows without advancing the checkpoint; a scan persists the statuses and reconciles without replaying genesis. Missing/corrupt checkpoints, inventory completeness and reorg recovery
   still require a host-verified checkpoint/backfill and reservation/submission-journal policy.
 
 Encrypted storage, cross-process transactions/locking, recovery UX, reserve balances, asset display

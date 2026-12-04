@@ -24,6 +24,8 @@ Endpoint는 앱이 지정합니다. `ClairveilV2RuntimeLoader`는 관측한 chai
 | `GET /clairveil/privacy/v2/audit/keys/{epoch}` | 같은 높이의 활성 epoch |
 | `circuit_config` / `disclosure_config` | 신뢰 기준·V2 계약 대조 및 노드 준비 정보 |
 
+블록 식별자를 제공하는 노드에서는 감사 설정·키 일정·활성 키·회로 설정·공개 설정을 같은 확정 높이로 조회하고, 그 블록을 다시 확인한 뒤 결과를 재사용합니다. 아직 블록을 한 번도 고정하지 않았고 블록 조회를 지원하지 않는 노드라면 기존 방식으로 처리합니다. 회로·공개 설정은 최신값을 대조하되 감사 키 일정과 키는 감사 설정의 높이에서 읽고, 이 결과는 캐시하지 않습니다. 이미 블록을 고정한 뒤 식별자를 조회할 수 없으면 `QUERY_UNAVAILABLE`, 같은 높이의 해시가 충돌하면 `INVALID_CURSOR`입니다. 어느 쪽도 최신값으로 대체하지 않습니다.
+
 높이 고정 요청은 `x-cosmos-block-height`를 사용합니다. 기본 HTTP 구현은 응답의 이 헤더 또는
 `grpc-metadata-x-cosmos-block-height`로 높이를 확인합니다. 두 헤더 또는 중복 값이 있으면 모두 요청한 높이와 일치해야 합니다.
 게이트웨이가 이 헤더를 전달하도록 설정하세요. configuration/schedule/key의 응답 높이도 같아야 하며,
@@ -74,13 +76,12 @@ val inventory = wallet.inventory(asset)
   권한을 인정하지 않습니다. 모르는 자산은 field 식별자로 보존합니다. Inventory는 정규 field로
   필터링하고 commitment 변경 없이 요청한 denom을 연결합니다. Registry 조회는 별도로 제공합니다.
 - 빈 증분 scan에서도 기존 nullifier를 같은 높이에서 다시 조회합니다. 명시적인 Boolean `used: false`만
-  `VERIFIED_UNSPENT`입니다. 누락·중복·잘못된 값·조회 실패는 `UNKNOWN`이고 확인한 spent는 유지합니다.
+  `VERIFIED_UNSPENT`입니다. 누락·중복·잘못된 값·조회 실패는 잔액에서 `UNKNOWN`입니다. 사용 기록이 있는 노트는 노드가 미사용이라고 응답해도 지출에 쓰지 않습니다. [계정별 캐시와 체크포인트 버전](WALLET_REFRESH_KR.md)을 참고하세요.
   취소는 상위 호출로 전달합니다.
 - 노트, status, spent 증거, 커서, 검증 snapshot과 정확한 V2 scope를 같은 DB transaction으로 저장하고
   예상 이전 커서도 그 안에서 비교합니다. 실패하면 전부 그대로여야 합니다. In-memory reference도
   이 계약을 따르며 Custom Room/SQL store 역시 이를 구현해야 합니다.
-- Row v3를 불러오면 캐시 미사용 상태를 강등하고 Merkle path는 복원하지 않습니다. Inventory 새 조회로
-  genesis replay 없이 status를 복구합니다. 누락·손상 checkpoint, 노트 전체성과 reorg 복구는 여전히
+- Row v3를 불러오면 캐시 미사용 상태를 강등하고 Merkle path는 복원하지 않습니다. Inventory는 현재 증거를 평가해 반환할 뿐 커서를 전진시키지 않습니다. 스캔은 제네시스 재생 없이 소비 상태와 체크포인트를 저장합니다. 누락·손상 checkpoint, 노트 전체성과 reorg 복구는 여전히
   앱이 검증한 checkpoint/backfill 및 reservation·제출 journal 정책이 필요합니다.
 
 저장 암호화, 프로세스 간 transaction·locking, 복구 UI, reserve 잔액, 자산 표시 정보와 일반 서명은

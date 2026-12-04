@@ -6,11 +6,12 @@ import io.clairveil.core.runtime.V2RuntimeSnapshot
 import io.clairveil.core.scan.PrivacyScanCursorV1
 import io.clairveil.core.types.Bytes32
 import io.clairveil.storage.NoteSpendState
+import io.clairveil.storage.PrivacyNoteScope
 import io.clairveil.storage.StoredNote
 import java.util.Collections
 
 /** A bounded scan of one asset at one validated chain height, combined with the local reservations at read time. */
-public class PrivacyBalanceSnapshot @JvmOverloads internal constructor(
+public class PrivacyBalanceSnapshot internal constructor(
     public val asset: AssetId,
     public val runtime: V2RuntimeSnapshot,
     public val cursor: PrivacyScanCursorV1,
@@ -18,8 +19,20 @@ public class PrivacyBalanceSnapshot @JvmOverloads internal constructor(
     notes: List<StoredNote>,
     /** Null means the host did not attach the spending account's reservation index. */
     public val reserved: BaseUnits?,
-    blockedCommitments: Set<Bytes32>? = null
+    blockedCommitments: Set<Bytes32>?,
+    internal val projectionScope: PrivacyNoteScope?
 ) {
+    @JvmOverloads
+    internal constructor(
+        asset: AssetId,
+        runtime: V2RuntimeSnapshot,
+        cursor: PrivacyScanCursorV1,
+        scanComplete: Boolean,
+        notes: List<StoredNote>,
+        reserved: BaseUnits?,
+        blockedCommitments: Set<Bytes32>? = null
+    ) : this(asset, runtime, cursor, scanComplete, notes, reserved, blockedCommitments, null)
+
     /** Private local note details. Do not log, serialize or send this object to a dapp. */
     public val notes: List<StoredNote> = Collections.unmodifiableList(ArrayList(notes))
     public val stateHeight: Long get() = runtime.stateHeight
