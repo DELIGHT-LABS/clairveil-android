@@ -7,6 +7,8 @@ import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.audit.v2.AuditKind
 import io.clairveil.core.disclosure.TransferDisclosureOptions
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
 import io.clairveil.core.note.ClairveilNote
 import io.clairveil.core.note.SpendableNote
 import io.clairveil.core.planning.BatchInputSelector
@@ -14,6 +16,7 @@ import io.clairveil.core.planning.ClairveilPlanner
 import io.clairveil.core.planning.TransferInputSelection
 import io.clairveil.core.planning.TransferPlanAction
 import io.clairveil.core.planning.TransferRecipient
+import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.runtime.V2RuntimeSnapshot
 import io.clairveil.core.runtime.V2RuntimeTrust
 import io.clairveil.core.transaction.TxResult
@@ -70,6 +73,7 @@ public class ClairveilWallet private constructor(
     }
 
     private suspend fun deposit(asset: AssetId, amount: BaseUnits, expiresAtUnix: Long, memo: String?, action: ClairveilTransactionAction): ClairveilPreparedTransaction {
+        proofs.requireEnabled(AuditKind.DEPOSIT)
         val snapshot = snapshotForAsset(asset)
         val output = createNote(asset, Amount128.fromBaseUnits(amount).toBaseUnits(), material.shieldedAddress, memo)
         return proofs.prepare(snapshot, AuditKind.DEPOSIT, action, emptyList(), listOf(output), expiresAtUnix, session.fundingPrincipal())
@@ -79,6 +83,8 @@ public class ClairveilWallet private constructor(
     public suspend fun prepareTransferStep(recipient: TransferRecipient, expiresAtUnix: Long, disclosure: TransferDisclosureOptions = TransferDisclosureOptions.allPrivate(), selfView: Boolean = true): ClairveilPreparedTransaction {
         val options = disclosure.copy(targetPubKey = disclosure.targetPubKey.copyOf())
         return prepareOnWorker {
+            // The final transfer circuit is required even when planning would first create a zero note.
+            proofs.requireEnabled(AuditKind.TRANSFER)
             val payment = validatePayment(recipient, options)
             val projected = projection?.take(payment.assetId)
             prepareTransfer(payment, expiresAtUnix, options, selfView, false, projected)
@@ -112,6 +118,10 @@ public class ClairveilWallet private constructor(
         require(effects.scope == session.scope) { "Helper belongs to another wallet or network" }
         require(expectedTxHash.isNotBlank() && expectedTxHash.equals(receipt.txHash, true)) { "Receipt does not match the journaled helper" }
         require(maxPages > 0 && (receipt.heightOrBlock ?: 0L) > 0)
+        val enabled = session.proving.artifacts.enabledCircuits
+        if (AuditFieldCircuit.TRANSFER !in enabled && AuditFieldCircuit.WITHDRAW !in enabled) {
+            throw ClairveilException(ClairveilErrorCode.UNSUPPORTED_OPERATION, "No audit circuit is enabled for a helper continuation")
+        }
         val observed = if (effects.recoveryOutputs.isEmpty()) {
             discoverHelper(effects, receipt, maxPages)
         } else {
@@ -155,6 +165,8 @@ public class ClairveilWallet private constructor(
 
     /** Helpers are user-paid transfers/deposits. Only the exact-note final withdrawal can be relayed. */
     public suspend fun prepareWithdrawStep(asset: AssetId, amount: BaseUnits, recipient: String, expiresAtUnix: Long, relayed: Boolean = false, selfView: Boolean = true): ClairveilPreparedTransaction = prepareOnWorker {
+        // Avoid preparing helpers for a final withdrawal this wallet cannot prove.
+        proofs.requireEnabled(AuditKind.WITHDRAW)
         Amount128.fromBaseUnits(amount).requirePositive()
         val principal = session.decodeAddress(recipient)
         val projected = projection?.take(asset)
@@ -169,6 +181,7 @@ public class ClairveilWallet private constructor(
     /** A single 1..16 / 1..32 proof, not a loop of ordinary transfer transactions. */
     public suspend fun prepareBatchTransfer(recipients: List<TransferRecipient>, expiresAtUnix: Long, disclosures: List<TransferDisclosureOptions> = List(recipients.size.coerceAtMost(32)) { TransferDisclosureOptions.allPrivate() }, selfView: Boolean = true): ClairveilPreparedTransaction {
         check(projection == null) { "A helper continuation must prepare a transfer or withdrawal" }
+        proofs.requireEnabled(AuditKind.BATCH_TRANSFER)
         require(recipients.isNotEmpty() && recipients.size <= 32 && recipients.size == disclosures.size)
         val requested = recipients.toList()
         val options = disclosures.map { it.copy(targetPubKey = it.targetPubKey.copyOf()) }
@@ -215,6 +228,8 @@ public class ClairveilWallet private constructor(
         projected: HelperProjection.Selection?,
         inventory: List<SpendableNote>? = null
     ): ClairveilPreparedTransaction {
+        // A withdrawal helper must ultimately produce a transfer, not an unusable zero note.
+        proofs.requireEnabled(AuditKind.TRANSFER)
         suspend fun prepareSelected(selection: TransferInputSelection): ClairveilPreparedTransaction {
             if (selection.needsZeroDummy) {
                 return deposit(recipient.assetId, BaseUnits.ZERO, expiresAtUnix, null, ClairveilTransactionAction.CREATE_ZERO_NOTE)

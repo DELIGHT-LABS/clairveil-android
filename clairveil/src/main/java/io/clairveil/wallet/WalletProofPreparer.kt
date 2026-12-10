@@ -11,6 +11,7 @@ import io.clairveil.core.encoding.v2.V2Encoding
 import io.clairveil.core.note.ClairveilNote
 import io.clairveil.core.note.SpendableNote
 import io.clairveil.core.planning.TransferRecipient
+import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.proof.v2.AuditProofIntent
 import io.clairveil.core.proof.v2.AuditProofPreparation
 import io.clairveil.core.proof.v2.AuditProofSnapshot
@@ -37,6 +38,8 @@ internal class WalletProofPreparer(
     private val submitter: ClairveilV2Submitter,
     private val nowUnix: () -> Long
 ) {
+    fun requireEnabled(kind: AuditKind) = proving.artifacts.requireEnabled(AuditFieldCircuit.forKind(kind))
+
     suspend fun prepare(
         snapshot: AuditProofSnapshot,
         kind: AuditKind,
@@ -51,6 +54,7 @@ internal class WalletProofPreparer(
         helper: HelperChainEvidence? = null,
         allowCompanionReselection: Boolean = false
     ): ClairveilPreparedTransaction {
+        requireEnabled(kind)
         require(expiresAtUnix > nowUnix()) { "Transaction already expired" }
         material.requireOpen()
         val preparations = mutableListOf<V2OutputPreparation>()

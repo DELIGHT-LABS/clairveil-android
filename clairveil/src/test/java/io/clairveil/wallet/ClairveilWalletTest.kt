@@ -3,12 +3,15 @@ package io.clairveil.wallet
 import io.clairveil.core.amount.BaseUnits
 import io.clairveil.core.asset.AssetId
 import io.clairveil.core.audit.v2.AuditKind
+import io.clairveil.core.encoding.Hex
 import io.clairveil.core.error.ClairveilErrorCode
 import io.clairveil.core.error.ClairveilException
 import io.clairveil.core.planning.TransferRecipient
+import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.transaction.TxResult
 import io.clairveil.operation.PrivacySubmissionObserver
 import io.clairveil.operation.v2.ClairveilV2Submitter
+import io.clairveil.prover.v2.AuditVerifierArtifacts
 import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
 import io.clairveil.reservation.NoteReservationStatus
 import io.clairveil.storage.InMemoryClairveilNoteStore
@@ -56,6 +59,45 @@ class ClairveilWalletTest {
         suspend fun seed() {
             notes.bindScope(PrivacyNoteScope.auditV2(f.real.runtime.chain, "privacy", f.material.shieldedAddress.encoded, f.real.runtime.trust.networkNonce))
             notes.upsert(f.inputs.map { StoredNote(f.real.runtime.chain, it.commitment, it.note, nullifier = it.nullifier) })
+        }
+    }
+
+    @Test
+    fun missingFinalOrHelperCircuitsCannotCreateAZeroNoteOrReserveInputs(): Unit = runBlocking {
+        RealWalletFixture.create(AuditKind.WITHDRAW).use { f ->
+            val deposit = AuditFieldCircuit.DEPOSIT
+            val transfer = AuditFieldCircuit.TRANSFER
+            val withdraw = AuditFieldCircuit.WITHDRAW
+            val manifest = Hex.decode(f.real.vectors.json.getString("manifest_hex"))
+            val asset = AssetId("uclair")
+            val smaller = f.inputs.single().note.amount - BaseUnits.of(1)
+            val payment = TransferRecipient(f.material.shieldedAddress, asset, smaller)
+            val expiry = f.prepared.intent.expiresAtUnix
+            for ((missing, isWithdrawal) in listOf(withdraw to true, transfer to false, deposit to false, transfer to true)) {
+                val enabled = setOf(deposit, transfer, withdraw) - missing
+                val keys = enabled.associateWith { f.real.artifacts.verifyingKey(it) }
+                val artifacts = AuditVerifierArtifacts.loadSelected(manifest, f.real.runtime.identity, keys, true)
+                val h = Harness(f, ClairveilProving(f.proving.prover, artifacts, f.crypto))
+                h.seed()
+                val error = assertThrows(ClairveilException::class.java) {
+                    runBlocking {
+                        if (isWithdrawal) {
+                            h.wallet.prepareWithdrawStep(asset, smaller, "0x" + "31".repeat(20), expiry)
+                        } else {
+                            h.wallet.prepareTransferStep(payment, expiry)
+                        }
+                    }
+                }
+                assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
+                assertTrue(error.message.orEmpty().contains(missing.circuitId))
+                assertTrue(h.intents.isEmpty())
+                assertTrue(h.reservations.listReservations().isEmpty())
+                assertEquals(0, h.broadcasts)
+            }
+            assertEquals(0, f.noteIndex)
+            assertEquals(0, f.outputIndex)
+            assertEquals(0, f.witnessCalls)
+            assertEquals(0, f.requests)
         }
     }
 
