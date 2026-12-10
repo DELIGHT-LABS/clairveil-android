@@ -19,7 +19,14 @@ for abi in arm64-v8a armeabi-v7a x86_64 x86; do
       exit 1
     fi
   done < <(printf '%s\n' "$headers" | awk '$1 == "LOAD" {print $2, $3, $NF}')
-  symbols="$("$llvm/llvm-nm" --dynamic --defined-only "$library")"
-  [[ "$symbols" == *Java_io_clairveil_prover_v2_gnark_NativeAuditVerifier_verifyNative* ]]
-  printf 'Verified JNI export and 16 KB ELF segments: %s\n' "$abi"
+  symbols="$("$llvm/llvm-nm" --dynamic --defined-only "$library" | awk '{print $NF}')"
+  for method in NativeAuditVerifier_verifyNative NativeAuditProver_supportedKindsNative \
+      NativeAuditProver_proveNative NativeAuditProver_warmUpNative NativeAuditProver_clearCacheNative NativeAuditProver_lastTimingsNative; do
+    symbol="Java_io_clairveil_prover_v2_gnark_$method"
+    if [[ $'\n'"$symbols"$'\n' != *$'\n'"$symbol"$'\n'* ]]; then
+      printf 'Missing JNI export %s: %s\n' "$symbol" "$abi" >&2
+      exit 1
+    fi
+  done
+  printf 'Verified prover/verifier JNI exports and 16 KB ELF segments: %s\n' "$abi"
 done

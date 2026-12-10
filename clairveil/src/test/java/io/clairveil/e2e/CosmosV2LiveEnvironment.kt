@@ -14,8 +14,11 @@ import io.clairveil.core.types.Bytes32
 import io.clairveil.cosmos.ClairveilCosmosClient
 import io.clairveil.cosmos.config.ClairveilCosmosConfig
 import io.clairveil.operation.PrivacySubmissionObserver
+import io.clairveil.prover.v2.AuditFieldProver
+import io.clairveil.prover.v2.AuditProvingFiles
 import io.clairveil.prover.v2.AuditVerifierArtifacts
 import io.clairveil.prover.v2.HttpAuditFieldProver
+import io.clairveil.prover.v2.OnDeviceAuditFieldProver
 import io.clairveil.query.rest.JavaNetPrivacyHttpTransport
 import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
 import io.clairveil.storage.InMemoryClairveilNoteStore
@@ -41,9 +44,9 @@ internal class CosmosV2LiveEnvironment : AutoCloseable {
     private val keys = JSONObject(root.resolve("wallets.json").readText())
     val results = root.resolve("runs/${UUID.randomUUID()}").also { check(it.mkdirs()) }
     val rest = origin(endpoints.getString("rest"))
-    val prover = HttpAuditFieldProver(origin(endpoints.getString("prover")), timeoutMillis = 600000)
     val config = ClairveilCosmosConfig(rest, audit.getString("chain_id"), "clair", denom = "uclair", feeAmount = "10000uclair", gasLimit = 50000000)
-    private val manifest = File(endpoints.getString("artifacts")).resolve("privacy_zk_manifest.json").readBytes()
+    private val artifactDir = File(endpoints.getString("artifacts"))
+    private val manifest = artifactDir.resolve("privacy_zk_manifest.json").readBytes()
     private val identity = audit.getJSONObject("circuit_set_identity").let { id ->
         val rows = id.getJSONArray("circuits")
         CircuitSetIdentity(
@@ -57,18 +60,14 @@ internal class CosmosV2LiveEnvironment : AutoCloseable {
         )
     }
     val trust = V2RuntimeTrust(config.chainId, Bytes32.from(Base64.getDecoder().decode(audit.getString("network_nonce32"))), 1, identity)
-    val proving = ClairveilProving(
-        prover,
-        AuditVerifierArtifacts.load(
-            manifest,
-            identity,
-            AuditFieldCircuit.entries.associateWith {
-                File(endpoints.getString("artifacts")).resolve("privacy_${it.circuitId.replace('-', '_')}_vk.bin").readBytes()
-            },
-            allowDevelopmentArtifacts = true
-        ),
-        JvmClairveilCryptography.forDevelopmentOnly()
-    )
+    private fun file(circuit: AuditFieldCircuit, suffix: String): File = artifactDir.resolve("privacy_${circuit.circuitId.replace('-', '_')}_$suffix.bin")
+    private val artifacts = AuditVerifierArtifacts.load(manifest, identity, AuditFieldCircuit.entries.associateWith { file(it, "vk").readBytes() }, allowDevelopmentArtifacts = true)
+    val prover: AuditFieldProver = if (endpoints.has("prover")) {
+        HttpAuditFieldProver(origin(endpoints.getString("prover")), timeoutMillis = 600000)
+    } else {
+        OnDeviceAuditFieldProver(artifacts, Bytes32.fromHex(endpoints.getString("manifest_sha256"))) { AuditProvingFiles(file(it, "r1cs"), file(it, "pk")) }
+    }
+    val proving = ClairveilProving(prover, artifacts, JvmClairveilCryptography.forDevelopmentOnly())
     private val materials = mutableListOf<PrivacyMaterial>()
     private val storage = mutableListOf<ClairveilStorage>()
 

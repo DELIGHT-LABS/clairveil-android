@@ -10,6 +10,7 @@ import io.clairveil.cosmos.ClairveilCosmosClient
 import io.clairveil.cosmos.query.HttpClairveilCosmosApi
 import io.clairveil.operation.PrivacySubmissionObserver
 import io.clairveil.prover.v2.AuditFieldProver
+import io.clairveil.prover.v2.OnDeviceAuditFieldProver
 import io.clairveil.query.rest.JavaNetPrivacyHttpTransport
 import io.clairveil.query.rest.PrivacyHttpTransport
 import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
@@ -26,10 +27,48 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.util.Collections
 
 class CosmosV2LiveHelperWithdrawalTest {
+    @Test(timeout = 240000)
+    fun threeSingleNotesRequireTwoConfirmedHelpersBeforeNativeWithdrawal(): Unit = runBlocking {
+        CosmosV2LiveEnvironment().use { env ->
+            assumeTrue(env.prover is OnDeviceAuditFieldProver)
+            val signer = env.signer("alice")
+            val wallet = env.client(signer).wallet(env.trust, env.material("alice"), env.storage("alice", InMemoryClairveilNoteStore(), InMemoryClairveilNoteReservationStore()), env.proving)
+            val asset = AssetId("uclair")
+            val recipient = env.address("three_note_recipient")
+            val recipientBefore = env.balance("three_note_recipient")
+            fun expiry() = System.currentTimeMillis() / 1000 + 1800
+            suspend fun ClairveilWallet.withdrawThree() = prepareWithdrawStep(asset, BaseUnits.of(3), recipient, expiry())
+            repeat(3) { wallet.prepareDeposit(asset, BaseUnits.of(1), expiry()).use { it.submit() } }
+            assertEquals(BaseUnits.of(3), wallet.refreshBalance(asset).available)
+            val before = signer.signatures
+            var step = wallet.withdrawThree()
+            for (expected in listOf(ClairveilTransactionAction.MERGE_NOTES, ClairveilTransactionAction.PREPARE_WITHDRAW)) {
+                assertEquals(expected, step.action)
+                val confirmed = step
+                confirmed.use { it.submit() }
+                step = withTimeout(60000) {
+                    var next: ClairveilPreparedTransaction? = null
+                    while (next == null) {
+                        next = wallet.prepareAfterHelper(confirmed) { withdrawThree() }
+                        if (next == null) delay(200)
+                    }
+                    next
+                }
+            }
+            assertEquals(ClairveilTransactionAction.WITHDRAW, step.action)
+            val result = step.use { it.submit() }
+            assertEquals(0, env.receipt(result.txHash).getInt("code"))
+            assertEquals(before + 3, signer.signatures)
+            assertEquals(BaseUnits.of(0), wallet.refreshBalance(asset).available)
+            assertEquals(recipientBefore + 3.toBigInteger(), env.balance("three_note_recipient"))
+        }
+    }
+
     @Test(timeout = 600000)
     fun prepare500FromConfirmedOutputsWithoutAHostScanOrFinalSignature(): Unit = runBlocking {
         CosmosV2LiveEnvironment().use { env ->

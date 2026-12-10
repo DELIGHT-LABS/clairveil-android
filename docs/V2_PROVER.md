@@ -1,12 +1,12 @@
-# What the prover receives and the wallet verifies
+# How the wallet proves and verifies
 
 [한국어](V2_PROVER_KR.md) · [Wallet guide](WALLET_API.md)
 
-The wallet fixes the transaction's public effects before proving. The **witness** contains the private inputs needed to prove those effects are valid. Get the user's consent before preparing or sending them to one trusted prover. The phone then checks the returned proof with the [bundled verifier](NATIVE_PROOF_VERIFICATION.md) and an independently pinned verification key. Approve the chain signature separately, after verification.
+The wallet fixes the transaction's public effects before proving. The **witness** contains the private inputs needed to prove those effects are valid. It stays in the app's process with on-device proving. If you use a remote prover, get the user's consent to send those inputs to that trusted prover before preparing. In either case the phone checks the proof with the [bundled verifier](NATIVE_PROOF_VERIFICATION.md) and an independently pinned verification key. Approve the chain signature separately, after verification.
 
 ## Protocol
 
-All operations use `POST /v2/prover/audit-field`. Both request and response use JSON `version: "v1"` and circuit set `privacy-note-v1-u128-audit-field-v1`.
+Remote proving uses `POST /v2/prover/audit-field`, with JSON `version: "v1"` and circuit set `privacy-note-v1-u128-audit-field-v1`. On-device proving uses the same circuit set and binary witness without HTTP or JSON transport.
 
 | Operation | Circuit ID | Secret gnark fields |
 | --- | --- | ---: |
@@ -31,11 +31,35 @@ For withdrawal, transfer and batch transfer, `AuditOwnerSigner` signs the `clair
 
 ## Artifacts and readiness
 
-`AuditVerifierArtifacts.load` takes the original local manifest bytes, independently authenticated circuit identity and all four local verification keys. It checks the 12 ordered descriptors, verification-key SHA-256 hashes, the four PI23 schema hashes and the circuit identity. The artifact hash is SHA-256 of the exact manifest bytes, not reformatted JSON. The prover validates its R1CS and proving keys; wallet verification does not load them.
+`AuditVerifierArtifacts.load` still requires all four verification keys. `AuditVerifierArtifacts.loadSelected` takes the same original manifest and independently authenticated circuit identity, but enables exactly the non-empty set of circuits whose local verification keys you supply. It still checks all 12 ordered descriptors, all four PI23 schema and VK pins, and the bytes of each supplied VK. The artifact hash is SHA-256 of the exact complete manifest bytes, not reformatted JSON. Wallet verification does not load R1CS or proving keys.
 
 The v0.6.1 audit-field set is development-only. It requires both the manifest's `development_only` marker and explicit `allowDevelopmentArtifacts = true`. Removing the marker does not make the bundle production-ready. Neither this check nor a valid proof establishes trusted-setup integrity.
 
 The v0.6.1 consensus `circuit_config` identifies the circuits and reports `manifest_available=false`; that does not block a separately verified local bundle. The wallet still honors the halt flag. Before posting a witness, `HttpAuditFieldProver` checks that `/readyz` reports `ready` and advertises the V2 route. Readiness does not authenticate the prover's artifacts or replace local proof verification.
+
+## On-device proving
+
+For a batch-only integration, supply just the batch VK while keeping the full manifest and chain identity. The app must also pin the complete manifest hash from a trusted source: the chain identity does not authenticate the R1CS or proving-key digests.
+
+```kotlin
+val batch = AuditFieldCircuit.BATCH_TRANSFER
+val artifacts = AuditVerifierArtifacts.loadSelected(
+    manifestBytes, trustedCircuitIdentity, mapOf(batch to batchVerifyingKey),
+    allowDevelopmentArtifacts = true
+)
+val local = OnDeviceAuditFieldProver(artifacts, trustedManifestHash) { circuit ->
+    appPrivateProvingFiles(circuit) // AuditProvingFiles(r1csFile, provingKeyFile), or null
+}
+val proving = ClairveilProving(local, artifacts, reviewedCryptography)
+```
+
+The SDK does not bundle or download proving files. The host supplies immutable, app-private files on demand for the requested circuit. The native engine checks the R1CS and proving-key SHA-256 digests before decoding and caching them. `local.isAvailable(circuit)` checks the selection and native library, not file presence or integrity. A disabled circuit fails before building a witness or reserving notes. If files or the native engine are unavailable, the operation fails; there is no remote fallback or circuit substitution.
+
+If the next operation is known and its files are already local, `local.warmUp(circuit)` can move those checks and decoding ahead of the user's wait. It uses the same one-circuit cache as proving, with no witness, signing, note reservation, or network request. `true` means the pinned pair was cached; `false` means the worker was busy or the pair could not be loaded. Concurrent hints for the exact same pair share the pending load. New hints are skipped during a proof attempt or cache trim. Limit warm-up to the likely next circuit: a native decode that has already started cannot be interrupted, so it may delay a different operation.
+
+Proving runs off the main thread, one native attempt at a time. Cancellation discards an in-flight result; a native call already running may finish before its worker is released. `local.clearCache()` waits for the worker and releases the process-wide in-memory cache without deleting the host's files.
+
+Deposit, withdraw and transfer can run in a 32-bit process; 16×32 batch transfer requires 64 bits. `isAvailable` does not check free memory. Run the [device benchmark](../tools/test-on-device-prover.sh) on your lowest-memory target; use `CLAIRVEIL_PROOF_ABI=armeabi-v7a` to test 32-bit ARM on a dual-ABI phone.
 
 ## Lifecycle and integration
 
@@ -60,9 +84,9 @@ val verified = session.prove(prepared)
 verified.requireFresh(snapshots.load()) // Call again immediately before chain submission.
 ```
 
-The session verifies the proof with the pinned key and locally constructed public inputs before returning `VerifiedAuditProof`. A low-level HTTP call only returns `UnverifiedAuditProof`; direct callers are responsible for verification, cleanup and retry policy.
+The session verifies the proof with the pinned key and locally constructed public inputs before returning `VerifiedAuditProof`. Both low-level prover adapters only return `UnverifiedAuditProof`; use a session or the wallet API for verification and freshness.
 
-The session rechecks freshness before building the witness, before sending it, after the response and after verification. Network, audit key and epoch, manifest and circuit identity must still match; the height cannot go backward. Halt or expiry rejects the attempt. The optional trusted `beforeWitness` hook can reserve inputs before witness construction; freshness is rechecked afterward. Do not persist secrets in the hook.
+The session rechecks freshness before building the witness, before proving, after the response and after verification. Network, audit key and epoch, manifest and circuit identity must still match; the height cannot go backward. Halt or expiry rejects the attempt. The optional trusted `beforeWitness` hook can reserve inputs before witness construction; freshness is rechecked afterward. Do not persist secrets in the hook.
 
 An attempt owns and clears its preparation, request and full witness on success, failure or cancellation. A competing call cannot take ownership or clear it. Prepare again for a new proof; never reuse the old scalar or nonce.
 

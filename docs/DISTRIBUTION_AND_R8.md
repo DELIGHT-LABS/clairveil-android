@@ -22,20 +22,24 @@ dependencyResolutionManagement {
 In the app module:
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:0.2.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.3.0")
 ```
 
-Maven resolves Kotlin, coroutines and Bouncy Castle. Leave off `@aar` so those dependencies are included.
+Maven resolves Kotlin, coroutines, Bouncy Castle and OkHttp. Leave off `@aar` so those dependencies are included.
 
 ## Install from a checkout
 
-With JDK 17, Android SDK 36, NDK `27.0.12077973` and Go `1.25.13`, run:
+With JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13` and Python 3, run:
 
 ```sh
 ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-Add `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }` to the consuming project's repositories and use `implementation("io.clairveil:clairveil-android:0.2.0")`.
+Add `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }` to the consuming project's repositories and use `implementation("io.clairveil:clairveil-android:0.3.0")`.
+
+## Upgrading from 0.2.0
+
+Remote proving remains available. Preparation planning no longer defaults to six steps; pass `maxSteps = 6` if your app relies on that limit.
 
 ## Upgrading from 0.1.0
 
@@ -44,4 +48,4 @@ Add `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") }
 
 ## Packaging
 
-The AAR includes R8 rules and the native proof verifier for arm64-v8a, armeabi-v7a, x86 and x86_64. Consuming apps don't need Go or the NDK. To submit transactions, configure a prover and the network's public verification artifacts.
+The locally built AAR includes R8 rules and the native prover and verifier for arm64-v8a, armeabi-v7a, x86 and x86_64. It ships no circuit files. Existing HTTP integrations need no changes; [on-device proving](V2_PROVER.md) additionally needs the selected circuits' R1CS and proving keys. Consumers do not need Go or the NDK.

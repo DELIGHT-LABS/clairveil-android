@@ -67,6 +67,17 @@ jobs:
           packages: "platform-tools platforms;android-36 ndk;27.0.12077973"
       - name: Test the wallet and compile each chain adapter independently
         run: ./gradlew --build-cache --max-workers=2 :clairveil:testDebugUnitTest :app:testDebugUnitTest :clairveil:verifySdkBoundaries
+      - name: Check native prover and verifier invariants
+        working-directory: clairveil/native/auditverifier
+        run: go test -mod=readonly -race ./internal/...
+      - name: Run patched BN254 tests on ARMv7 and ARM64
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends qemu-user
+          test_binaries="$(mktemp -d "$RUNNER_TEMP/clairveil-arm-tests.XXXXXXXX")"
+          bash tools/build-audit-verifier.sh linux-arm-test "$test_binaries"
+          GOMAXPROCS=2 qemu-arm "$test_binaries/armeabi-v7a/bn254.test" -test.run '^Test(BN254|SupportedKinds)' -test.v
+          GOMAXPROCS=2 qemu-aarch64 "$test_binaries/arm64-v8a/bn254.test" -test.run '^Test(BN254|SupportedKinds)' -test.v
       - name: Build the public Maven publication
         env:
           JITPACK: "true"
@@ -100,6 +111,7 @@ jobs:
               ("org.jetbrains.kotlin", "kotlin-stdlib"),
               ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"),
               ("org.bouncycastle", "bcprov-jdk18on"),
+              ("com.squareup.okhttp3", "okhttp"),
           }
           assert required <= dependencies, f"Missing POM dependencies: {required - dependencies}"
           PY

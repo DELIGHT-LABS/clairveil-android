@@ -14,12 +14,11 @@ public object ClairveilPlanner {
         spendableNotes: List<SpendableNote>,
         assetId: AssetId,
         amount: BaseUnits,
-        maxSteps: Int = 6
-    ): List<TransferPlanAction> = planPreparationActions(
+        maxSteps: Int = Int.MAX_VALUE
+    ): List<TransferPlanAction> = previewPreparation(
         inputAmounts = spendableNotes.filter { it.note.assetId == assetId }.map { it.note.amount },
         amount = amount,
-        exactMatchCompletesPlan = false,
-        includeFinalTransfer = false,
+        forWithdrawal = false,
         maxSteps = maxSteps
     )
 
@@ -27,12 +26,11 @@ public object ClairveilPlanner {
         spendableNotes: List<SpendableNote>,
         assetId: AssetId,
         amount: BaseUnits,
-        maxSteps: Int = 6
-    ): List<TransferPlanAction> = planPreparationActions(
+        maxSteps: Int = Int.MAX_VALUE
+    ): List<TransferPlanAction> = previewPreparation(
         inputAmounts = spendableNotes.filter { it.note.assetId == assetId }.map { it.note.amount },
         amount = amount,
-        exactMatchCompletesPlan = true,
-        includeFinalTransfer = true,
+        forWithdrawal = true,
         maxSteps = maxSteps
     )
 
@@ -183,48 +181,56 @@ public object ClairveilPlanner {
         target: BaseUnits
     ): Boolean = selectTransferInputs(spendableNotes, assetId, target).needsZeroDummy
 
-    /** Preview only. At proof time the wallet selects fresh, verified and unreserved notes. */
-    public fun previewPreparation(inputAmounts: List<BaseUnits>, amount: BaseUnits, forWithdrawal: Boolean, maxSteps: Int = 6): List<TransferPlanAction> =
-        planPreparationActions(inputAmounts, amount, forWithdrawal, forWithdrawal, maxSteps)
-
-    private fun planPreparationActions(
+    /** Preview only, from the available inventory. An explicit [maxSteps] also counts the final input selection. */
+    public fun previewPreparation(
         inputAmounts: List<BaseUnits>,
         amount: BaseUnits,
-        exactMatchCompletesPlan: Boolean,
-        includeFinalTransfer: Boolean,
-        maxSteps: Int
+        forWithdrawal: Boolean,
+        maxSteps: Int = Int.MAX_VALUE
     ): List<TransferPlanAction> {
         val requested = Amount128.fromBaseUnits(amount)
-        if (exactMatchCompletesPlan) requested.requirePositive()
+        if (forWithdrawal) requested.requirePositive()
         clairveilRequire(maxSteps > 0, ClairveilErrorCode.INVALID_PAYLOAD) {
             "Privacy preparation maxSteps must be positive"
         }
-        val amounts = inputAmounts.toMutableList()
+        clairveilRequire(inputAmounts.all { it.value <= Amount128.MAX_VALUE }, ClairveilErrorCode.INVALID_AMOUNT) {
+            "Note amount is outside uint128 range"
+        }
+        if (forWithdrawal && amount in inputAmounts) return emptyList()
+
+        val amounts = inputAmounts.sorted()
+        val first = JoinSplitInputs.select(amounts, amount)
         val actions = mutableListOf<TransferPlanAction>()
-
-        repeat(maxSteps) {
-            if (exactMatchCompletesPlan && amount in amounts) return actions
-
-            amounts.sort()
-            val pair = JoinSplitInputs.select(amounts, amount)
-            if (pair == null) {
-                actions += TransferPlanAction.PREPARE_DUMMY
-                amounts += BaseUnits.ZERO
-            } else if (pair.final) {
-                if (includeFinalTransfer) actions += TransferPlanAction.FINAL_TRANSFER
-                return actions
-            } else {
-                val total = amounts.removeAt(pair.second) + amounts.removeAt(pair.first)
-                amounts += total
-                amounts += BaseUnits.ZERO
-                actions += TransferPlanAction.SELF_MERGE
+        fun intermediate(action: TransferPlanAction) {
+            clairveilRequire(actions.size < maxSteps - 1, ClairveilErrorCode.INVALID_PAYLOAD) {
+                "Privacy preparation planner exceeded $maxSteps steps"
             }
+            actions += action
         }
 
-        clairveilError(
-            ClairveilErrorCode.INVALID_PAYLOAD,
-            "Privacy preparation planner exceeded $maxSteps steps"
-        )
+        if (first == null) {
+            intermediate(TransferPlanAction.PREPARE_DUMMY)
+        } else if (!first.final) {
+            intermediate(TransferPlanAction.SELF_MERGE)
+            var required = amounts[first.first] + amounts[first.second]
+            // Like selectWithHelper: finish with a legal partner, otherwise merge the largest legal one.
+            // Each merge consumes a positive note. A partner that overflows cannot fit a later, larger output.
+            for (i in amounts.indices.reversed()) {
+                if (i == first.first || i == first.second) continue
+                val partner = amounts[i]
+                if (partner.isZero()) break
+                val total = required + partner
+                if (total.value > Amount128.MAX_VALUE) continue
+                required = total
+                if (required >= amount) break
+                intermediate(TransferPlanAction.SELF_MERGE)
+            }
+            clairveilRequire(required >= amount, ClairveilErrorCode.INVALID_AMOUNT) {
+                "No eligible partner for the required merge output within the uint128 proof limit"
+            }
+        }
+        if (forWithdrawal) actions += TransferPlanAction.FINAL_TRANSFER
+        return actions
     }
 
     private fun buildTransferPlan(

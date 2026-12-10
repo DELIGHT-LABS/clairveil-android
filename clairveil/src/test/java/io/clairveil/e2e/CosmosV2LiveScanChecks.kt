@@ -80,10 +80,16 @@ internal object CosmosV2LiveScanChecks {
         val records = notes.listTracked().map { StoredNoteRecordCodec.decode(StoredNoteRecordCodec.encode(it, scope), scope) }
         assertTrue(records.any { it.state == NoteSpendState.SPENT })
         assertFalse(records.any { it.state == NoteSpendState.VERIFIED_UNSPENT })
-        val checkpoint = notes.readPrivacyScanCheckpoint(env.config.chainId)
+        val version = notes.readScanVersion(env.config.chainId)
+        val checkpoint = version.checkpoint
         val reopened = InMemoryClairveilNoteStore()
         reopened.bindScope(scope)
-        reopened.commitScan(ClairveilNoteStoreScanCommit(env.config.chainId, records, privacyScanCursor = checkpoint.cursor, privacyScanValidationState = checkpoint.validation, scope = scope))
+        reopened.commitScanAt(
+            ClairveilNoteStoreScanCommit(env.config.chainId, records, privacyScanCursor = checkpoint.cursor, privacyScanValidationState = checkpoint.validation, scope = scope),
+            reopened.readScanVersion(env.config.chainId).revision,
+            version.observedHeight,
+            requireNotNull(version.block)
+        )
         val reader = ClairveilV2Reader(env.trust, api, reopened, env.proving.cryptography, runtime)
         val asset = AssetId("uclair")
         val inventory = reader.inventory(material, asset)

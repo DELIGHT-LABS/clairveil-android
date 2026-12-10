@@ -1,8 +1,12 @@
 package io.clairveil.prover.v2
 
 import io.clairveil.core.audit.v2.AuditKind
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
+import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.proof.v2.AuditProofSnapshot
 import io.clairveil.core.types.Bytes32
+import io.clairveil.prover.ProverHttpTransport
 import io.clairveil.support.V2ProofFixture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +18,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AuditFieldProofSessionTest {
+    @Test
+    fun absentCircuitNeverBuildsAWitnessReservesOrContactsTheRemoteProver(): Unit = runBlocking {
+        val f = V2ProofFixture()
+        val batch = AuditFieldCircuit.BATCH_TRANSFER
+        val selected = AuditVerifierArtifacts.loadSelected(f.manifest, f.runtime.identity, mapOf(batch to f.keys.getValue(batch)), true)
+        val prepared = f.prepared(AuditKind.TRANSFER)
+        val transport = object : ProverHttpTransport {
+            override suspend fun getJson(url: String, headers: Map<String, String>, timeoutMillis: Long, acceptedStatusCodes: Set<Int>): String =
+                error("No readiness request should be sent")
+            override suspend fun postJsonBytes(url: String, body: ByteArray, headers: Map<String, String>, timeoutMillis: Long): String =
+                error("No witness should leave the device")
+        }
+        val session = AuditFieldProofSession(
+            HttpAuditFieldProver("https://prover.example.invalid", transport),
+            AuditWitnessProvider { error("No witness should be built") },
+            AuditProofSnapshotSource { error("Disabled circuits should not load snapshots") },
+            selected,
+            AuditProofVerifier { _, _, _, _ -> error("No proof should be verified") },
+            { 100 }
+        )
+        val error = assertThrows(ClairveilException::class.java) {
+            runBlocking { session.prove(prepared) { error("No notes should be reserved") } }
+        }
+        assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
+        assertThrows(IllegalStateException::class.java) { prepared.exportWitnessScalar() }
+    }
+
     @Test
     fun localVerificationIsMandatoryAndSuccessReturnsOnlyPublicBoundEffects(): Unit = runBlocking {
         val f = V2ProofFixture()

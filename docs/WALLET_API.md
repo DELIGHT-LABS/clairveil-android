@@ -48,7 +48,7 @@ val snapshot = reader.refreshBalance(asset, maxPages = 20)
 
 Mark a displayed balance as stale if refreshing fails. Reading requires neither a signer nor a prover. [Restore across all assets](WALLET_RECOVERY.md#after-restart).
 
-For a helper preview, pass amounts from `snapshot.availableNotes` to `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)` when the notes are available. A preview does not authorize spending.
+To preview all required helpers, pass the amounts from `snapshot.availableNotes` to `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)`. Set `maxSteps` only if your app wants a limit; it includes the final input selection. A preview does not authorize spending.
 
 ## 3. Connect the signer and prover
 
@@ -64,11 +64,13 @@ val wallet = ClairveilCosmosClient(config, signer).wallet(network, material, sto
 
 Connect the [Cosmos signer](COSMOS_SDK_ADAPTER.md) or [EVM signer and deployment ABI](EVM_PRECOMPILE.md). Persist the [submission record](WALLET_RECOVERY.md#what-the-app-persists) before returning the observer.
 
-For local tests, load the matching manifest and four verification keys with `AuditVerifierArtifacts.load(..., allowDevelopmentArtifacts = true)` and use `JvmClairveilCryptography.forDevelopmentOnly()`. [Prover trust and artifacts](V2_PROVER.md).
+The example uses a trusted remote prover. To keep the witness on the device, supply `OnDeviceAuditFieldProver` and its pinned artifacts to `ClairveilProving` instead. See the [batch-only setup](V2_PROVER.md#on-device-proving). Use `artifacts.enabledCircuits` to limit the actions you expose. Ordinary transfers can need both the transfer and deposit circuits; withdrawals without an exact note can need transfer and deposit helpers. A missing circuit never triggers remote proving or an alternative transaction.
+
+For local tests, use `JvmClairveilCryptography.forDevelopmentOnly()` and explicitly opt in when loading the matching development manifest and verification keys. [Prover trust and artifacts](V2_PROVER.md).
 
 ## 4. Approve one transaction
 
-Get consent to send private inputs to the trusted prover **before** preparing. Use integer base units for amounts and Unix seconds for expiry.
+If using a remote prover, get consent to send it private inputs **before** preparing. Use integer base units for amounts and Unix seconds for expiry.
 
 ```kotlin
 wallet.prepareDeposit(asset, amount, expiresAtUnix).use { step ->

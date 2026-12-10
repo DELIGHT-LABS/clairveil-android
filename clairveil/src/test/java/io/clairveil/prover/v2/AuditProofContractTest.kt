@@ -1,6 +1,9 @@
 package io.clairveil.prover.v2
 
 import io.clairveil.core.audit.v2.AuditKind
+import io.clairveil.core.error.ClairveilErrorCode
+import io.clairveil.core.error.ClairveilException
+import io.clairveil.core.proof.v2.AuditFieldCircuit
 import io.clairveil.core.proof.v2.AuditProofSnapshot
 import io.clairveil.core.types.Bytes32
 import io.clairveil.support.V2ProofFixture
@@ -100,6 +103,54 @@ class AuditProofContractTest {
         }
         val copy = f.artifacts.verifyingKey(f.keys.keys.first()); copy.fill(0)
         assertFalse(f.artifacts.verifyingKey(f.keys.keys.first()).all { it == 0.toByte() })
+    }
+
+    @Test
+    fun batchOnlyAndNonBatchKeysRetainTheSameCompleteManifestAndIdentity() {
+        val f = V2ProofFixture()
+        val batch = AuditFieldCircuit.BATCH_TRANSFER
+        for (selection in listOf(setOf(batch), AuditFieldCircuit.entries.toSet() - batch)) {
+            val keys = selection.associateWith { f.keys.getValue(it).copyOf() }
+            val artifacts = AuditVerifierArtifacts.loadSelected(f.manifest, f.runtime.identity, keys, allowDevelopmentArtifacts = true)
+            assertEquals(selection, artifacts.enabledCircuits)
+            assertEquals(f.artifacts.manifestHash, artifacts.manifestHash)
+            assertEquals(f.runtime.identity, artifacts.identity)
+            keys.values.forEach { it.fill(0) }
+            for (circuit in AuditFieldCircuit.entries) {
+                if (circuit in selection) {
+                    assertArrayEquals(f.keys.getValue(circuit), artifacts.verifyingKey(circuit))
+                    val digests = artifacts.provingDigests(circuit)
+                    val descriptors = f.manifestJson.getJSONArray("artifacts")
+                    assertEquals(descriptors.getJSONObject(3 * circuit.ordinal).getString("sha256"), digests.r1cs)
+                    assertEquals(descriptors.getJSONObject(3 * circuit.ordinal + 1).getString("sha256"), digests.provingKey)
+                } else {
+                    val error = assertThrows(ClairveilException::class.java) { artifacts.verifyingKey(circuit) }
+                    assertEquals(ClairveilErrorCode.UNSUPPORTED_OPERATION, error.code)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun selectionStillValidatesDescriptorsAndIdentityForAbsentKeys() {
+        val f = V2ProofFixture()
+        val batch = AuditFieldCircuit.BATCH_TRANSFER
+        val selected = mapOf(batch to f.keys.getValue(batch))
+        assertThrows(Exception::class.java) { AuditVerifierArtifacts.loadSelected(f.manifest, f.runtime.identity, selected) }
+        assertThrows(Exception::class.java) { AuditVerifierArtifacts.loadSelected(f.manifest, f.runtime.identity, emptyMap(), true) }
+        assertThrows(Exception::class.java) { AuditVerifierArtifacts.loadSelected(f.manifest, f.runtime.identity, mapOf(batch to byteArrayOf(1)), true) }
+        val wrongPin = f.runtime.identity.copy(circuits = f.runtime.identity.circuits.reversed())
+        assertThrows(Exception::class.java) { AuditVerifierArtifacts.loadSelected(f.manifest, wrongPin, selected, true) }
+
+        // The absent deposit VK still has a pinned descriptor, and all PK/R1CS entries must be present and valid.
+        val incomplete = JSONObject(f.manifestJson.toString()).apply { getJSONArray("artifacts").remove(0) }
+        val malformedR1cs = JSONObject(f.manifestJson.toString()).apply { getJSONArray("artifacts").getJSONObject(0).put("sha256", "zz".repeat(32)) }
+        val wrongAbsentVk = JSONObject(f.manifestJson.toString()).apply { getJSONArray("artifacts").getJSONObject(2).put("sha256", "00".repeat(32)) }
+        for (manifest in listOf(incomplete, malformedR1cs, wrongAbsentVk)) {
+            assertThrows(Exception::class.java) {
+                AuditVerifierArtifacts.loadSelected(manifest.toString().encodeToByteArray(), f.runtime.identity, selected, true)
+            }
+        }
     }
 
     @Test

@@ -22,20 +22,24 @@ dependencyResolutionManagement {
 앱 모듈에 의존성을 추가합니다.
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:0.2.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.3.0")
 ```
 
-Kotlin, 코루틴, Bouncy Castle도 함께 받으려면 `@aar`를 붙이지 마세요.
+Kotlin, 코루틴, Bouncy Castle, OkHttp도 함께 받으려면 `@aar`를 붙이지 마세요.
 
 ## 소스에서 설치하기
 
-JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13` 환경에서 실행합니다.
+JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13`, Python 3 환경에서 실행합니다.
 
 ```sh
 ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-앱 프로젝트의 저장소에 `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }`를 추가하고 `implementation("io.clairveil:clairveil-android:0.2.0")`을 사용하세요.
+앱 프로젝트의 저장소에 `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }`를 추가하고 `implementation("io.clairveil:clairveil-android:0.3.0")`을 사용하세요.
+
+## 0.2.0에서 올릴 때
+
+원격 증명은 그대로 사용할 수 있습니다. 준비 단계의 기본 6회 제한은 없어졌습니다. 앱에서 기존 제한이 필요하면 `maxSteps = 6`을 지정하세요.
 
 ## 0.1.0에서 올릴 때
 
@@ -44,4 +48,4 @@ JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13` 환경에서 실행합
 
 ## 패키지 구성
 
-AAR에는 R8 규칙과 arm64-v8a, armeabi-v7a, x86, x86_64용 네이티브 증명 검증기가 들어 있습니다. 앱을 빌드할 때 Go나 NDK는 필요 없습니다. 거래를 제출하려면 증명 서버와 해당 네트워크의 공개 검증 파일을 설정하세요.
+로컬에서 빌드한 AAR에는 R8 규칙과 arm64-v8a, armeabi-v7a, x86, x86_64용 네이티브 증명기·검증기가 들어 있고 회로 파일은 포함하지 않습니다. 기존 HTTP 연동은 그대로 사용할 수 있습니다. [기기 내 증명](V2_PROVER_KR.md)을 쓸 때만 선택한 회로의 R1CS와 증명 키를 추가하세요. 앱을 빌드할 때 Go나 NDK는 필요 없습니다.
