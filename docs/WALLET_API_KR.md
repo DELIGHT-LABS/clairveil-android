@@ -48,9 +48,9 @@ val snapshot = reader.refreshBalance(asset, maxPages = 20)
 
 새로고침에 실패하면 이전 잔액이 최신 값이 아님을 표시하세요. 잔액 조회에는 서명기나 증명 서버가 필요 없습니다. [전체 자산 복구 방법](WALLET_RECOVERY_KR.md#앱을-다시-열었을-때)
 
-`snapshot.availableNotes`가 있으면 노트 금액을 `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)`에 넘겨 준비 거래를 미리 보여 줄 수 있습니다. 미리보기는 지출 승인에 쓰지 마세요.
+필요한 준비 거래를 모두 보려면 `snapshot.availableNotes`의 금액을 `ClairveilPlanner.previewPreparation(amounts, target, forWithdrawal)`에 넘기세요. 앱에서 단계 수를 제한할 때만 `maxSteps`를 지정하세요. 마지막 입력 선택도 한 단계로 셉니다. 미리보기는 지출 승인이 아닙니다.
 
-## 3. 기존 서명기와 증명 서버 연결하기
+## 3. 기존 서명기와 증명기 연결하기
 
 ```kotlin
 val storage = ClairveilStorage(notes, index) { record -> journal.open(record) }
@@ -64,11 +64,13 @@ val wallet = ClairveilCosmosClient(config, signer).wallet(network, material, sto
 
 [Cosmos 서명기](COSMOS_SDK_ADAPTER_KR.md) 또는 [EVM 서명기와 배포 ABI](EVM_PRECOMPILE_KR.md)를 연결합니다. 관찰 객체를 반환하기 전에 [제출 기록](WALLET_RECOVERY_KR.md#앱이-저장할-것)을 저장하세요.
 
-로컬 테스트에서는 배포와 일치하는 manifest와 검증키 네 개를 `AuditVerifierArtifacts.load(..., allowDevelopmentArtifacts = true)`로 읽고 `JvmClairveilCryptography.forDevelopmentOnly()`를 사용하세요. [증명 서버와 파일 검증](V2_PROVER_KR.md)
+위 예제는 신뢰할 수 있는 원격 증명 서버를 사용합니다. 비공개 입력을 기기 밖으로 보내지 않으려면 `ClairveilProving`에 `OnDeviceAuditFieldProver`와 그에 맞춰 고정한 파일 정보를 전달하세요. [일괄 송금만 활성화하는 예제](V2_PROVER_KR.md#기기에서-증명하기)를 참고하세요. 앱에서는 `artifacts.enabledCircuits`에 맞춰 거래 기능을 표시합니다. 일반 송금에는 송금 외에 입금 회로가 필요할 수 있고, 출금액과 일치하는 노트가 없으면 송금·입금 회로로 준비 거래를 만들 수 있습니다. 필요한 회로가 없을 때 원격 증명으로 바꾸거나 다른 거래를 대신 만들지 않습니다.
+
+로컬 테스트에서는 `JvmClairveilCryptography.forDevelopmentOnly()`를 사용하고, 개발용 manifest와 검증키를 읽을 때 명시적으로 허용하세요. [증명과 파일 검증](V2_PROVER_KR.md)
 
 ## 4. 거래 한 건 승인하기
 
-거래 준비 전에 신뢰할 증명 서버에 비공개 입력을 보내는 데 동의받으세요. 금액은 정수 최소 단위, 만료 시각은 초 단위 Unix 시각입니다.
+원격 증명 서버를 쓴다면 거래 준비 전에 그 서버로 비공개 입력을 보내는 데 동의받으세요. 금액은 정수 최소 단위, 만료 시각은 초 단위 Unix 시각입니다.
 
 ```kotlin
 wallet.prepareDeposit(asset, amount, expiresAtUnix).use { step ->

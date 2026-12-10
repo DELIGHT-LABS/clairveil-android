@@ -9,8 +9,8 @@
 | `core` | Accounts, amounts, note formats and cryptography; no network or database access. |
 | `query` · `storage` | Read chain state and persist recovered notes with their scan cursor. |
 | `reservation` · `operation` | Reserve inputs, record submission attempts and reconcile their results. |
-| `prover` | Build the witness and verify the proof locally. |
+| `prover` | Build the witness, generate the proof locally or remotely, and always verify it on-device. |
 | `wallet` | Balance, planning and transaction APIs. |
 | `cosmos` · `evm` | Chain-specific signing and submission. Neither adapter depends on the other; the EVM integration supplies the deployment ABI. |
 
-The node supplies the chain view; the SDK is not a light client. The prover receives private inputs but cannot sign transactions. See [prover configuration](V2_PROVER.md) and [transaction recovery](WALLET_RECOVERY.md).
+The node supplies the chain view; the SDK is not a light client. Only a configured remote prover receives private inputs. Neither prover signs transactions. See [prover configuration](V2_PROVER.md) and [transaction recovery](WALLET_RECOVERY.md).

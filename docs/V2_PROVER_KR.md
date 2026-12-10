@@ -1,14 +1,14 @@
-# 증명 서버는 무엇을 받고 지갑은 무엇을 검증하나요?
+# 증명을 만들고 지갑에서 검증하는 방법
 
 [English](V2_PROVER.md) · [지갑 연동](WALLET_API_KR.md)
 
-지갑은 증명을 요청하기 전에 거래에서 공개할 내용을 확정합니다. **비공개 입력(witness)**은 그 거래가 유효함을 증명하는 데 필요한 데이터입니다.
-증명을 준비하기 전에 어느 서버로 비공개 입력을 보낼지 알리고 사용자 동의를 받으세요.
-지갑은 [내장 검증기](NATIVE_PROOF_VERIFICATION_KR.md)와 독립적으로 확보해 고정한 검증키로 증명을 확인합니다. 체인 거래 서명은 검증을 마친 뒤 따로 승인받습니다.
+지갑은 증명을 만들기 전에 거래에서 공개할 내용을 확정합니다. **비공개 입력(witness)**은 그 거래가 유효함을 증명하는 데 필요한 데이터입니다.
+기기에서 증명하면 이 데이터는 앱 프로세스 밖으로 나가지 않습니다. 원격 증명 서버를 쓴다면 준비 전에 어느 서버로 비공개 입력을 보낼지 알리고 사용자 동의를 받으세요.
+어느 방식이든 지갑은 [내장 검증기](NATIVE_PROOF_VERIFICATION_KR.md)와 독립적으로 확보해 고정한 검증키로 증명을 확인합니다. 체인 거래 서명은 검증을 마친 뒤 따로 승인받습니다.
 
 ## 통신 규격
 
-모든 거래는 `POST /v2/prover/audit-field`를 사용합니다. JSON 요청과 응답의 `version`은 `"v1"`, 회로 집합 ID는 `privacy-note-v1-u128-audit-field-v1`입니다.
+원격 증명은 `POST /v2/prover/audit-field`를 사용합니다. JSON 요청과 응답의 `version`은 `"v1"`, 회로 집합 ID는 `privacy-note-v1-u128-audit-field-v1`입니다. 기기 내 증명은 같은 회로 집합과 바이너리 witness를 쓰지만 HTTP로 JSON을 전송하지 않습니다.
 
 | 거래 | 회로 ID | 비공개 gnark 필드 수 |
 | --- | --- | ---: |
@@ -40,11 +40,35 @@ SDK는 개수나 길이가 잘못되거나, 뒤에 바이트가 더 있거나, �
 
 ## 검증 파일과 서버 준비 상태
 
-`AuditVerifierArtifacts.load`에 로컬 manifest 원본 바이트, 별도로 인증한 회로 식별 정보, 로컬 검증키 네 개를 전달합니다. 정해진 순서의 항목 12개, 검증키의 SHA-256, PI23 스키마 해시 네 개와 회로 식별 정보가 일치하는지 검사합니다. 아티팩트 해시는 JSON을 다시 정렬한 값이 아니라 **manifest 원본 바이트의 SHA-256**입니다. R1CS와 증명키는 증명 서버가 검사하며, 지갑의 증명 검증에는 필요하지 않습니다.
+`AuditVerifierArtifacts.load`에는 기존과 같이 검증키 네 개가 모두 필요합니다. 일부 회로만 사용하려면 `AuditVerifierArtifacts.loadSelected`에 같은 manifest 원본 바이트와 별도로 인증한 전체 회로 식별 정보를 주고, 사용할 회로의 검증키만 하나 이상 전달합니다. 이 경우에도 정해진 순서의 항목 12개, 네 회로의 PI23 스키마와 검증키 해시, 실제로 전달한 검증키 바이트를 검사합니다. 아티팩트 해시는 JSON을 다시 정렬한 값이 아니라 **전체 manifest 원본 바이트의 SHA-256**입니다. R1CS와 증명키는 증명을 생성할 때 쓰며, 지갑이 증명을 검증할 때는 필요하지 않습니다.
 
 v0.6.1의 이 회로 집합은 개발용입니다. Manifest의 `development_only` 표시와 앱의 `allowDevelopmentArtifacts = true` 설정이 모두 필요합니다. 표시를 지워도 운영용으로 바뀌지 않습니다. 이 검사나 유효한 증명만으로 초기 키 생성 절차(trusted setup)가 안전했다고 판단할 수 없습니다.
 
 v0.6.1의 합의 조회 `circuit_config`는 회로 식별 정보를 제공하고 `manifest_available=false`를 반환합니다. 이 값이 false여도 별도로 검증한 로컬 파일을 사용할 수 있지만, 체인의 중지(halt) 상태는 따라야 합니다. `HttpAuditFieldProver`는 비공개 입력을 보내기 전에 `/readyz` 응답이 `ready`이고 V2 경로를 제공하는지 확인합니다. 이 응답이 증명 서버의 파일을 인증하거나 지갑의 증명 검증을 대신하지는 않습니다.
+
+## 기기에서 증명하기
+
+일괄 송금만 지원하려면 전체 manifest와 회로 식별 정보는 그대로 두고 일괄 송금용 검증키만 전달하세요. 체인의 회로 식별 정보에는 R1CS와 증명키의 해시가 포함되지 않으므로, 신뢰할 수 있는 출처에서 전체 manifest의 해시를 확보해 앱에 고정해야 합니다.
+
+```kotlin
+val batch = AuditFieldCircuit.BATCH_TRANSFER
+val artifacts = AuditVerifierArtifacts.loadSelected(
+    manifestBytes, trustedCircuitIdentity, mapOf(batch to batchVerifyingKey),
+    allowDevelopmentArtifacts = true
+)
+val local = OnDeviceAuditFieldProver(artifacts, trustedManifestHash) { circuit ->
+    appPrivateProvingFiles(circuit) // AuditProvingFiles(r1csFile, provingKeyFile) 또는 null
+}
+val proving = ClairveilProving(local, artifacts, reviewedCryptography)
+```
+
+SDK는 증명 파일을 포함하거나 내려받지 않습니다. 앱은 요청된 회로에 맞춰 변경되지 않는 앱 전용 파일을 제공합니다. 내장 엔진은 R1CS와 증명키의 SHA-256을 검사한 뒤에만 회로와 키를 해석해 메모리에 보관합니다. `local.isAvailable(circuit)`는 회로가 활성화됐는지와 내장 엔진을 쓸 수 있는지만 확인하며, 파일의 존재나 무결성은 확인하지 않습니다. 활성화되지 않은 회로는 witness를 만들거나 노트를 예약하기 전에 거부합니다. 파일이나 내장 엔진을 사용할 수 없으면 실패하며, 다른 회로나 원격 서버로 자동 전환하지 않습니다.
+
+다음에 사용할 회로를 알고 파일이 이미 기기에 있다면 `local.warmUp(circuit)`으로 무결성 검사와 디코딩을 미리 할 수 있습니다. 실제 증명과 같은 캐시를 사용하고 한 회로만 메모리에 보관합니다. witness 생성, 서명, 노트 예약, 네트워크 요청은 하지 않습니다. `true`는 고정한 파일 쌍을 캐시에 넣었거나 이미 보관 중이라는 뜻이고, `false`는 다른 작업이 진행 중이거나 파일을 불러오지 못했다는 뜻입니다. 같은 파일 쌍을 동시에 요청하면 한 번만 불러옵니다. 증명이나 캐시 정리 중에 들어온 새 요청은 건너뜁니다. 이미 시작한 디코딩은 중단할 수 없어 다른 증명이 기다릴 수 있으니 다음에 사용할 가능성이 높은 회로만 선택하세요.
+
+증명은 호출자의 실행 환경을 막지 않도록 별도 작업에서 한 번에 하나씩 처리합니다. 실행 중에 취소하면 결과는 폐기되지만 이미 시작한 내장 엔진 호출은 끝난 뒤 작업 자리를 반환할 수 있습니다. `local.clearCache()`는 해당 작업을 기다린 뒤 프로세스의 메모리 캐시를 비웁니다. 앱이 제공한 파일은 삭제하지 않습니다.
+
+채우기·출금·송금은 32비트 프로세스에서도 가능하고, 16×32 일괄 송금은 64비트가 필요합니다. `isAvailable`은 남은 메모리를 확인하지 않으므로 최소 지원 기기에서 [벤치마크](../tools/test-on-device-prover.sh)를 실행하세요. 32·64비트를 모두 지원하는 기기에서는 `CLAIRVEIL_PROOF_ABI=armeabi-v7a`로 32비트 ARM을 지정할 수 있습니다.
 
 ## 지갑에 연결하기
 
@@ -69,9 +93,9 @@ val verified = session.prove(prepared)
 verified.requireFresh(snapshots.load()) // 실제 체인 제출 직전에 다시 호출합니다.
 ```
 
-세션은 고정해 둔 검증키와 지갑이 계산한 공개 입력으로 증명을 확인한 뒤에만 `VerifiedAuditProof`를 반환합니다. 저수준 HTTP API는 `UnverifiedAuditProof`만 반환하므로 직접 호출한다면 검증, 민감 데이터 정리, 재시도는 앱이 처리해야 합니다.
+세션은 고정해 둔 검증키와 지갑이 계산한 공개 입력으로 증명을 확인한 뒤에만 `VerifiedAuditProof`를 반환합니다. 기기 내 및 원격 증명기의 저수준 호출은 `UnverifiedAuditProof`만 반환합니다. 검증과 최신 상태 확인을 위해 세션이나 지갑 API를 사용하세요.
 
-세션은 witness 생성 전, 전송 직전, 응답을 받은 뒤, 증명 검증 뒤에 거래를 계속 진행할 수 있는지 확인합니다.
+세션은 witness 생성 전, 증명 요청 직전, 결과를 받은 뒤, 증명 검증 뒤에 거래를 계속 진행할 수 있는지 확인합니다.
 네트워크, 감사 키와 epoch, manifest, 회로 식별 정보가 같아야 하고 체인 높이는 준비 시점보다 낮아지면 안 됩니다.
 체인이 중지됐거나 만료 시각을 넘겼으면 거부합니다. 앱에서 `beforeWitness`를 지정하면 witness를 만들기 전에 입력 노트를 예약할 수 있습니다.
 세션은 이 작업이 끝난 뒤 상태를 다시 확인합니다. 이 단계에서 비공개 데이터를 저장하지 마세요.
