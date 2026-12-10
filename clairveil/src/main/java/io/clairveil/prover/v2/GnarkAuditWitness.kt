@@ -7,26 +7,26 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 
 /** Owned full witness. Canonical encoding/public binding is not proof that private constraints hold. */
-public class GnarkAuditWitness private constructor(public val publicInputs: AuditPublicInputs, raw: ByteArray) : AutoCloseable {
-    private val encoded = raw.copyOf()
+public class GnarkAuditWitness private constructor(public val publicInputs: AuditPublicInputs, private val encoded: ByteArray) : AutoCloseable {
     private var closed = false
 
     @Synchronized
     public fun exportBytes(): ByteArray { check(!closed) { "Witness was cleared" }; return encoded.copyOf() }
+
+    @Synchronized
     public fun validateFor(prepared: AuditProofPreparation) {
+        check(!closed) { "Witness was cleared" }
         require(publicInputs.circuit == prepared.publicInputs.circuit && publicInputs.fields == prepared.publicInputs.fields)
-        val raw = exportBytes()
-        var scalar: ByteArray? = null
         fun equalAt(offset: Int, expected: ByteArray): Boolean {
             var difference = 0
-            expected.forEachIndexed { i, value -> difference = difference or (raw[offset + i].toInt() xor value.toInt()) }
+            expected.forEachIndexed { i, value -> difference = difference or (encoded[offset + i].toInt() xor value.toInt()) }
             return difference == 0
         }
+        val scalar = prepared.exportWitnessScalar()
         try {
-            scalar = prepared.exportWitnessScalar()
             require(equalAt(12 + 23 * 32, scalar)) { "Witness encryption scalar mismatch" }
             require(equalAt(12 + 24 * 32, ByteArray(16) + prepared.envelope.nonce)) { "Witness audit nonce mismatch" }
-        } finally { raw.fill(0); scalar?.fill(0) }
+        } finally { scalar.fill(0) }
     }
 
     @Synchronized
@@ -40,11 +40,15 @@ public class GnarkAuditWitness private constructor(public val publicInputs: Audi
                 putInt(23); putInt(publicInputs.circuit.secretFieldCount); putInt(23 + publicInputs.circuit.secretFieldCount)
                 publicInputs.fields.forEach { put(it.toByteArray()) }; put(privateFields)
             }.array()
-            return try { fromEncoded(publicInputs, raw) } finally { raw.fill(0) }
+            return validateOwned(publicInputs, raw)
         }
         public fun fromEncoded(publicInputs: AuditPublicInputs, encoded: ByteArray): GnarkAuditWitness {
             require(encoded.size == 12 + (23 + publicInputs.circuit.secretFieldCount) * 32)
-            val raw = encoded.copyOf()
+            return validateOwned(publicInputs, encoded.copyOf())
+        }
+
+        /** Retains the private copy only on success. */
+        private fun validateOwned(publicInputs: AuditPublicInputs, raw: ByteArray): GnarkAuditWitness {
             try {
                 val secret = publicInputs.circuit.secretFieldCount
                 require(raw.size == 12 + (23 + secret) * 32) { "Invalid complete gnark witness length" }
@@ -61,7 +65,10 @@ public class GnarkAuditWitness private constructor(public val publicInputs: Audi
                     } finally { field.fill(0) }
                 }
                 return GnarkAuditWitness(publicInputs, raw)
-            } finally { raw.fill(0) }
+            } catch (error: Throwable) {
+                raw.fill(0)
+                throw error
+            }
         }
         public fun publicWitnessBytes(inputs: AuditPublicInputs): ByteArray = ByteBuffer.allocate(12 + 23 * 32).apply {
             putInt(23); putInt(0); putInt(23); inputs.fields.forEach { put(it.toByteArray()) }
