@@ -67,6 +67,9 @@ jobs:
           packages: "platform-tools platforms;android-36 ndk;27.0.12077973"
       - name: Test the wallet and compile each chain adapter independently
         run: ./gradlew --build-cache --max-workers=2 :clairveil:testDebugUnitTest :app:testDebugUnitTest :clairveil:verifySdkBoundaries
+      - name: Check native prover and verifier invariants
+        working-directory: clairveil/native/auditverifier
+        run: go test -mod=readonly -race ./internal/...
       - name: Build the public Maven publication
         env:
           JITPACK: "true"
@@ -100,6 +103,7 @@ jobs:
               ("org.jetbrains.kotlin", "kotlin-stdlib"),
               ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"),
               ("org.bouncycastle", "bcprov-jdk18on"),
+              ("com.squareup.okhttp3", "okhttp"),
           }
           assert required <= dependencies, f"Missing POM dependencies: {required - dependencies}"
           PY
