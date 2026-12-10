@@ -1,0 +1,14 @@
+--- a/constraint/bn254/solver.go
++++ b/constraint/bn254/solver.go
+@@ -37 +37 @@
+-	nbSolved uint64
++	nbSolved atomic.Uint64
+@@ -119 +119 @@
+-	s.nbSolved += uint64(len(witness) + witnessOffset)
++	s.nbSolved.Store(uint64(len(witness) + witnessOffset))
+@@ -137 +137 @@
+-	atomic.AddUint64(&s.nbSolved, 1)
++	s.nbSolved.Add(1)
+@@ -524 +524 @@
+-	if int(s.nbSolved) != len(s.values) {
++	if int(s.nbSolved.Load()) != len(s.values) {

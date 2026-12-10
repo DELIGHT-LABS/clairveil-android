@@ -1,0 +1,78 @@
+--- a/ecc/bn254/marshal.go
++++ b/ecc/bn254/marshal.go
+@@ -10,12 +10,13 @@
+ 	"errors"
+ 	"io"
+ 	"reflect"
++	"runtime"
++	"sync"
+ 	"sync/atomic"
+ 
+ 	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
+ 	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
+ 	"github.com/consensys/gnark-crypto/ecc/bn254/internal/fptower"
+-	"github.com/consensys/gnark-crypto/internal/parallel"
+ )
+ 
+ // To encode G1Affine and G2Affine points, we mask the most significant bits with these bits to specify without ambiguity
+@@ -258,7 +259,7 @@
+ 			}
+ 		}
+ 		var nbErrs uint64
+-		parallel.Execute(len(compressed), func(start, end int) {
++		decodePointVector(len(compressed), func(start, end int) {
+ 			for i := start; i < end; i++ {
+ 				if compressed[i] {
+ 					if err := (*t)[i].unsafeComputeY(dec.subGroupCheck); err != nil {
+@@ -317,7 +318,7 @@
+ 			}
+ 		}
+ 		var nbErrs uint64
+-		parallel.Execute(len(compressed), func(start, end int) {
++		decodePointVector(len(compressed), func(start, end int) {
+ 			for i := start; i < end; i++ {
+ 				if compressed[i] {
+ 					if err := (*t)[i].unsafeComputeY(dec.subGroupCheck); err != nil {
+@@ -348,6 +349,42 @@
+ 	}
+ }
+ 
++const pointDecodeChunkSize = 64
++
++// decodePointVector lets workers claim small ranges as they finish, so faster
++// cores can decompress more points instead of waiting for a static partition.
++// Each range is processed once; the caller's point checks are unchanged.
++func decodePointVector(n int, work func(start, end int)) {
++	if n <= pointDecodeChunkSize {
++		work(0, n)
++		return
++	}
++	chunks := (n-1)/pointDecodeChunkSize + 1
++	workers := min(runtime.GOMAXPROCS(0), runtime.NumCPU(), chunks)
++	if workers == 1 {
++		work(0, n)
++		return
++	}
++
++	var next atomic.Uint32
++	run := func() {
++		for chunk := next.Add(1) - 1; int(chunk) < chunks; chunk = next.Add(1) - 1 {
++			start := int(chunk) * pointDecodeChunkSize
++			work(start, start+min(pointDecodeChunkSize, n-start))
++		}
++	}
++	var wg sync.WaitGroup
++	wg.Add(workers - 1)
++	for i := 1; i < workers; i++ {
++		go func() {
++			defer wg.Done()
++			run()
++		}()
++	}
++	run()
++	wg.Wait()
++}
++
+ // BytesRead return total bytes read from reader
+ func (dec *Decoder) BytesRead() int64 {
+ 	return dec.n

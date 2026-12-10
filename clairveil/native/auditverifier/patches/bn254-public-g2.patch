@@ -1,0 +1,72 @@
+--- a/ecc/bn254/marshal.go
++++ b/ecc/bn254/marshal.go
+@@ -1227,10 +1227,9 @@
+ 
+ 	YSquared.Square(&p.X).Mul(&YSquared, &p.X)
+ 	YSquared.Add(&YSquared, &bTwistCurveCoeff)
+-	if YSquared.Legendre() == -1 {
++	if !g2PublicSqrt(&Y, &YSquared) {
+ 		return errors.New("invalid compressed coordinate: square root doesn't exist")
+ 	}
+-	Y.Sqrt(&YSquared)
+ 
+ 	if Y.LexicographicallyLargest() {
+ 		// Y ">" -Y
+--- /dev/null
++++ b/ecc/bn254/g2_public_sqrt.go
+@@ -0,0 +1,55 @@
++package bn254
++
++import (
++	"math/big"
++
++	"github.com/consensys/gnark-crypto/ecc/bn254/fp"
++	"github.com/consensys/gnark-crypto/ecc/bn254/internal/fptower"
++)
++
++// BN254's base modulus q is 3 mod 4, so q >> 2 is (q-3)/4.
++var g2PublicSqrtExponent = new(big.Int).Rsh(fp.Modulus(), 2)
++
++// g2PublicSqrt computes a checked square root in Fp[i] with i² = -1.
++// This variable-time path is only used for public bulk G2 decompression.
++// See Aardal et al., Algorithm 3, https://eprint.iacr.org/2024/1563.
++func g2PublicSqrt(out, x *fptower.E2) bool {
++	var root fptower.E2
++	if x.A1.IsZero() {
++		// A pure real input is solved in Fp: sqrt(a) or i*sqrt(-a).
++		if root.A0.Sqrt(&x.A0) == nil {
++			var negative fp.Element
++			negative.Neg(&x.A0)
++			if root.A1.Sqrt(&negative) == nil {
++				return false
++			}
++		}
++	} else {
++		var delta, t, u, tmp fp.Element
++		delta.Square(&x.A0)
++		tmp.Square(&x.A1)
++		delta.Add(&delta, &tmp)
++		if delta.Sqrt(&delta) == nil {
++			return false
++		}
++
++		// t = 2(a + sqrt(a²+b²)) cannot be zero when b != 0.
++		// u²*t is +1 or -1; rotate the result by -i in the latter case.
++		root.A0.Add(&x.A0, &delta)
++		t.Double(&root.A0)
++		u.Exp(t, g2PublicSqrtExponent)
++		root.A0.Mul(&root.A0, &u)
++		root.A1.Mul(&x.A1, &u)
++		tmp.Double(&root.A0).Square(&tmp)
++		if !tmp.Equal(&t) {
++			tmp.Neg(&root.A0)
++			root.A0, root.A1 = root.A1, tmp
++		}
++	}
++	var square fptower.E2
++	if !square.Square(&root).Equal(x) {
++		return false
++	}
++	out.Set(&root)
++	return true
++}
