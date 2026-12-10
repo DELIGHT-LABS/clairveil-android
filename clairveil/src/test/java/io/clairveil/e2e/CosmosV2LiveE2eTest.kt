@@ -7,6 +7,7 @@ import io.clairveil.core.disclosure.TransferDisclosurePolicy
 import io.clairveil.core.planning.TransferRecipient
 import io.clairveil.cosmos.transaction.v2.CosmosV2Submitter
 import io.clairveil.prover.v2.AuditProofSnapshotSource
+import io.clairveil.prover.v2.HttpAuditFieldProver
 import io.clairveil.query.runtime.ClairveilV2RuntimeLoader
 import io.clairveil.reservation.InMemoryClairveilNoteReservationStore
 import io.clairveil.reservation.NoteReservationStatus
@@ -25,7 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
 
-/** Opt-in real HTTP/node/prover test; excluded from ordinary offline unit-test runs. */
+/** Runs the same wallet lifecycle against a disposable chain with the selected prover. */
 class CosmosV2LiveE2eTest {
     @Test(timeout = 1800000)
     fun completeCosmosV2WalletLifecycle(): Unit = runBlocking {
@@ -86,7 +87,7 @@ class CosmosV2LiveE2eTest {
                     assertTrue(consumed.all { it.state == NoteSpendState.SPENT })
                 }
             }
-            assertTrue(env.prover.readiness().isReady)
+            (env.prover as? HttpAuditFieldProver)?.let { assertTrue(it.readiness().isReady) }
             wallet.runtime()
             assertBalances(0, 0)
 

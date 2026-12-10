@@ -11,8 +11,10 @@ rest_port="${CLAIRVEIL_E2E_REST_PORT:-29317}"
 prover_port="${CLAIRVEIL_E2E_PROVER_PORT:-28080}"
 grpc_port="${CLAIRVEIL_E2E_GRPC_PORT:-29090}"
 p2p_port="${CLAIRVEIL_E2E_P2P_PORT:-28656}"
+proving_mode="${CLAIRVEIL_E2E_PROVING:-http}"
+[[ "$proving_mode" == http || "$proving_mode" == native ]] || { echo "Expected http or native proving." >&2; exit 1; }
 node="$state/bin/clairveild"
-home="$state/node"
+node_dir="$state/node"
 [[ "$state" == /* && "$artifacts" == /* ]] || { echo "E2E directories must be absolute paths." >&2; exit 1; }
 
 stop_service() {
@@ -54,7 +56,9 @@ case "${1:-up}" in
 esac
 
 node "$root/tools/private-output.cjs" "$state" "$artifacts"
-for port in "$rpc_port" "$rest_port" "$prover_port" "$grpc_port" "$p2p_port"; do
+ports=("$rpc_port" "$rest_port" "$grpc_port" "$p2p_port")
+if [[ "$proving_mode" == http ]]; then ports+=("$prover_port"); fi
+for port in "${ports[@]}"; do
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
         echo "Port $port is occupied; set CLAIRVEIL_E2E_*_PORT to unused ports." >&2
         exit 1
@@ -76,7 +80,7 @@ cp "$root/tools/cosmos-v2-e2e/main.go" "$reference/cmd/android-cosmos-e2e.go"
 (
     cd "$reference"
     go build -o "$node" ./cmd/clairveild
-    go build -o "$state/bin/clairveil-proverd" ./cmd/clairveil-proverd
+    if [[ "$proving_mode" == http ]]; then go build -o "$state/bin/clairveil-proverd" ./cmd/clairveil-proverd; fi
     if [[ ! -f "$state/wallets.json" ]]; then
         if [[ ! -d "$artifacts" ]]; then
             go build -o "$state/bin/clairveil-setup" ./cmd/clairveil-setup
@@ -88,27 +92,31 @@ cp "$root/tools/cosmos-v2-e2e/main.go" "$reference/cmd/android-cosmos-e2e.go"
 )
 
 chain="$(jq -r .chain_id "$state/audit-config.json")"
-if [[ ! -f "$home/config/genesis.json" ]]; then
-    "$node" init android-v2-e2e --home "$home" --chain-id "$chain" \
+if [[ ! -f "$node_dir/config/genesis.json" ]]; then
+    "$node" init android-v2-e2e --home "$node_dir" --chain-id "$chain" \
         --audit-config "$state/audit-config.json" >"$state/init.log" 2>&1
-    "$node" keys add validator --home "$home" --keyring-backend test --output json \
+    "$node" keys add validator --home "$node_dir" --keyring-backend test --output json \
         >"$state/validator.json" 2>"$state/key-init.log"
     validator="$(jq -r .address "$state/validator.json")"
-    "$node" add-genesis-account "$validator" 100000000000000uclair --home "$home" >/dev/null
+    "$node" add-genesis-account "$validator" 100000000000000uclair --home "$node_dir" >/dev/null
     for role in alice bob relayer; do
         address="$(jq -r --arg role "$role" '.[$role].address' "$state/wallets.json")"
-        "$node" add-genesis-account "$address" 1000000000000uclair --home "$home" >/dev/null
+        "$node" add-genesis-account "$address" 1000000000000uclair --home "$node_dir" >/dev/null
     done
-    "$node" gentx validator 1000000000uclair --home "$home" --chain-id "$chain" \
+    "$node" gentx validator 1000000000uclair --home "$node_dir" --chain-id "$chain" \
         --keyring-backend test >"$state/gentx.log" 2>&1
-    "$node" collect-gentxs --home "$home" >"$state/collect.log" 2>&1
-    jq '.consensus.params.block.max_gas = "1000000000"' "$home/config/genesis.json" >"$state/genesis.tmp"
-    mv "$state/genesis.tmp" "$home/config/genesis.json"
+    "$node" collect-gentxs --home "$node_dir" >"$state/collect.log" 2>&1
+    jq '.consensus.params.block.max_gas = "1000000000"' "$node_dir/config/genesis.json" >"$state/genesis.tmp"
+    mv "$state/genesis.tmp" "$node_dir/config/genesis.json"
 fi
 
+if [[ "$proving_mode" == native ]]; then
+    [[ "${CLAIRVEIL_E2E_MANIFEST_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || { echo "Set CLAIRVEIL_E2E_MANIFEST_SHA256 to the trusted test artifact set hash." >&2; exit 1; }
+fi
 jq -n --arg rest "http://127.0.0.1:$rest_port" --arg rpc "http://127.0.0.1:$rpc_port" \
     --arg prover "http://127.0.0.1:$prover_port" --arg artifacts "$artifacts" \
-    '{rest: $rest, rpc: $rpc, prover: $prover, artifacts: $artifacts}' >"$state/endpoints.json"
+    --arg mode "$proving_mode" --arg pin "${CLAIRVEIL_E2E_MANIFEST_SHA256:-}" \
+    '{rest: $rest, rpc: $rpc, artifacts: $artifacts} + (if $mode == "http" then {prover: $prover} else {manifest_sha256: $pin} end)' >"$state/endpoints.json"
 
 cleanup() {
     local status="$?"
@@ -123,29 +131,34 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-nohup "$node" start --home "$home" --audit-config "$state/audit-config.json" \
+nohup "$node" start --home "$node_dir" --audit-config "$state/audit-config.json" \
     --audit-artifacts "$artifacts" --rpc.laddr "tcp://127.0.0.1:$rpc_port" \
     --p2p.laddr "tcp://127.0.0.1:$p2p_port" --p2p.pex=false --api.enable \
     --api.address "tcp://127.0.0.1:$rest_port" --grpc.address "127.0.0.1:$grpc_port" \
     --grpc-web.enable=false --minimum-gas-prices 0.0001uclair --log_no_color \
     >"$state/node.log" 2>&1 </dev/null &
 echo "$!" >"$state/node.pid"
-CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR="$artifacts" nohup "$state/bin/clairveil-proverd" \
-    -listen "127.0.0.1:$prover_port" -write-timeout 0s \
-    >"$state/prover.log" 2>&1 </dev/null &
-echo "$!" >"$state/prover.pid"
+if [[ "$proving_mode" == http ]]; then
+    CLAIRVEIL_PRIVACY_ZK_ARTIFACT_DIR="$artifacts" nohup "$state/bin/clairveil-proverd" \
+        -listen "127.0.0.1:$prover_port" -write-timeout 0s \
+        >"$state/prover.log" 2>&1 </dev/null &
+    echo "$!" >"$state/prover.pid"
+fi
+
+prover_ready() { [[ "$proving_mode" == native ]] || curl -fsS --connect-timeout 2 --max-time 5 "http://127.0.0.1:$prover_port/readyz" >/dev/null 2>&1; }
+services_alive() { kill -0 "$(< "$state/node.pid")" 2>/dev/null && { [[ "$proving_mode" == native ]] || kill -0 "$(< "$state/prover.pid")" 2>/dev/null; }; }
 
 for _ in {1..120}; do
     if curl -fsS --connect-timeout 2 --max-time 5 "http://127.0.0.1:$rest_port/clairveil/privacy/v2/audit/configuration" >/dev/null 2>&1 && \
-        curl -fsS --connect-timeout 2 --max-time 5 "http://127.0.0.1:$prover_port/readyz" >/dev/null 2>&1; then
-        echo "Local Cosmos V2 node and prover ready. State: $state"
+        prover_ready; then
+        echo "Local Cosmos V2 node ready ($proving_mode proving). State: $state"
         if [[ "${CLAIRVEIL_E2E_FOREGROUND:-0}" == 1 ]]; then
-            while kill -0 "$(< "$state/node.pid")" 2>/dev/null && kill -0 "$(< "$state/prover.pid")" 2>/dev/null; do sleep 1; done
+            while services_alive; do sleep 1; done
             exit 0
         fi
         exit 0
     fi
-    if ! kill -0 "$(< "$state/node.pid")" 2>/dev/null || ! kill -0 "$(< "$state/prover.pid")" 2>/dev/null; then
+    if ! services_alive; then
         echo "Service exited. Inspect $state/node.log and $state/prover.log" >&2
         exit 1
     fi
