@@ -58,6 +58,7 @@ android {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
@@ -76,7 +77,7 @@ val goVersion = providers.exec { commandLine(goCommand.get(), "version") }.stand
 
 val buildAuditVerifierAndroid = tasks.register<Exec>("buildAuditVerifierAndroid") {
     group = "build"
-    description = "Builds the pinned public-data Groth16 JNI verifier for all four Android ABIs."
+    description = "Builds the pinned Groth16 JNI prover and verifier for all four Android ABIs."
     inputs.files(verifierSources, verifierBuildScript)
     inputs.property("goVersion", goVersion)
     inputs.property("ndkVersion", android.ndkVersion.orEmpty())
@@ -87,7 +88,7 @@ val buildAuditVerifierAndroid = tasks.register<Exec>("buildAuditVerifierAndroid"
 
 val buildAuditVerifierHost = tasks.register<Exec>("buildAuditVerifierHost") {
     group = "verification"
-    description = "Builds the same JNI verifier for real-proof JVM tests on the build host."
+    description = "Builds the native prover and verifier for real-proof JVM tests on the build host."
     inputs.files(verifierSources, verifierBuildScript)
     inputs.property("goVersion", goVersion)
     inputs.property("host", "${System.getProperty("os.name")}/${System.getProperty("os.arch")}")
@@ -119,8 +120,9 @@ val generateNativeNotices = tasks.register<Exec>("generateNativeNotices") {
 }
 
 abstract class PrepareRealProofAssets : DefaultTask() {
-    @get:InputFile
-    abstract val fixture: RegularFileProperty
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fixtures: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
@@ -129,12 +131,12 @@ abstract class PrepareRealProofAssets : DefaultTask() {
     fun prepare() {
         val directory = outputDirectory.get().asFile
         check(directory.isDirectory || directory.mkdirs())
-        fixture.get().asFile.copyTo(directory.resolve(fixture.get().asFile.name), overwrite = true)
+        fixtures.forEach { it.copyTo(directory.resolve(it.name), overwrite = true) }
     }
 }
 
 val copyRealProofTestAssets = tasks.register<PrepareRealProofAssets>("copyRealProofTestAssets") {
-    fixture.set(layout.projectDirectory.file("src/test/resources/conformance/privacy_groth16_v2_go_v0_6_1.json"))
+    fixtures.from(listOf("privacy_groth16_v2_go_v0_6_1.json", "privacy_runtime_v2_go_v0_6_1.json").map { layout.projectDirectory.file("src/test/resources/conformance/$it") })
     outputDirectory.set(layout.buildDirectory.dir("generated/realProofTestAssets"))
 }
 

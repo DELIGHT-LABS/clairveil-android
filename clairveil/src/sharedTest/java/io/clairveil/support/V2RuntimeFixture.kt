@@ -19,7 +19,12 @@ import org.json.JSONObject
 import java.math.BigInteger
 import java.util.concurrent.CopyOnWriteArrayList
 
-internal class V2RuntimeFixture(identityOverride: JSONObject? = null) : PrivacyHttpTransport {
+internal class V2RuntimeFixture(
+    identityOverride: JSONObject? = null,
+    private val resource: (String) -> JSONObject = { name ->
+        JSONObject(requireNotNull(V2RuntimeFixture::class.java.getResourceAsStream("/conformance/$name")).bufferedReader().use { it.readText() })
+    }
+) : PrivacyHttpTransport {
     val json = resource("privacy_runtime_v2_go_v0_6_1.json")
     val chain = json.getString("chain_id")
     val identityJson = identityOverride ?: json.getJSONObject("identity")
@@ -97,6 +102,4 @@ internal class V2RuntimeFixture(identityOverride: JSONObject? = null) : PrivacyH
             else -> error("Unexpected route: $url")
         }
     }
-
-    private fun resource(name: String): JSONObject = JSONObject(requireNotNull(javaClass.getResourceAsStream("/conformance/$name")).bufferedReader().use { it.readText() })
 }

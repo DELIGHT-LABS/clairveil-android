@@ -16,20 +16,30 @@ import io.clairveil.core.types.Bytes32
 import io.clairveil.prover.v2.AuditFieldProofSession
 import io.clairveil.prover.v2.AuditFieldProver
 import io.clairveil.prover.v2.AuditProofSnapshotSource
+import io.clairveil.prover.v2.AuditProofVerifier
 import io.clairveil.prover.v2.AuditVerifierArtifacts
 import io.clairveil.prover.v2.AuditWitnessProvider
 import io.clairveil.prover.v2.GnarkAuditWitness
 import io.clairveil.prover.v2.UnverifiedAuditProof
+import io.clairveil.prover.v2.gnark.GnarkAuditProofVerifier
 import io.clairveil.query.runtime.ClairveilV2RuntimeLoader
 import io.clairveil.testing.RealAuditProofVectors
 import org.json.JSONObject
 
 /** Frozen, synthetic secrets are test-only. The default session's verifier is the real JNI engine. */
-internal class RealProofFixture {
-    val vectors = RealAuditProofVectors(requireNotNull(javaClass.getResourceAsStream("/conformance/privacy_groth16_v2_go_v0_6_1.json")).bufferedReader().use { it.readText() })
-    private val manifest = Hex.decode(vectors.json.getString("manifest_hex"))
-    val runtime = V2RuntimeFixture(JSONObject(manifest.toString(Charsets.UTF_8)).getJSONObject("circuit_set_identity"))
-    val artifacts = AuditVerifierArtifacts.load(manifest, runtime.identity, vectors.cases.associate { vectors.circuit(it) to vectors.key(it) }, allowDevelopmentArtifacts = true)
+internal class RealProofFixture(
+    resource: (String) -> String = { name -> requireNotNull(RealProofFixture::class.java.getResourceAsStream("/conformance/$name")).bufferedReader().use { it.readText() } },
+    manifestOverride: ByteArray? = null,
+    selectedKeys: Map<io.clairveil.core.proof.v2.AuditFieldCircuit, ByteArray>? = null
+) {
+    val vectors = RealAuditProofVectors(resource("privacy_groth16_v2_go_v0_6_1.json"))
+    private val manifest = manifestOverride ?: Hex.decode(vectors.json.getString("manifest_hex"))
+    val runtime = V2RuntimeFixture(JSONObject(manifest.toString(Charsets.UTF_8)).getJSONObject("circuit_set_identity")) { JSONObject(resource(it)) }
+    val artifacts = if (selectedKeys != null) {
+        AuditVerifierArtifacts.loadSelected(manifest, runtime.identity, selectedKeys, allowDevelopmentArtifacts = true)
+    } else {
+        AuditVerifierArtifacts.load(manifest, runtime.identity, vectors.cases.associate { vectors.circuit(it) to vectors.key(it) }, allowDevelopmentArtifacts = true)
+    }
     val snapshots = AuditProofSnapshotSource { artifacts.snapshot(ClairveilV2RuntimeLoader(runtime.api, runtime.trust).load()) }
 
     suspend fun prepared(c: JSONObject): AuditProofPreparation {
@@ -73,14 +83,17 @@ internal class RealProofFixture {
         } finally { scalar.fill(0) }
     }
 
-    fun session(c: JSONObject, responseProof: ByteArray = vectors.proof(c)): AuditFieldProofSession = AuditFieldProofSession(
-        prover = AuditFieldProver { request -> UnverifiedAuditProof(request.publicInputs.circuit, request.artifactHash, request.publicInputs.fields, responseProof) },
+    fun session(c: JSONObject, responseProof: ByteArray = vectors.proof(c)): AuditFieldProofSession = session(c, AuditFieldProver { request -> UnverifiedAuditProof(request.publicInputs.circuit, request.artifactHash, request.publicInputs.fields, responseProof) })
+
+    fun session(c: JSONObject, prover: AuditFieldProver, verifier: AuditProofVerifier = GnarkAuditProofVerifier()): AuditFieldProofSession = AuditFieldProofSession(
+        prover = prover,
         witnesses = AuditWitnessProvider { p ->
             val raw = Hex.decode(c.getString("full_witness_hex"))
             try { GnarkAuditWitness.fromEncoded(p.publicInputs, raw) } finally { raw.fill(0) }
         },
         snapshots = snapshots,
         artifacts = artifacts,
+        verifier = verifier,
         nowUnix = { 100 }
     )
 }
