@@ -9,7 +9,9 @@ Android API 23 이상 · Clairveil v0.6.1(감사 규격 Suite 2). **개발·테�
 [JitPack 저장소를 설정](docs/DISTRIBUTION_AND_R8_KR.md#jitpack으로-설치하기)한 뒤 앱 모듈에 SDK를 추가하세요.
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:0.2.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.3.0")
 ```
+
+원격 prover와 [기기 내 증명](docs/V2_PROVER_KR.md) 중 선택할 수 있습니다. 기기에서 증명을 생성할 때만 앱에 필요한 회로 파일을 추가하세요.
 
 [지갑 연동](docs/WALLET_API_KR.md) · [저장과 복구](docs/WALLET_RECOVERY_KR.md) · [샘플 앱](app/README_KR.md)
