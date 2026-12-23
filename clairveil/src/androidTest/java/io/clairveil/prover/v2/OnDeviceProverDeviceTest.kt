@@ -74,7 +74,8 @@ class OnDeviceProverDeviceTest {
             fixture.session(vector, prover, verifier).prove(prepared)
             val finished = System.nanoTime()
             val phases = NativeAuditProver.lastTimings()
-            assertEquals(3, phases.size)
+            assertEquals(4, phases.size)
+            assertTrue(phases[3] in 0..phases[1])
             assertTrue("Expected native proving and verification timings for $circuit", verifyNs > 0 && phases[2] > 0)
             return ProofTiming(started, finished, verifyNs, phases)
         }
@@ -175,11 +176,11 @@ class OnDeviceProverDeviceTest {
             if (warm) {
                 assertTrue("Expected cached artifacts for $circuit", phases[0] == 0L && phases[1] == 0L)
             } else {
-                assertTrue("Expected cold artifact read and decode for $circuit", phases[0] > 0 && phases[1] > 0)
+                assertTrue("Expected cold artifact read and decode for $circuit", phases[0] > 0 && phases[1] > 0 && phases[3] > 0)
             }
         }
 
-        fun phaseMetrics(): String = "readMs=${ms(phases[0])} decodeMs=${ms(phases[1])} proveMs=${ms(phases[2])} " +
+        fun phaseMetrics(): String = "readMs=${ms(phases[0])} decodeMs=${ms(phases[1])} pkReadMs=${ms(phases[3])} proveMs=${ms(phases[2])} " +
             "verifyMs=${ms(verifyNs)} sessionMs=${ms(finished - started)}"
     }
 
