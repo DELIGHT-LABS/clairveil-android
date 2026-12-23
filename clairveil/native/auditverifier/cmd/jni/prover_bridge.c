@@ -4,13 +4,13 @@
 #include <stdlib.h>
 
 extern int ClairveilAuditProve(int kind, char *r1cs_path, size_t r1cs_len, char *r1cs_sha,
-    char *pk_path, size_t pk_len, char *pk_sha, unsigned char *public, size_t public_len,
+    char *pk_path, size_t pk_len, char *pk_sha, char *raw_sha, unsigned char *public, size_t public_len,
     unsigned char *full, size_t full_len, unsigned char *out, size_t out_len);
 extern int ClairveilAuditProverWarmUp(int kind, char *r1cs_path, size_t r1cs_len, char *r1cs_sha,
-    char *pk_path, size_t pk_len, char *pk_sha);
+    char *pk_path, size_t pk_len, char *pk_sha, char *raw_sha);
 extern uint32_t ClairveilAuditProverSupportedKinds(void);
 extern void ClairveilAuditProverClearCache(void);
-extern void ClairveilAuditProverLastTimings(int64_t *out);
+extern int ClairveilAuditProverLastTimings(int64_t *out, size_t count);
 
 enum { PATH_BYTES = 4096, SHA_CHARS = 64, PI23_BYTES = 748, PROOF_BYTES = 164 };
 
@@ -76,25 +76,26 @@ Java_io_clairveil_prover_v2_gnark_NativeAuditProver_supportedKindsNative(JNIEnv 
 }
 
 JNIEXPORT jboolean JNICALL
-Java_io_clairveil_prover_v2_gnark_NativeAuditProver_warmUpNative(JNIEnv *env, jobject self,
-    jint kind, jstring r1cs, jstring r1cs_digest, jstring pk, jstring pk_digest) {
+Java_io_clairveil_prover_v2_gnark_NativeAuditProver_warmUpPinnedNative(JNIEnv *env, jobject self,
+    jint kind, jstring r1cs, jstring r1cs_digest, jstring pk, jstring pk_digest, jstring raw_digest) {
     (void)self;
     if (kind < 1 || kind > 4 ||
         (ClairveilAuditProverSupportedKinds() & (UINT32_C(1) << (kind - 1))) == 0) return JNI_FALSE;
-    char r1cs_digest_ascii[SHA_CHARS], pk_digest_ascii[SHA_CHARS];
-    if (!copy_sha(env, r1cs_digest, r1cs_digest_ascii) || !copy_sha(env, pk_digest, pk_digest_ascii)) return JNI_FALSE;
+    char r1cs_digest_ascii[SHA_CHARS], pk_digest_ascii[SHA_CHARS], raw_digest_ascii[SHA_CHARS];
+    if (!copy_sha(env, r1cs_digest, r1cs_digest_ascii) || !copy_sha(env, pk_digest, pk_digest_ascii) ||
+        (raw_digest && !copy_sha(env, raw_digest, raw_digest_ascii))) return JNI_FALSE;
     char r1cs_path[PATH_BYTES], pk_path[PATH_BYTES];
     const size_t r1cs_len = copy_path(env, r1cs, r1cs_path);
     if (r1cs_len == 0) return JNI_FALSE;
     const size_t pk_len = copy_path(env, pk, pk_path);
     if (pk_len == 0) return JNI_FALSE;
     return ClairveilAuditProverWarmUp(kind, r1cs_path, r1cs_len, r1cs_digest_ascii,
-        pk_path, pk_len, pk_digest_ascii) ? JNI_TRUE : JNI_FALSE;
+        pk_path, pk_len, pk_digest_ascii, raw_digest ? raw_digest_ascii : NULL) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_io_clairveil_prover_v2_gnark_NativeAuditProver_proveNative(JNIEnv *env, jobject self,
-    jint kind, jstring r1cs, jstring r1cs_digest, jstring pk, jstring pk_digest,
+Java_io_clairveil_prover_v2_gnark_NativeAuditProver_provePinnedNative(JNIEnv *env, jobject self,
+    jint kind, jstring r1cs, jstring r1cs_digest, jstring pk, jstring pk_digest, jstring raw_digest,
     jbyteArray public, jbyteArray full) {
     (void)self;
     if (kind < 1 || kind > 4 || public == NULL || full == NULL ||
@@ -102,8 +103,9 @@ Java_io_clairveil_prover_v2_gnark_NativeAuditProver_proveNative(JNIEnv *env, job
     const jsize full_len = full_witness_sizes[kind];
     if ((*env)->GetArrayLength(env, public) != PI23_BYTES || (*env)->GetArrayLength(env, full) != full_len) return NULL;
 
-    char r1cs_digest_ascii[SHA_CHARS], pk_digest_ascii[SHA_CHARS];
-    if (!copy_sha(env, r1cs_digest, r1cs_digest_ascii) || !copy_sha(env, pk_digest, pk_digest_ascii)) return NULL;
+    char r1cs_digest_ascii[SHA_CHARS], pk_digest_ascii[SHA_CHARS], raw_digest_ascii[SHA_CHARS];
+    if (!copy_sha(env, r1cs_digest, r1cs_digest_ascii) || !copy_sha(env, pk_digest, pk_digest_ascii) ||
+        (raw_digest && !copy_sha(env, raw_digest, raw_digest_ascii))) return NULL;
     char r1cs_path[PATH_BYTES], pk_path[PATH_BYTES];
     const size_t r1cs_len = copy_path(env, r1cs, r1cs_path);
     if (r1cs_len == 0) return NULL;
@@ -118,7 +120,7 @@ Java_io_clairveil_prover_v2_gnark_NativeAuditProver_proveNative(JNIEnv *env, job
     if (full_bytes == NULL) return NULL;
     (*env)->GetByteArrayRegion(env, full, 0, full_len, (jbyte *)full_bytes);
     const int valid = !(*env)->ExceptionCheck(env) && ClairveilAuditProve(kind, r1cs_path,
-        r1cs_len, r1cs_digest_ascii, pk_path, pk_len, pk_digest_ascii, public_bytes,
+        r1cs_len, r1cs_digest_ascii, pk_path, pk_len, pk_digest_ascii, raw_digest ? raw_digest_ascii : NULL, public_bytes,
         sizeof(public_bytes), full_bytes, (size_t)full_len, proof_bytes, sizeof(proof_bytes));
     erase_witness(full_bytes, (size_t)full_len);
     free(full_bytes);
@@ -140,11 +142,13 @@ Java_io_clairveil_prover_v2_gnark_NativeAuditProver_clearCacheNative(JNIEnv *env
 JNIEXPORT jlongArray JNICALL
 Java_io_clairveil_prover_v2_gnark_NativeAuditProver_lastTimingsNative(JNIEnv *env, jobject self) {
     (void)self;
-    int64_t times[3];
-    ClairveilAuditProverLastTimings(times);
-    const jlong values[] = {(jlong)times[0], (jlong)times[1], (jlong)times[2]};
-    jlongArray result = (*env)->NewLongArray(env, 3);
+    enum { phase_count = 4 };
+    int64_t times[phase_count] = {0};
+    if (!ClairveilAuditProverLastTimings(times, phase_count)) return (*env)->NewLongArray(env, 0);
+    jlong values[phase_count];
+    for (int i = 0; i < phase_count; i++) values[i] = (jlong)times[i];
+    jlongArray result = (*env)->NewLongArray(env, phase_count);
     if (result == NULL) return NULL;
-    (*env)->SetLongArrayRegion(env, result, 0, 3, values);
+    (*env)->SetLongArrayRegion(env, result, 0, phase_count, values);
     return (*env)->ExceptionCheck(env) ? NULL : result;
 }

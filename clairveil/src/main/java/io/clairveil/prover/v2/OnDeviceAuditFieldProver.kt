@@ -16,6 +16,10 @@ import kotlinx.coroutines.withContext
  * for mandatory local verification and freshness checks. The exact manifest pin must come from a
  * trusted host source: chain identity alone authenticates VKs and schemas, not R1CS/PK bytes.
  *
+ * [rawProvingKeyHashes] opts individual circuits into gnark WriteRawTo files. Supply trusted
+ * SHA-256 pins from the distribution, never hashes learned from the local files. Omitted circuits
+ * use the manifest's compressed keys. A raw key must also reproduce its compressed manifest pin.
+ *
  * [filesFor] is called lazily on a background worker for a single enabled circuit per attempt.
  * The host must provide immutable, app-private files; their checksums are checked by the native
  * engine before it decodes and caches them. A cancelled attempt never returns a proof, but an
@@ -24,10 +28,24 @@ import kotlinx.coroutines.withContext
 public class OnDeviceAuditFieldProver(
     private val artifacts: AuditVerifierArtifacts,
     expectedManifestHash: Bytes32,
+    rawProvingKeyHashes: Map<AuditFieldCircuit, Bytes32>,
     private val filesFor: (AuditFieldCircuit) -> AuditProvingFiles?
 ) : AuditFieldProver {
+    public constructor(
+        artifacts: AuditVerifierArtifacts,
+        expectedManifestHash: Bytes32,
+        filesFor: (AuditFieldCircuit) -> AuditProvingFiles?
+    ) : this(artifacts, expectedManifestHash, emptyMap(), filesFor)
+
+    private val rawPins = rawProvingKeyHashes.mapValues { it.value.toHex() }
+
     init {
         require(artifacts.manifestHash == expectedManifestHash) { "Audit proving manifest does not match the host pin" }
+        for ((circuit, pin) in rawPins) {
+            require(circuit in artifacts.enabledCircuits && pin != artifacts.provingDigests(circuit).provingKey) {
+                "Expected a distinct raw proving key pin for an enabled circuit"
+            }
+        }
     }
 
     /** Checks selection and ABI support without opening files or checking available memory. */
@@ -65,7 +83,7 @@ public class OnDeviceAuditFieldProver(
                 }
             },
             load = { files ->
-                NativeAuditProver.warmUp(kind, files.r1cs.path, key.r1cs, files.provingKey.path, key.provingKey)
+                NativeAuditProver.warmUp(kind, files.r1cs.path, key.r1cs, files.provingKey.path, key.provingKey, key.rawKey)
             }
         )
     }
@@ -113,6 +131,7 @@ public class OnDeviceAuditFieldProver(
                         key.r1cs,
                         files.provingKey.path,
                         key.provingKey,
+                        key.rawKey,
                         publicWitness,
                         fullWitness
                     )
@@ -130,7 +149,7 @@ public class OnDeviceAuditFieldProver(
 
     private fun cacheKey(circuit: AuditFieldCircuit): AuditProverWorker.CircuitKey {
         val pins = artifacts.provingDigests(circuit)
-        return AuditProverWorker.CircuitKey(circuit, pins.r1cs, pins.provingKey)
+        return AuditProverWorker.CircuitKey(circuit, pins.r1cs, pins.provingKey, rawPins[circuit])
     }
 
     private fun resolveFiles(circuit: AuditFieldCircuit): AuditProvingFiles? {

@@ -5,6 +5,7 @@ package prover
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"math/bits"
@@ -71,6 +72,8 @@ func supportsKind(kind int) bool {
 type cacheKey struct {
 	kind     int
 	r1cs, pk digest
+	rawPK    bool
+	pkFile   digest
 }
 
 type decodedCircuit struct {
@@ -81,12 +84,13 @@ type decodedCircuit struct {
 
 // Monotonic durations of the last successful proving operation. A warm cache
 // hit does no file IO/decoding and has zero durations for those phases.
-type Timings [3]int64
+type Timings [4]int64
 
 const (
 	checksumPhase = iota
 	decodePhase
 	provePhase
+	pkReadPhase // Subset of decodePhase: gnark ReadFrom, excluding the raw key's canonical hash check.
 )
 
 type engine struct {
@@ -107,14 +111,14 @@ func init() {
 // Prove never exports error text or retains the witness. A caller must provide
 // trusted artifact digests from its manifest, not hashes of arbitrary inputs.
 // raw is borrowed from JNI; JNI erases its copy after this call returns.
-func Prove(kind int, r1csPath, r1csSHA, pkPath, pkSHA string, public, raw, out []byte) bool {
-	return nativeEngine.prove(kind, r1csPath, r1csSHA, pkPath, pkSHA, public, raw, out)
+func Prove(kind int, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA string, public, raw, out []byte) bool {
+	return nativeEngine.prove(kind, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA, public, raw, out)
 }
 
 // WarmUp authenticates and decodes one pinned, public circuit without a
 // witness or a solve. A busy engine doesn't queue speculative work.
-func WarmUp(kind int, r1csPath, r1csSHA, pkPath, pkSHA string) bool {
-	return nativeEngine.warmUp(kind, r1csPath, r1csSHA, pkPath, pkSHA)
+func WarmUp(kind int, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA string) bool {
+	return nativeEngine.warmUp(kind, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA)
 }
 
 func ClearCache() { nativeEngine.clearCache() }
@@ -139,17 +143,25 @@ func (e *engine) lastTimings() Timings {
 	return Timings{}
 }
 
-func circuitKey(kind int, r1csSHA, pkSHA string) (cacheKey, bool) {
+func circuitKey(kind int, r1csSHA, pkSHA, rawSHA string) (cacheKey, bool) {
 	if !supportsKind(kind) {
 		return cacheKey{}, false
 	}
 	r1csSum, r1csOK := parseDigest(r1csSHA)
 	pkSum, pkOK := parseDigest(pkSHA)
-	return cacheKey{kind: kind, r1cs: r1csSum, pk: pkSum}, r1csOK && pkOK
+	key := cacheKey{kind: kind, r1cs: r1csSum, pk: pkSum, pkFile: pkSum, rawPK: rawSHA != ""}
+	if key.rawPK {
+		fileSum, ok := parseDigest(rawSHA)
+		if !ok || fileSum == pkSum {
+			return cacheKey{}, false
+		}
+		key.pkFile = fileSum
+	}
+	return key, r1csOK && pkOK
 }
 
-func (e *engine) warmUp(kind int, r1csPath, r1csSHA, pkPath, pkSHA string) (ok bool) {
-	key, valid := circuitKey(kind, r1csSHA, pkSHA)
+func (e *engine) warmUp(kind int, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA string) (ok bool) {
+	key, valid := circuitKey(kind, r1csSHA, pkSHA, rawSHA)
 	if !valid || !e.mu.TryLock() {
 		return false
 	}
@@ -163,11 +175,11 @@ func (e *engine) warmUp(kind int, r1csPath, r1csSHA, pkPath, pkSHA string) (ok b
 	return e.ensureLoaded(key, r1csPath, pkPath, new(Timings))
 }
 
-func (e *engine) prove(kind int, r1csPath, r1csSHA, pkPath, pkSHA string, public, raw, out []byte) (ok bool) {
+func (e *engine) prove(kind int, r1csPath, r1csSHA, pkPath, pkSHA, rawSHA string, public, raw, out []byte) (ok bool) {
 	if len(out) != verifier.ProofSize || len(raw) != FullWitnessSize(kind) {
 		return false
 	}
-	key, valid := circuitKey(kind, r1csSHA, pkSHA)
+	key, valid := circuitKey(kind, r1csSHA, pkSHA, rawSHA)
 	if !valid || !e.mu.TryLock() {
 		// A busy JNI caller cannot queue another solve or fill the cache.
 		return false
@@ -257,7 +269,11 @@ func (e *engine) ensureLoaded(key cacheKey, r1csPath, pkPath string, timings *Ti
 		return false
 	}
 	defer r1cs.file.Close()
-	pk := openVerifiedArtifact(pkPath, key.pk, shape.pkLimit, scratch)
+	limit := shape.pkLimit
+	if key.rawPK {
+		limit *= 2 // WriteRawTo doubles the coordinate width, not the metadata.
+	}
+	pk := openVerifiedArtifact(pkPath, key.pkFile, limit, scratch)
 	if pk == nil {
 		return false
 	}
@@ -281,7 +297,7 @@ func (e *engine) ensureLoaded(key cacheKey, r1csPath, pkPath string, timings *Ti
 	}
 	wires := ccs.GetNbPublicVariables() + shape.secrets + ccs.GetNbInternalVariables()
 	domain := 1 << bits.Len(uint(shape.constraints-1))
-	provingKey := decodePK(pk.reader(scratch), wires, domain)
+	provingKey := decodePK(pk.reader(scratch), wires, domain, key, timings)
 	if provingKey == nil {
 		return false
 	}
@@ -308,20 +324,30 @@ func decodeR1CS(r *artifactReader, shape circuitShape) *bn254.R1CS {
 	return ccs
 }
 
-func decodePK(r *artifactReader, wires, domain int) *groth16.ProvingKey {
-	if !pkFrame(r, wires, domain) {
+func decodePK(r *artifactReader, wires, domain int, key cacheKey, timings *Timings) *groth16.ProvingKey {
+	if !pkFrame(r, wires, domain, key.rawPK) {
 		return nil
 	}
 	pk := new(groth16.ProvingKey)
+	start := time.Now()
 	if n, err := pk.ReadFrom(r); err != nil || n != r.artifact.size || !r.consumed() {
 		return nil
 	}
+	timings[pkReadPhase] = time.Since(start).Nanoseconds()
 	if len(pk.CommitmentKeys) != 0 || len(pk.InfinityA) != wires || len(pk.InfinityB) != wires ||
 		pk.Domain.Cardinality != uint64(domain) || len(pk.G1.Z) != domain-1 || len(pk.G1.K) != wires-(verifier.PublicCount+1) ||
 		len(pk.G1.B) != len(pk.G2.B) || !validWires(pk.InfinityA, pk.NbInfinityA, len(pk.G1.A)) ||
 		!validWires(pk.InfinityB, pk.NbInfinityB, len(pk.G1.B)) || pk.G1.Alpha.IsInfinity() || pk.G1.Beta.IsInfinity() ||
 		pk.G1.Delta.IsInfinity() || pk.G2.Beta.IsInfinity() || pk.G2.Delta.IsInfinity() {
 		return nil
+	}
+	if key.rawPK {
+		// The manifest pins WriteTo, not WriteRawTo. Stream the canonical
+		// encoding into the digest without allocating a second encoded key.
+		h := sha256.New()
+		if _, err := pk.WriteTo(h); err != nil || !bytes.Equal(h.Sum(nil), key.pk[:]) {
+			return nil
+		}
 	}
 	return pk
 }

@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 
 /** One shared worker for the native engine. Only foreground work may wait for its permit. */
 internal class AuditProverWorker {
-    data class CircuitKey(val circuit: AuditFieldCircuit, val r1cs: String, val provingKey: String)
+    data class CircuitKey(val circuit: AuditFieldCircuit, val r1cs: String, val provingKey: String, val rawKey: String? = null)
 
     private val permit = Semaphore(1)
     private val gate = Any()

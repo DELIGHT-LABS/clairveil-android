@@ -136,6 +136,16 @@ func (r *artifactReader) readAt(out []byte, offset int64) (n int, err error) {
 }
 
 func (r *artifactReader) Read(out []byte) (int, error) {
+	// gnark reads individual coordinates. Serve reads within the current
+	// authenticated block without re-entering the cross-block loop.
+	if r.blockIndex == r.offset/artifactBlockSize && r.blockIndex >= 0 {
+		start := r.offset % artifactBlockSize
+		if len(out) <= len(r.block)-int(start) {
+			copy(out, r.block[start:])
+			r.offset += int64(len(out))
+			return len(out), nil
+		}
+	}
 	n, err := r.readAt(out, r.offset)
 	r.offset += int64(n)
 	return n, err

@@ -52,21 +52,21 @@ func r1csFrame(r *artifactReader, constraints int) bool {
 	return binary.LittleEndian.Uint64(buf[:]) == (remaining-8)/fr.Bytes
 }
 
-func pkFrame(r *artifactReader, wires, domain int) bool {
+func pkFrame(r *artifactReader, wires, domain int, raw bool) bool {
 	// gnark-crypto's FFT-domain cardinality, five Fr elements, and a bool.
 	// ReadFrom will allocate FFT tables using the declared cardinality.
 	var fft [8 + 5*fr.Bytes + 1]byte
 	if _, err := r.readAt(fft[:], 0); err != nil || binary.BigEndian.Uint64(fft[:8]) != uint64(domain) || fft[len(fft)-1] > 1 {
 		return false
 	}
-	// The audit-field registry uses canonical compressed WriteTo keys. The
-	// count prefixes must agree with the corresponding R1CS wire dimensions.
+	// The pinned encoding, not the filename or file length, determines point
+	// widths. Count prefixes must match the corresponding R1CS dimensions.
 	at := int64(len(fft))
 	point := func(width int64) bool {
 		var flag [1]byte
 		_, err := r.readAt(flag[:], at)
 		at += width
-		return err == nil && flag[0]&0xc0 != 0
+		return err == nil && (flag[0]&0xc0 == 0) == raw
 	}
 	points := func(limit int, width int64) (int, bool) {
 		var count [4]byte
@@ -80,7 +80,10 @@ func pkFrame(r *artifactReader, wires, domain int) bool {
 		at += 4 + int64(n)*width
 		return int(n), at < r.artifact.size
 	}
-	const g1, g2 = curve.SizeOfG1AffineCompressed, curve.SizeOfG2AffineCompressed
+	g1, g2 := int64(curve.SizeOfG1AffineCompressed), int64(curve.SizeOfG2AffineCompressed)
+	if raw {
+		g1, g2 = curve.SizeOfG1AffineUncompressed, curve.SizeOfG2AffineUncompressed
+	}
 	if !point(g1) || !point(g1) || !point(g1) {
 		return false
 	}
