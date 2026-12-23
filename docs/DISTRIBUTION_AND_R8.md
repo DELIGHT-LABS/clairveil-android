@@ -22,7 +22,7 @@ dependencyResolutionManagement {
 In the app module:
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:0.3.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.4.0")
 ```
 
 Maven resolves Kotlin, coroutines, Bouncy Castle and OkHttp. Leave off `@aar` so those dependencies are included.
@@ -35,7 +35,7 @@ With JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13` and Python 3, run
 ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-Add `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }` to the consuming project's repositories and use `implementation("io.clairveil:clairveil-android:0.3.0")`.
+Add `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }` to the consuming project's repositories and use `implementation("io.clairveil:clairveil-android:0.4.0")`.
 
 ## Upgrading from 0.2.0
 

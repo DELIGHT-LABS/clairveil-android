@@ -159,7 +159,7 @@ func TestFrameChecksBoundLengthsBeforeDecode(t *testing.T) {
 		read func(*artifactReader) bool
 	}{
 		{"r1cs length", []byte(strings.Repeat("\xff", 64)), func(r *artifactReader) bool { return r1csFrame(r, 41975) }},
-		{"key domain", []byte(strings.Repeat("\xff", 169)), func(r *artifactReader) bool { return pkFrame(r, 41766, 65536) }},
+		{"key domain", []byte(strings.Repeat("\xff", 169)), func(r *artifactReader) bool { return pkFrame(r, 41766, 65536, false) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "length.bin")
@@ -186,9 +186,9 @@ func TestBusyEngineDoesNotQueue(t *testing.T) {
 	zero := strings.Repeat("0", 64)
 	result := make(chan bool, 2)
 	go func() {
-		result <- e.prove(1, "unused", zero, "unused", zero, make([]byte, 748), make([]byte, 1004), make([]byte, 164))
+		result <- e.prove(1, "unused", zero, "unused", zero, "", make([]byte, 748), make([]byte, 1004), make([]byte, 164))
 	}()
-	go func() { result <- e.warmUp(1, "unused", zero, "unused", zero) }()
+	go func() { result <- e.warmUp(1, "unused", zero, "unused", zero, "") }()
 	for range 2 {
 		select {
 		case accepted := <-result:
@@ -213,11 +213,28 @@ func TestWarmUpRejectsInvalidPinsAndMalformedArtifacts(t *testing.T) {
 	}
 	sum := sha256.Sum256(data)
 	pin := hex.EncodeToString(sum[:])
-	if e.warmUp(0, r1csPath, pin, pkPath, pin) ||
-		e.warmUp(1, r1csPath, strings.ToUpper(pin), pkPath, pin) ||
-		e.warmUp(1, r1csPath, pin, pkPath, strings.Repeat("0", 64)) ||
-		e.warmUp(1, r1csPath, pin, pkPath, pin) || e.current != nil || e.lastTimings() != (Timings{}) {
+	if e.warmUp(0, r1csPath, pin, pkPath, pin, "") ||
+		e.warmUp(1, r1csPath, strings.ToUpper(pin), pkPath, pin, "") ||
+		e.warmUp(1, r1csPath, pin, pkPath, strings.Repeat("0", 64), "") ||
+		e.warmUp(1, r1csPath, pin, pkPath, pin, "") || e.current != nil || e.lastTimings() != (Timings{}) {
 		t.Fatal("warm-up accepted or retained untrusted or malformed artifacts")
+	}
+}
+
+func TestRawKeyPinsAreDistinctAndPartOfCacheIdentity(t *testing.T) {
+	r1cs, pk, raw := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
+	original, ok := circuitKey(1, r1cs, pk, "")
+	if !ok || original.rawPK || original.pkFile != original.pk {
+		t.Fatal("compressed key must use the original pin")
+	}
+	key, ok := circuitKey(1, r1cs, pk, raw)
+	if !ok || !key.rawPK || key == original || key.pk != original.pk || key.pkFile == original.pk {
+		t.Fatal("raw key must bind both digests")
+	}
+	for _, wrong := range []string{pk, raw[:63], strings.Repeat("g", 64)} {
+		if _, ok := circuitKey(1, r1cs, pk, wrong); ok {
+			t.Fatal("invalid raw pin accepted")
+		}
 	}
 }
 
@@ -297,7 +314,7 @@ func TestRealAuditCircuits(t *testing.T) {
 			defer clear(raw)
 			proof := make([]byte, verifier.ProofSize)
 			r1csPath, pkPath := filepath.Join(absolute, r1cs.Filename), filepath.Join(absolute, pk.Filename)
-			if !e.prove(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA, public, raw, proof) {
+			if !e.prove(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA, "", public, raw, proof) {
 				if e.current == nil {
 					t.Fatal("fixture artifact pair did not load")
 				}
@@ -314,30 +331,30 @@ func TestRealAuditCircuits(t *testing.T) {
 			if i == 0 {
 				e.clearCache()
 				missing := filepath.Join(t.TempDir(), "not-on-disk")
-				if e.warmUp(i+1, missing, r1cs.SHA, pkPath, pk.SHA) ||
-					e.warmUp(i+1, r1csPath, r1cs.SHA, pkPath, strings.Repeat("0", 64)) || e.current != nil {
+				if e.warmUp(i+1, missing, r1cs.SHA, pkPath, pk.SHA, "") ||
+					e.warmUp(i+1, r1csPath, r1cs.SHA, pkPath, strings.Repeat("0", 64), "") || e.current != nil {
 					t.Fatal("warm-up after trim found a cache hit or decoded an unpinned pair")
 				}
-				if !e.warmUp(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA) || e.lastTimings() != (Timings{}) {
+				if !e.warmUp(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA, "") || e.lastTimings() != (Timings{}) {
 					t.Fatal("could not warm the pinned pair without proving")
 				}
-				if !e.warmUp(i+1, missing, r1cs.SHA, missing, pk.SHA) ||
-					e.warmUp(i+1, missing, strings.Repeat("0", 64), missing, pk.SHA) ||
-					e.warmUp(2, missing, r1cs.SHA, missing, pk.SHA) {
+				if !e.warmUp(i+1, missing, r1cs.SHA, missing, pk.SHA, "") ||
+					e.warmUp(i+1, missing, strings.Repeat("0", 64), missing, pk.SHA, "") ||
+					e.warmUp(2, missing, r1cs.SHA, missing, pk.SHA, "") {
 					t.Fatal("warm-up cache did not match just the exact pinned circuit")
 				}
-				if !e.prove(i+1, missing, r1cs.SHA, missing, pk.SHA, public, raw, proof) ||
+				if !e.prove(i+1, missing, r1cs.SHA, missing, pk.SHA, "", public, raw, proof) ||
 					!verifier.Verify(i+1, vk, public, proof) {
 					t.Fatal("prove did not reuse the authenticated warmed pair")
 				}
 				if times := e.lastTimings(); times[0] != 0 || times[1] != 0 || times[2] <= 0 {
 					t.Fatal("cache hit reloaded the artifacts")
 				}
-				if e.prove(i+1, r1csPath, r1cs.SHA, pkPath, strings.Repeat("0", 64), public, raw, proof) {
+				if e.prove(i+1, r1csPath, r1cs.SHA, pkPath, strings.Repeat("0", 64), "", public, raw, proof) {
 					t.Fatal("cached pair masked a mismatched PK digest")
 				}
 				raw[len(raw)-1] ^= 1
-				if e.prove(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA, public, raw, proof) {
+				if e.prove(i+1, r1csPath, r1cs.SHA, pkPath, pk.SHA, "", public, raw, proof) {
 					t.Fatal("accepted unrelated private inputs")
 				}
 			}

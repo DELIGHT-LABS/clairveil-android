@@ -27,11 +27,12 @@ internal object NativeAuditProver {
         r1csPath: String,
         r1csSha256: String,
         pkPath: String,
-        pkSha256: String
+        pkSha256: String,
+        rawPkSha256: String?
     ): Boolean {
         if (!isAvailable(kind)) return false
         return try {
-            warmUpNative(kind, r1csPath, r1csSha256, pkPath, pkSha256)
+            warmUpPinnedNative(kind, r1csPath, r1csSha256, pkPath, pkSha256, rawPkSha256)
         } catch (_: LinkageError) {
             false
         }
@@ -43,12 +44,13 @@ internal object NativeAuditProver {
         r1csSha256: String,
         pkPath: String,
         pkSha256: String,
+        rawPkSha256: String?,
         publicWitness: ByteArray,
         fullWitness: ByteArray
     ): ByteArray? {
         requireAvailable(kind)
         return try {
-            proveNative(kind, r1csPath, r1csSha256, pkPath, pkSha256, publicWitness, fullWitness)
+            provePinnedNative(kind, r1csPath, r1csSha256, pkPath, pkSha256, rawPkSha256, publicWitness, fullWitness)
         } catch (_: LinkageError) {
             throw unavailable()
         }
@@ -71,19 +73,21 @@ internal object NativeAuditProver {
     private external fun supportedKindsNative(): Int
     private external fun clearCacheNative()
     private external fun lastTimingsNative(): LongArray
-    private external fun warmUpNative(
-        kind: Int,
-        r1csPath: String,
-        r1csSha256: String,
-        pkPath: String,
-        pkSha256: String
-    ): Boolean
-    private external fun proveNative(
+    private external fun warmUpPinnedNative(
         kind: Int,
         r1csPath: String,
         r1csSha256: String,
         pkPath: String,
         pkSha256: String,
+        rawPkSha256: String?
+    ): Boolean
+    private external fun provePinnedNative(
+        kind: Int,
+        r1csPath: String,
+        r1csSha256: String,
+        pkPath: String,
+        pkSha256: String,
+        rawPkSha256: String?,
         publicWitness: ByteArray,
         fullWitness: ByteArray
     ): ByteArray?

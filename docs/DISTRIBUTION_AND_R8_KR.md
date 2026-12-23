@@ -22,7 +22,7 @@ dependencyResolutionManagement {
 앱 모듈에 의존성을 추가합니다.
 
 ```kotlin
-implementation("com.github.DELIGHT-LABS:clairveil-android:0.3.0")
+implementation("com.github.DELIGHT-LABS:clairveil-android:0.4.0")
 ```
 
 Kotlin, 코루틴, Bouncy Castle, OkHttp도 함께 받으려면 `@aar`를 붙이지 마세요.
@@ -35,7 +35,7 @@ JDK 17, Android SDK 36, NDK `27.0.12077973`, Go `1.25.13`, Python 3 환경에서
 ./gradlew :clairveil:publishReleasePublicationToMavenLocal
 ```
 
-앱 프로젝트의 저장소에 `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }`를 추가하고 `implementation("io.clairveil:clairveil-android:0.3.0")`을 사용하세요.
+앱 프로젝트의 저장소에 `mavenLocal { content { includeModule("io.clairveil", "clairveil-android") } }`를 추가하고 `implementation("io.clairveil:clairveil-android:0.4.0")`을 사용하세요.
 
 ## 0.2.0에서 올릴 때
 
